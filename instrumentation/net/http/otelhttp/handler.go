@@ -5,6 +5,7 @@ package otelhttp
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/felixge/httpsnoop"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
@@ -234,22 +237,41 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 
 	statusCode := rww.StatusCode()
 	bytesWritten := rww.BytesWritten()
-	span.SetStatus(h.semconv.Status(statusCode))
 	var bytesRead int64
-	var readError error
-
+	var readErr error
 	if bw != nil {
 		bytesRead = bw.BytesRead()
-		readError = bw.Error()
+		readErr = bw.Error()
 	}
 
-	span.SetAttributes(h.semconv.ResponseTraceAttrs(semconv.ResponseTelemetry{
+	spanCode, spanMsg := h.semconv.Status(statusCode)
+
+	writeErr := rww.Error()
+	cause := serverCause(writeErr, readErr, ctx.Err())
+
+	if cause != nil {
+		spanCode = codes.Error
+	}
+	span.SetStatus(spanCode, spanMsg)
+
+	errorType, hasErrorType := h.semconv.ErrorType(statusCode, cause)
+
+	attrs := h.semconv.ResponseTraceAttrs(semconv.ResponseTelemetry{
 		StatusCode: statusCode,
 		ReadBytes:  bytesRead,
-		ReadError:  readError,
+		ReadError:  readErr,
 		WriteBytes: bytesWritten,
-		WriteError: rww.Error(),
-	})...)
+		WriteError: writeErr,
+	})
+	if hasErrorType {
+		attrs = append(attrs, errorType)
+	}
+	span.SetAttributes(attrs...)
+
+	additionalAttributes := labeler.Get()
+	if hasErrorType {
+		additionalAttributes = append([]attribute.KeyValue{errorType}, additionalAttributes...)
+	}
 
 	h.semconv.RecordMetrics(ctx, semconv.ServerMetricData{
 		ServerName:   h.server,
@@ -258,7 +280,7 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 			Req:                  rCtx,
 			StatusCode:           statusCode,
 			Route:                capturedRoute,
-			AdditionalAttributes: labeler.Get(),
+			AdditionalAttributes: additionalAttributes,
 		},
 		MetricData: semconv.MetricData{
 			RequestSize:     bytesRead,
@@ -372,4 +394,18 @@ func isConnectRedirectPattern(r *http.Request) bool {
 		cleaned += "/"
 	}
 	return r.Pattern == cleaned+"/"
+}
+
+// serverCause selects the failure cause in priority order: an observed response
+// write error, a request-body read error other than literal io.EOF, or the
+// request context's error (e.g. client disconnect).
+func serverCause(writeErr, readErr, ctxErr error) error {
+	if writeErr != nil {
+		return writeErr
+	}
+	//nolint:errorlint // io.ReadAll treats only literal io.EOF as clean completion; wrapped or joined EOF can carry failures.
+	if readErr != nil && readErr != io.EOF {
+		return readErr
+	}
+	return ctxErr
 }

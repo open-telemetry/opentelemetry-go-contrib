@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -964,12 +965,36 @@ func TestHTTPClient_AddActiveRequests(t *testing.T) {
 	}, got, metricdatatest.IgnoreTimestamp())
 }
 
+type customTypeError string
+
+func (customTypeError) Error() string       { return "custom error" }
+func (e customTypeError) ErrorType() string { return string(e) }
+
 func TestHTTPClient_ErrorType(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
 		want string
 	}{
+		{
+			name: "nil error",
+			want: "_OTHER",
+		},
+		{
+			name: "custom ErrorType method",
+			err:  customTypeError("custom_type"),
+			want: "custom_type",
+		},
+		{
+			name: "wrapped custom ErrorType method",
+			err:  fmt.Errorf("wrapped: %w", customTypeError("custom_type")),
+			want: "custom_type",
+		},
+		{
+			name: "empty custom ErrorType falls back to concrete type",
+			err:  struct{ customTypeError }{},
+			want: "struct { semconv.customTypeError }",
+		},
 		{
 			name: "named pointer type",
 			err:  &net.OpError{Op: "dial", Err: errors.New("refused")},
