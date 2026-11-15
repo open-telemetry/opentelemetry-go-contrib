@@ -85,18 +85,6 @@ func TestPropagator(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "valid ottrace",
-			cfg: &Propagator{
-				Composite: []TextMapPropagator{
-					{
-						Ottrace: OpenTracingPropagator{},
-					},
-				},
-			},
-			want:    []string{"ot-tracer-traceid", "ot-tracer-spanid", "ot-tracer-sampled"},
-			wantErr: false,
-		},
-		{
 			name: "multiple propagators",
 			cfg: &Propagator{
 				Composite: []TextMapPropagator{
@@ -175,4 +163,11 @@ func TestPropagator(t *testing.T) {
 			assert.Equal(t, tt.want, gotFields)
 		})
 	}
+}
+
+func TestPropagatorOTTraceIsUnknown(t *testing.T) {
+	_, err := newPropagator(&Propagator{
+		CompositeList: new("ottrace"),
+	})
+	assert.ErrorContains(t, err, "unknown propagator")
 }

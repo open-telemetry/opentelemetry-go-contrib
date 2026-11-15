@@ -36,9 +36,6 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		if propagator.Jaeger != nil {
 			names["jaeger"] = struct{}{}
 		}
-		if propagator.Ottrace != nil {
-			names["ottrace"] = struct{}{}
-		}
 		if propagator.Tracecontext != nil {
 			names["tracecontext"] = struct{}{}
 		}

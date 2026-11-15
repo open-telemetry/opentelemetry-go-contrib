@@ -140,3 +140,19 @@ func TestTextMapPropagatorDeduplicates(t *testing.T) {
 		})
 	}
 }
+
+func TestTextMapPropagatorOTTraceIsUnknownByDefault(t *testing.T) {
+	p, err := TextMapPropagator("ottrace")
+	require.ErrorIs(t, err, errUnknownPropagator)
+	assert.Nil(t, p)
+}
+
+func TestTextMapPropagatorOTTraceCanBeRegistered(t *testing.T) {
+	custom := &ptrNoop{}
+	RegisterTextMapPropagator("ottrace", custom)
+	t.Cleanup(func() { propagators.drop("ottrace") })
+
+	p, err := TextMapPropagator("ottrace")
+	require.NoError(t, err)
+	assert.Same(t, custom, p)
+}

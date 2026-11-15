@@ -186,6 +186,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Removed
 
+- Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `autoprop` and `otelconf`.
 - Remove the deprecated runtime metrics and the `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` environment variable in `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10060)
 - Remove support for the `rpc/old` and `rpc/dup` values of `OTEL_SEMCONV_STABILITY_OPT_IN` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#9908)
 - Remove the exported `Transport` type from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.

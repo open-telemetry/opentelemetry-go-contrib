@@ -1830,8 +1830,6 @@ type OpenTelemetryConfiguration struct {
 // If omitted or null, false is used.
 type OpenTelemetryConfigurationDisabled *bool
 
-type OpenTracingPropagator map[string]interface{}
-
 type ParentBasedSampler struct {
 	// Configure local_parent_not_sampled sampler.
 	// If omitted, always_off is used.
@@ -1903,8 +1901,8 @@ type PeriodicMetricReaderTimeout *int
 type Propagator struct {
 	// Configure the propagators in the composite text map propagator. Entries from
 	// .composite_list are appended to the list here with duplicates filtered out.
-	// Built-in propagator keys include: tracecontext, baggage, b3, b3multi, jaeger,
-	// ottrace. Known third party keys include: xray.
+	// Built-in propagator keys include: tracecontext, baggage, b3, b3multi, jaeger.
+	// Known third party keys include: xray.
 	// If omitted, and .composite_list is omitted or null, a noop propagator is used.
 	//
 	Composite []TextMapPropagator `json:"composite,omitempty,omitzero" yaml:"composite,omitempty" mapstructure:"composite,omitempty"`
@@ -1916,7 +1914,7 @@ type Propagator struct {
 	// https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/configuration/sdk-environment-variables.md#general-sdk-configuration
 	// for details.
 	// Built-in propagator identifiers include: tracecontext, baggage, b3, b3multi,
-	// jaeger, ottrace. Known third party identifiers include: xray.
+	// jaeger. Known third party identifiers include: xray.
 	// If omitted or null, and .composite is omitted or null, a noop propagator is
 	// used.
 	//
@@ -1930,7 +1928,7 @@ type Propagator struct {
 // https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/configuration/sdk-environment-variables.md#general-sdk-configuration
 // for details.
 // Built-in propagator identifiers include: tracecontext, baggage, b3, b3multi,
-// jaeger, ottrace. Known third party identifiers include: xray.
+// jaeger. Known third party identifiers include: xray.
 // If omitted or null, and .composite is omitted or null, a noop propagator is
 // used.
 type PropagatorCompositeList *string
@@ -2246,11 +2244,6 @@ type TextMapPropagator struct {
 	// If omitted, ignore.
 	//
 	Jaeger JaegerPropagator `json:"jaeger,omitempty,omitzero" yaml:"jaeger,omitempty" mapstructure:"jaeger,omitempty"`
-
-	// Include the opentracing propagator.
-	// If omitted, ignore.
-	//
-	Ottrace OpenTracingPropagator `json:"ottrace,omitempty,omitzero" yaml:"ottrace,omitempty" mapstructure:"ottrace,omitempty"`
 
 	// Include the w3c trace context propagator.
 	// If omitted, ignore.

@@ -7,7 +7,6 @@ require (
 	go.opentelemetry.io/contrib/propagators/aws v1.48.0
 	go.opentelemetry.io/contrib/propagators/b3 v1.48.0
 	go.opentelemetry.io/contrib/propagators/jaeger v1.48.0
-	go.opentelemetry.io/contrib/propagators/ot v1.48.0
 	go.opentelemetry.io/otel v1.48.0
 )
 
@@ -31,5 +30,3 @@ replace go.opentelemetry.io/contrib/propagators/jaeger => ../jaeger
 replace go.opentelemetry.io/contrib/propagators/b3 => ../b3
 
 replace go.opentelemetry.io/contrib/propagators/aws => ../aws
-
-replace go.opentelemetry.io/contrib/propagators/ot => ../ot

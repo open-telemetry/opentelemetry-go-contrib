@@ -319,12 +319,9 @@
             },
             {
                 "jaeger": null
-            },
-            {
-                "ottrace": null
             }
         ],
-        "composite_list": "tracecontext,baggage,b3,b3multi,jaeger,ottrace,xray"
+        "composite_list": "tracecontext,baggage,b3,b3multi,jaeger,xray"
     },
     "tracer_provider": {
         "processors": [

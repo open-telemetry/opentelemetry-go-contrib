@@ -173,27 +173,25 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 		},
 		{
 			name:       "valid with all propagators",
-			jsonConfig: []byte(`{"b3":{},"b3multi":{},"baggage":{},"jaeger":{},"ottrace":{},"tracecontext":{}}`),
-			yamlConfig: []byte("b3: {}\nb3multi: {}\nbaggage: {}\njaeger: {}\nottrace: {}\ntracecontext: {}\n"),
+			jsonConfig: []byte(`{"b3":{},"b3multi":{},"baggage":{},"jaeger":{},"tracecontext":{}}`),
+			yamlConfig: []byte("b3: {}\nb3multi: {}\nbaggage: {}\njaeger: {}\ntracecontext: {}\n"),
 			wantTextMapPropagator: TextMapPropagator{
 				B3:           B3Propagator{},
 				B3Multi:      B3MultiPropagator{},
 				Baggage:      BaggagePropagator{},
 				Jaeger:       JaegerPropagator{},
-				Ottrace:      OpenTracingPropagator{},
 				Tracecontext: TraceContextPropagator{},
 			},
 		},
 		{
 			name:       "valid with all propagators nil",
-			jsonConfig: []byte(`{"b3":null,"b3multi":null,"baggage":null,"jaeger":null,"ottrace":null,"tracecontext":null}`),
-			yamlConfig: []byte("b3:\nb3multi:\nbaggage:\njaeger:\nottrace:\ntracecontext:\n"),
+			jsonConfig: []byte(`{"b3":null,"b3multi":null,"baggage":null,"jaeger":null,"tracecontext":null}`),
+			yamlConfig: []byte("b3:\nb3multi:\nbaggage:\njaeger:\ntracecontext:\n"),
 			wantTextMapPropagator: TextMapPropagator{
 				B3:           B3Propagator{},
 				B3Multi:      B3MultiPropagator{},
 				Baggage:      BaggagePropagator{},
 				Jaeger:       JaegerPropagator{},
-				Ottrace:      OpenTracingPropagator{},
 				Tracecontext: TraceContextPropagator{},
 			},
 		},
@@ -219,6 +217,12 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 			name:       "invalid jaeger data",
 			jsonConfig: []byte(`{"jaeger":2000}`),
 			yamlConfig: []byte("jaeger: !!str str"),
+			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
+		},
+		{
+			name:       "removed ottrace propagator",
+			jsonConfig: []byte(`{"ottrace":{}}`),
+			yamlConfig: []byte("ottrace: {}\n"),
 			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
 		},
 		{
@@ -988,9 +992,8 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 				{B3: B3Propagator{}},
 				{B3Multi: B3MultiPropagator{}},
 				{Jaeger: JaegerPropagator{}},
-				{Ottrace: OpenTracingPropagator{}},
 			},
-			CompositeList: new("tracecontext,baggage,b3,b3multi,jaeger,ottrace,xray"),
+			CompositeList: new("tracecontext,baggage,b3,b3multi,jaeger,xray"),
 		},
 		Resource: &Resource{
 			Attributes: []AttributeNameValue{

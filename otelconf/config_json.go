@@ -91,21 +91,6 @@ func (j *JaegerPropagator) UnmarshalJSON(b []byte) error {
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
-func (j *OpenTracingPropagator) UnmarshalJSON(b []byte) error {
-	type plain OpenTracingPropagator
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return errors.Join(newErrUnmarshal(j), err)
-	}
-	// If key is present (even if empty object), ensure non-nil value.
-	if p == nil {
-		*j = OpenTracingPropagator{}
-	} else {
-		*j = OpenTracingPropagator(p)
-	}
-	return nil
-}
-
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *TraceContextPropagator) UnmarshalJSON(b []byte) error {
 	type plain TraceContextPropagator
@@ -258,6 +243,17 @@ func (j *LogRecordExporter) UnmarshalJSON(b []byte) error {
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if _, exists := keys["ottrace"]; exists {
+		return errors.Join(
+			newErrUnmarshal(j),
+			fmt.Errorf("ottrace propagator is no longer supported"),
+		)
+	}
+
 	type Plain TextMapPropagator
 	type shadow struct {
 		Plain
@@ -265,7 +261,6 @@ func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
 		B3Multi      json.RawMessage `json:"b3multi"`
 		Baggage      json.RawMessage `json:"baggage"`
 		Jaeger       json.RawMessage `json:"jaeger"`
-		Ottrace      json.RawMessage `json:"ottrace"`
 		Tracecontext json.RawMessage `json:"tracecontext"`
 	}
 	var sh shadow
@@ -305,14 +300,6 @@ func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
 		sh.Plain.Jaeger = p
 	}
 
-	if sh.Ottrace != nil {
-		var p OpenTracingPropagator
-		if err := json.Unmarshal(sh.Ottrace, &p); err != nil {
-			return errors.Join(newErrUnmarshal(j), err)
-		}
-		sh.Plain.Ottrace = p
-	}
-
 	if sh.Tracecontext != nil {
 		var p TraceContextPropagator
 		if err := json.Unmarshal(sh.Tracecontext, &p); err != nil {
@@ -330,7 +317,6 @@ func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
 	delete(raw, "b3multi")
 	delete(raw, "baggage")
 	delete(raw, "jaeger")
-	delete(raw, "ottrace")
 	delete(raw, "tracecontext")
 
 	if len(raw) > 0 {

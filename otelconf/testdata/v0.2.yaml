@@ -248,7 +248,7 @@ meter_provider:
 #
 # Environment variable: OTEL_PROPAGATORS
 propagator:
-  composite: [tracecontext, baggage, b3, b3multi, jaeger, xray, ottrace]
+  composite: [tracecontext, baggage, b3, b3multi, jaeger, xray]
 
 # Configure tracer provider.
 tracer_provider:
