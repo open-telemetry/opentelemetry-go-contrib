@@ -8,7 +8,6 @@ module-sets:
       - go.opentelemetry.io/contrib
       - go.opentelemetry.io/contrib/tools
       - go.opentelemetry.io/contrib/propagators/aws
-      - go.opentelemetry.io/contrib/propagators/ot
       - go.opentelemetry.io/contrib/propagators/jaeger
       - go.opentelemetry.io/contrib/propagators/b3
       - go.opentelemetry.io/contrib/detectors/gcp

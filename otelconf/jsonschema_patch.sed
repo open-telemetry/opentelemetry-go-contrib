@@ -52,3 +52,11 @@ type ExperimentalAWSEKSResourceDetector map[string]interface{}\
 type ExperimentalAWSLambdaResourceDetector map[string]interface{}\
 \
 type ExperimentalAzureVMResourceDetector map[string]interface{}
+
+# Remove the deprecated OpenTracing propagator from generated configuration.
+/^type OpenTracingPropagator map\[string\]interface{}$/d
+/^[[:space:]]*\/\/ Include the opentracing propagator\.$/,+3d
+/^[[:space:]]*Ottrace OpenTracingPropagator /d
+/Built-in propagator keys include:/s/jaeger,$/jaeger./
+s/ottrace\. Known third party keys include:/Known third party keys include:/
+/jaeger, ottrace\. Known third party identifiers/s/jaeger, ottrace\. Known third party identifiers/jaeger. Known third party identifiers/

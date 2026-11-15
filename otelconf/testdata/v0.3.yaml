@@ -217,7 +217,7 @@ meter_provider:
 # Configure text map context propagators.
 propagator:
   # Configure the set of propagators to include in the composite text map propagator.
-  composite: [ tracecontext, baggage, b3, b3multi, jaeger, xray, ottrace ]
+  composite: [ tracecontext, baggage, b3, b3multi, jaeger, xray ]
 
 # Configure tracer provider.
 tracer_provider:

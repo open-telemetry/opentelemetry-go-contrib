@@ -283,7 +283,7 @@ var v03OpenTelemetryConfig = OpenTelemetryConfiguration{
 		},
 	},
 	Propagator: &Propagator{
-		Composite: []*string{new("tracecontext"), new("baggage"), new("b3"), new("b3multi"), new("jaeger"), new("xray"), new("ottrace")},
+		Composite: []*string{new("tracecontext"), new("baggage"), new("b3"), new("b3multi"), new("jaeger"), new("xray")},
 	},
 	Resource: &Resource{
 		Attributes: []AttributeNameValue{
