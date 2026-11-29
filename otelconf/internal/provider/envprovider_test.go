@@ -100,6 +100,24 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: $test_value\nkey2: $test_value\n",
 		},
 		{
+			name:  "aliased environment variable keeps its type",
+			input: "key: &anchor ${NUM_VAR}\nkey2: *anchor\n",
+			env:   map[string]string{"NUM_VAR": "42"},
+			want:  "key: 42\nkey2: 42\n",
+		},
+		{
+			name:  "anchored value used as a key is not substituted",
+			input: "key: &anchor ${KEY_VAR}\n? *anchor\n: true\n",
+			env:   map[string]string{"KEY_VAR": "injected"},
+			want:  "key: injected\n${KEY_VAR}: true\n",
+		},
+		{
+			name:  "anchor defined on a key is substituted where it is a value",
+			input: "&anchor ${KEY_VAR}: ignored\nkey: *anchor\n",
+			env:   map[string]string{"KEY_VAR": "value"},
+			want:  "${KEY_VAR}: ignored\nkey: value\n",
+		},
+		{
 			name:  "multiple environment variables in same line",
 			input: "key: ${VAR1} and ${VAR2}",
 			env: map[string]string{
@@ -296,6 +314,18 @@ func TestReplaceEnvVar(t *testing.T) {
 			assert.Equal(t, wantVal, gotVal)
 		})
 	}
+}
+
+func TestReplaceEnvVarsRecursiveAlias(t *testing.T) {
+	t.Setenv("TEST_VAR", "value")
+
+	// Substitution must not follow the alias back into the sequence. The
+	// recursion is still rejected when the node is decoded.
+	node, err := ReplaceEnvVars([]byte("key: &anchor\n  - ${TEST_VAR}\n  - *anchor\n"))
+	require.NoError(t, err)
+
+	var got any
+	require.ErrorContains(t, node.Decode(&got), "contains itself")
 }
 
 func FuzzReplaceEnvVars(f *testing.F) {

@@ -44,31 +44,58 @@ func ReplaceEnvVars(input []byte) (*yaml.Node, error) {
 
 func replaceNode(n *yaml.Node) error {
 	switch n.Kind {
-	case yaml.ScalarNode:
-		return replaceScalar(n)
 	case yaml.MappingNode:
+		// Only the values are substituted, never the keys.
 		for i := 1; i < len(n.Content); i += 2 {
-			if err := replaceNode(n.Content[i]); err != nil {
+			if err := replaceValue(n.Content, i); err != nil {
 				return err
 			}
 		}
 	case yaml.DocumentNode, yaml.SequenceNode:
-		for _, c := range n.Content {
-			if err := replaceNode(c); err != nil {
+		for i := range n.Content {
+			if err := replaceValue(n.Content, i); err != nil {
 				return err
 			}
 		}
 	}
-	// An alias shares the node of its anchor, which is substituted where it
-	// is defined. Walking it again would apply $$ escapes twice.
 	return nil
 }
 
-func replaceScalar(n *yaml.Node) error {
+// replaceValue substitutes into the value at content[i].
+//
+// An anchored scalar and an alias to one are a single node shared by every use
+// of that anchor, including a use as a mapping key, so the substitution is made
+// on a copy that takes the place of the value. Without the copy, substituting
+// an anchor that is also used as a key would let a value add a key, and an
+// anchor defined on a key would stay unsubstituted where it is used as a value.
+// Each copy is made from the anchored node, so $$ escapes are only ever applied
+// once per use.
+func replaceValue(content []*yaml.Node, i int) error {
+	n := content[i]
+	if n.Kind == yaml.AliasNode {
+		// A non-scalar anchor is substituted where it is defined. Not
+		// following the alias also keeps a recursive one from looping.
+		if n.Alias == nil || n.Alias.Kind != yaml.ScalarNode {
+			return nil
+		}
+		n = n.Alias
+	}
+	if n.Kind != yaml.ScalarNode {
+		return replaceNode(n)
+	}
 	if !strings.Contains(n.Value, "$") {
 		return nil
 	}
+	if n.Anchor != "" {
+		cp := *n
+		cp.Anchor = ""
+		n = &cp
+	}
+	content[i] = n
+	return replaceScalar(n)
+}
 
+func replaceScalar(n *yaml.Node) error {
 	val, err := replaceEnvVarsInValue([]byte(n.Value))
 	if err != nil {
 		return err
