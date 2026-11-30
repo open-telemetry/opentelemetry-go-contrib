@@ -1065,24 +1065,63 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 }
 
 func TestHandlerServeMuxRouteSpanAttribute_PanicPreservation(t *testing.T) {
-	sr := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Run("default formatter preserves panic value and route", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /panic/{id}", func(http.ResponseWriter, *http.Request) {
-		panic("handler panic")
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /panic/{id}", func(http.ResponseWriter, *http.Request) {
+			panic("handler panic")
+		})
+		h := NewHandler(mux, "test_handler", WithTracerProvider(tp))
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/panic/123", http.NoBody)
+		var gotPanic any
+		func() {
+			defer func() { gotPanic = recover() }()
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+
+		assert.Equal(t, "handler panic", gotPanic)
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		assert.Equal(t, "GET /panic/{id}", spans[0].Name())
+		assert.Contains(t, spans[0].Attributes(), attribute.String("http.route", "/panic/{id}"))
 	})
-	h := NewHandler(mux, "test_handler", WithTracerProvider(tp))
 
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/panic/123", http.NoBody)
-	assert.Panics(t, func() {
-		h.ServeHTTP(httptest.NewRecorder(), r)
+	t.Run("panicking formatter does not replace http.ErrAbortHandler", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /abort/{id}", func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+		h := NewHandler(
+			mux,
+			"test_handler",
+			WithTracerProvider(tp),
+			WithSpanNameFormatter(func(_ string, r *http.Request) string {
+				if r.Pattern != "" {
+					panic("formatter failed on aborted request")
+				}
+				return "initial"
+			}),
+		)
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/abort/123", http.NoBody)
+		var gotPanic any
+		func() {
+			defer func() { gotPanic = recover() }()
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+
+		assert.Same(t, http.ErrAbortHandler, gotPanic)
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		assert.Equal(t, "initial", spans[0].Name())
+		assert.Contains(t, spans[0].Attributes(), attribute.String("http.route", "/abort/{id}"))
 	})
-
-	spans := sr.Ended()
-	require.Len(t, spans, 1)
-	assert.Equal(t, "GET /panic/{id}", spans[0].Name())
-	assert.Contains(t, spans[0].Attributes(), attribute.String("http.route", "/panic/{id}"))
 }
 
 func TestHandlerMetricsIgnoreRequestHost(t *testing.T) {
