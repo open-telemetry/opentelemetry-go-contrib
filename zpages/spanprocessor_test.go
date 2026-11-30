@@ -66,8 +66,10 @@ func TestSpanProcessorShutdownAcrossTracerProviderShutdown(t *testing.T) {
 	_, activeOnly := tracer.Start(ctx, "active-only")
 	_, activeMixed := tracer.Start(ctx, "mixed")
 
-	require.Equal(t, 2, mapLen(&zsp.activeSpansStore))
-	require.Equal(t, 2, mapLen(&zsp.spanSampleStores))
+	st := zsp.currentState()
+	require.NotNil(t, st)
+	require.Equal(t, 2, mapLen(&st.activeSpansStore))
+	require.Equal(t, 2, mapLen(&st.spanSampleStores))
 	require.Len(t, zsp.activeSpans("active-only"), 1)
 	require.Len(t, zsp.activeSpans("mixed"), 1)
 	require.Equal(t, 1, totalLatencySamples(zsp, "mixed"))
@@ -75,9 +77,10 @@ func TestSpanProcessorShutdownAcrossTracerProviderShutdown(t *testing.T) {
 
 	require.NoError(t, tp.Shutdown(ctx))
 
-	// Both active and completed span state must be released on Shutdown.
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	// Both active and completed span state must be detached and cleared on Shutdown.
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
 	assert.Empty(t, zsp.activeSpans("active-only"))
 	assert.Empty(t, zsp.activeSpans("mixed"))
 	assert.Zero(t, totalLatencySamples(zsp, "mixed"))
@@ -89,8 +92,9 @@ func TestSpanProcessorShutdownAcrossTracerProviderShutdown(t *testing.T) {
 	activeOnly.End()
 	activeMixed.End()
 
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
 	assert.Empty(t, zsp.activeSpans("active-only"))
 	assert.Empty(t, zsp.activeSpans("mixed"))
 	assert.Empty(t, zsp.spansPerMethod())
@@ -113,8 +117,10 @@ func TestSpanProcessorShutdownIgnoresSubsequentCalls(t *testing.T) {
 	beforeCompleted.End()
 
 	_, beforeActive := tracer.Start(ctx, "active-before-shutdown")
-	require.Equal(t, 1, mapLen(&zsp.activeSpansStore))
-	require.Equal(t, 1, mapLen(&zsp.spanSampleStores))
+	st := zsp.currentState()
+	require.NotNil(t, st)
+	require.Equal(t, 1, mapLen(&st.activeSpansStore))
+	require.Equal(t, 1, mapLen(&st.spanSampleStores))
 
 	// Shut down the SpanProcessor directly while the TracerProvider is still active
 	// so subsequent span lifecycle hooks still invoke OnStart and OnEnd on zsp.
@@ -122,8 +128,9 @@ func TestSpanProcessorShutdownIgnoresSubsequentCalls(t *testing.T) {
 	// Subsequent Shutdown calls are no-ops.
 	require.NoError(t, zsp.Shutdown(ctx))
 
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
 	assert.Empty(t, zsp.activeSpans("active-before-shutdown"))
 	assert.Empty(t, zsp.spansPerMethod())
 
@@ -141,11 +148,55 @@ func TestSpanProcessorShutdownIgnoresSubsequentCalls(t *testing.T) {
 	afterPriorNameErr.SetStatus(codes.Error, "post-shutdown error")
 	afterPriorNameErr.End()
 
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&stoppedState.activeSpansStore))
+	assert.Zero(t, mapLen(&stoppedState.spanSampleStores))
 	assert.Empty(t, zsp.activeSpans("after-shutdown-active"))
 	assert.Empty(t, zsp.errorSpans("before-shutdown"))
 	assert.Empty(t, zsp.spansPerMethod())
+}
+
+func TestSpanProcessorZeroValue(t *testing.T) {
+	var zsp SpanProcessor
+	assert.Empty(t, zsp.spansPerMethod())
+	assert.Empty(t, zsp.activeSpans("zero"))
+	assert.Empty(t, zsp.errorSpans("zero"))
+
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSpanProcessor(&zsp),
+	)
+	tracer := tp.Tracer("test")
+	ctx := t.Context()
+
+	_, doneSpan := tracer.Start(ctx, "zero-done")
+	doneSpan.End()
+	_, activeSpan := tracer.Start(ctx, "zero-active")
+
+	st := zsp.currentState()
+	require.NotNil(t, st)
+	assert.Equal(t, 1, mapLen(&st.activeSpansStore))
+	assert.Equal(t, 1, mapLen(&st.spanSampleStores))
+
+	require.NoError(t, tp.Shutdown(ctx))
+	activeSpan.End()
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
+
+	// Shutdown before any span on a zero-value SpanProcessor ignores later calls.
+	var earlyShutdown SpanProcessor
+	require.NoError(t, earlyShutdown.Shutdown(ctx))
+	assert.Nil(t, earlyShutdown.currentState())
+	tp2 := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSpanProcessor(&earlyShutdown),
+	)
+	_, s := tp2.Tracer("test").Start(ctx, "ignored")
+	s.End()
+	assert.Nil(t, earlyShutdown.currentState())
+	assert.Empty(t, earlyShutdown.spansPerMethod())
+	require.NoError(t, tp2.Shutdown(ctx))
 }
 
 func TestSpanProcessorShutdownOnUnregister(t *testing.T) {
@@ -165,19 +216,23 @@ func TestSpanProcessorShutdownOnUnregister(t *testing.T) {
 	doneSpan.End()
 
 	_, activeSpan := tracer.Start(ctx, "in-flight")
-	require.Equal(t, 1, mapLen(&zsp.activeSpansStore))
-	require.Equal(t, 1, mapLen(&zsp.spanSampleStores))
+	st := zsp.currentState()
+	require.NotNil(t, st)
+	require.Equal(t, 1, mapLen(&st.activeSpansStore))
+	require.Equal(t, 1, mapLen(&st.spanSampleStores))
 
 	tp.UnregisterSpanProcessor(zsp)
 
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
 	assert.Empty(t, zsp.activeSpans("in-flight"))
 	assert.Empty(t, zsp.spansPerMethod())
 
 	activeSpan.End()
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&st.activeSpansStore))
+	assert.Zero(t, mapLen(&st.spanSampleStores))
 	assert.Empty(t, zsp.spansPerMethod())
 }
 
@@ -311,21 +366,23 @@ func TestSpanProcessorShutdownConcurrentSafe(t *testing.T) {
 	// Verify both active and completed span state were released even though held
 	// active spans have not called End() yet, and that no concurrent OnStart or
 	// OnEnd leaked entries after Shutdown.
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&stoppedState.activeSpansStore))
+	assert.Zero(t, mapLen(&stoppedState.spanSampleStores))
 	assert.Empty(t, zsp.spansPerMethod())
 	for i := range numProducers {
 		assert.Empty(t, zsp.activeSpans("concurrent-"+strconv.Itoa(i)))
 	}
 
-	// Ending held spans after Shutdown must leave both stores empty.
+	// Ending held spans after Shutdown must keep state detached and empty.
 	for _, spans := range activeSpans {
 		for _, span := range spans {
 			span.End()
 		}
 	}
-	assert.Zero(t, mapLen(&zsp.activeSpansStore))
-	assert.Zero(t, mapLen(&zsp.spanSampleStores))
+	assert.Nil(t, zsp.currentState())
+	assert.Zero(t, mapLen(&stoppedState.activeSpansStore))
+	assert.Zero(t, mapLen(&stoppedState.spanSampleStores))
 }
 
 func BenchmarkSpanProcessorOnStartOnEnd(b *testing.B) {

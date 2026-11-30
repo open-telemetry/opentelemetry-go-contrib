@@ -20,6 +20,7 @@ package zpages
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -35,56 +36,87 @@ type perMethodSummary struct {
 	errorSpans   int
 }
 
-// SpanProcessor is an sdktrace.SpanProcessor implementation that exposes zpages functionality for opentelemetry-go.
-//
-// It tracks all active spans, and stores samples of spans based on latency for non errored spans,
-// and samples for errored spans.
-type SpanProcessor struct {
-	mu      sync.RWMutex
-	stopped bool
-
+type spanState struct {
 	// Cannot keep track of the active Spans per name because the Span interface,
 	// allows the name to be changed, and that will leak memory.
 	activeSpansStore sync.Map
 	spanSampleStores sync.Map
 }
 
+// stoppedState is a sentinel stored in SpanProcessor.state after Shutdown.
+var stoppedState = new(spanState)
+
+// SpanProcessor is an sdktrace.SpanProcessor implementation that exposes zpages functionality for opentelemetry-go.
+//
+// It tracks all active spans, and stores samples of spans based on latency for non errored spans,
+// and samples for errored spans.
+type SpanProcessor struct {
+	state atomic.Pointer[spanState]
+}
+
 // NewSpanProcessor returns a new SpanProcessor.
 func NewSpanProcessor() *SpanProcessor {
-	return &SpanProcessor{}
+	sp := &SpanProcessor{}
+	sp.state.Store(&spanState{})
+	return sp
+}
+
+// loadState returns the active spanState, initializing one lazily for a
+// zero-value SpanProcessor. It returns nil after Shutdown.
+func (ssm *SpanProcessor) loadState() *spanState {
+	st := ssm.state.Load()
+	if st == nil {
+		fresh := &spanState{}
+		if ssm.state.CompareAndSwap(nil, fresh) {
+			return fresh
+		}
+		st = ssm.state.Load()
+	}
+	if st == stoppedState {
+		return nil
+	}
+	return st
+}
+
+// currentState returns the active spanState without initializing one.
+// It returns nil for an uninitialized zero-value SpanProcessor or after Shutdown.
+func (ssm *SpanProcessor) currentState() *spanState {
+	st := ssm.state.Load()
+	if st == nil || st == stoppedState {
+		return nil
+	}
+	return st
 }
 
 // OnStart adds span as active and reports it with zpages.
 // Calls after Shutdown are ignored.
 func (ssm *SpanProcessor) OnStart(_ context.Context, span sdktrace.ReadWriteSpan) {
-	ssm.mu.RLock()
-	defer ssm.mu.RUnlock()
-	if ssm.stopped {
+	st := ssm.loadState()
+	if st == nil {
 		return
 	}
 	sc := span.SpanContext()
 	if sc.IsValid() {
-		ssm.activeSpansStore.Store(spanKey(sc), span)
+		st.activeSpansStore.Store(spanKey(sc), span)
 	}
 }
 
 // OnEnd removes span from active spans and records it as a completed sample.
 // Calls after Shutdown are ignored.
 func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
-	ssm.mu.RLock()
-	defer ssm.mu.RUnlock()
-	if ssm.stopped {
+	st := ssm.loadState()
+	if st == nil {
 		return
 	}
 	sc := span.SpanContext()
 	if sc.IsValid() {
-		ssm.activeSpansStore.Delete(spanKey(sc))
+		st.activeSpansStore.Delete(spanKey(sc))
 	}
 
 	name := span.Name()
-	value, ok := ssm.spanSampleStores.Load(name)
+	value, ok := st.spanSampleStores.Load(name)
 	if !ok {
-		value, _ = ssm.spanSampleStores.LoadOrStore(name, newSampleStore(defaultBucketCapacity, defaultBucketCapacity))
+		value, _ = st.spanSampleStores.LoadOrStore(name, newSampleStore(defaultBucketCapacity, defaultBucketCapacity))
 	}
 	value.(*sampleStore).sampleSpan(span)
 }
@@ -95,14 +127,11 @@ func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 // Calls to OnStart and OnEnd after Shutdown are ignored. Subsequent calls to
 // Shutdown are no-ops.
 func (ssm *SpanProcessor) Shutdown(context.Context) error {
-	ssm.mu.Lock()
-	defer ssm.mu.Unlock()
-	if ssm.stopped {
-		return nil
+	prev := ssm.state.Swap(stoppedState)
+	if prev != nil && prev != stoppedState {
+		prev.activeSpansStore.Clear()
+		prev.spanSampleStores.Clear()
 	}
-	ssm.stopped = true
-	ssm.activeSpansStore.Clear()
-	ssm.spanSampleStores.Clear()
 	return nil
 }
 
@@ -116,7 +145,11 @@ func (*SpanProcessor) ForceFlush(context.Context) error {
 //
 // It returns nil if it doesn't exist.
 func (ssm *SpanProcessor) spanStoreForName(name string) *sampleStore {
-	if value, ok := ssm.spanSampleStores.Load(name); ok {
+	st := ssm.currentState()
+	if st == nil {
+		return nil
+	}
+	if value, ok := st.spanSampleStores.Load(name); ok {
 		return value.(*sampleStore)
 	}
 	return nil
@@ -125,11 +158,15 @@ func (ssm *SpanProcessor) spanStoreForName(name string) *sampleStore {
 // spansPerMethod returns a summary of what spans are being stored for each span name.
 func (ssm *SpanProcessor) spansPerMethod() map[string]*perMethodSummary {
 	out := make(map[string]*perMethodSummary)
-	ssm.spanSampleStores.Range(func(name, s any) bool {
+	st := ssm.currentState()
+	if st == nil {
+		return out
+	}
+	st.spanSampleStores.Range(func(name, s any) bool {
 		out[name.(string)] = s.(*sampleStore).perMethodSummary()
 		return true
 	})
-	ssm.activeSpansStore.Range(func(_, sp any) bool {
+	st.activeSpansStore.Range(func(_, sp any) bool {
 		span := sp.(sdktrace.ReadOnlySpan)
 		if pms, ok := out[span.Name()]; ok {
 			pms.activeSpans++
@@ -147,7 +184,11 @@ func (ssm *SpanProcessor) spansPerMethod() map[string]*perMethodSummary {
 // activeSpans returns the active spans for the given name.
 func (ssm *SpanProcessor) activeSpans(name string) []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
-	ssm.activeSpansStore.Range(func(_, sp any) bool {
+	st := ssm.currentState()
+	if st == nil {
+		return out
+	}
+	st.activeSpansStore.Range(func(_, sp any) bool {
 		span := sp.(sdktrace.ReadOnlySpan)
 		if span.Name() == name {
 			out = append(out, span)
