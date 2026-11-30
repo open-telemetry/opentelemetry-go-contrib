@@ -338,7 +338,7 @@ func (h *middleware) applySpanRoute(span trace.Span, route *routeContext, origRe
 	if nameUpdate.set {
 		span.SetName(nameUpdate.name)
 	}
-	if routeStr != "" {
+	if routeStr != "" && span.IsRecording() {
 		span.SetAttributes(h.semconv.Route(routeStr))
 	}
 	return routeStr
