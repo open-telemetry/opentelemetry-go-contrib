@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Add the Dynatrace primary Grail fields (`aws.account.id`, `aws.region`, `azure.location`, `azure.resource.group`, `azure.subscription`, `deployment.release_product`, `deployment.release_stage`, `deployment.release_version`, `dt.host_group.id`, `dt.space`, `gcp.project.id`, `gcp.region`, `k8s.cluster.name`, `k8s.namespace.name`) and every `primary_tags.`-prefixed key found in the OneAgent host enrichment file as resource attributes in `go.opentelemetry.io/contrib/detectors/dynatrace`. (#10459)
 - Add `NormalizeKey` to `go.opentelemetry.io/contrib/propagators/envcar` so callers can derive canonical environment variable names for propagator fields. (#10357)
 - Add detection for Cloud Run instances and add the `cloud.resource_id` resource attribute for Cloud Run worker pools and Cloud Run instances in `go.opentelemetry.io/contrib/detectors/gcp`. (#10350)
 - Add the `cloud.resource_id` resource attribute for Cloud Run services, Cloud Run jobs, and Cloud Functions in `go.opentelemetry.io/contrib/detectors/gcp`. (#10258)
