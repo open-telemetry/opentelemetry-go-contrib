@@ -6,6 +6,8 @@ package otelhttp
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/felixge/httpsnoop"
@@ -314,7 +316,7 @@ func (h *middleware) applySpanRoute(span trace.Span, route *routeContext, origRe
 	var routeStr string
 	// RequestTraceAttrs already set http.route from origReq.Pattern before
 	// spanStartOptions; only update it when Pattern changed during ServeHTTP.
-	if rCtx.Pattern != origReq.Pattern {
+	if rCtx.Pattern != origReq.Pattern && !isConnectRedirectPattern(rCtx) {
 		routeStr = semconv.HTTPRoute(rCtx.Pattern)
 	}
 
@@ -338,6 +340,24 @@ func (h *middleware) applySpanRoute(span trace.Span, route *routeContext, origRe
 		span.SetAttributes(h.semconv.Route(routeStr))
 	}
 	return routeStr
+}
+
+// isConnectRedirectPattern reports whether r.Pattern is the concrete redirect
+// destination path that http.ServeMux sets for an automatic CONNECT
+// trailing-slash redirect rather than a registered route template.
+func isConnectRedirectPattern(r *http.Request) bool {
+	if r.Method != http.MethodConnect || r.URL == nil {
+		return false
+	}
+	path := r.URL.EscapedPath()
+	if path == "" || strings.HasSuffix(path, "/") {
+		return false
+	}
+	redirectPath, err := url.PathUnescape(path + "/")
+	if err != nil {
+		redirectPath = path + "/"
+	}
+	return r.Pattern == redirectPath
 }
 
 func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
