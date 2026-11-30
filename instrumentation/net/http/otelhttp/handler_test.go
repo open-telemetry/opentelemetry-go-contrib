@@ -1124,6 +1124,101 @@ func TestHandlerServeMuxRouteSpanAttribute_PanicPreservation(t *testing.T) {
 	})
 }
 
+func TestHandlerServeMuxRouteSpanAttribute_PreservesInnerRouteRecordedDuringFallbackFormat(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	releaseInner := make(chan struct{})
+	innerDone := make(chan struct{})
+
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /api/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		<-releaseInner
+		w.WriteHeader(http.StatusOK)
+	})
+
+	wrappedInner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(innerDone)
+		RouteMiddleware(inner).ServeHTTP(w, r)
+	})
+
+	outer := http.NewServeMux()
+	outer.Handle("/api/", http.TimeoutHandler(copyRouteRequest(wrappedInner), 10*time.Millisecond, "timed out"))
+
+	h := NewHandler(
+		outer,
+		"test_handler",
+		WithTracerProvider(tp),
+		WithMeterProvider(mp),
+		WithRouteTracking(),
+		WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			if r.Pattern == "/api/" {
+				// Fallback formatting must run outside route.Lock so RouteMiddleware
+				// can finish recording the inner route concurrently.
+				lockHeld := false
+				if route, ok := r.Context().Value(routeContextKey{}).(*routeContext); ok && route != nil {
+					if route.TryLock() {
+						route.Unlock()
+					} else {
+						lockHeld = true
+						t.Error("fallback spanNameFormatter must not run while holding route.Lock")
+					}
+				}
+				close(releaseInner)
+				if !lockHeld {
+					select {
+					case <-innerDone:
+					case <-time.After(5 * time.Second):
+						t.Error("timed out waiting for RouteMiddleware to finish")
+					}
+				}
+				return "GET /api/"
+			}
+			if r.Pattern != "" {
+				return r.Pattern
+			}
+			return "GET"
+		}),
+	)
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/api/users/99", http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+
+	select {
+	case <-innerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for inner handler cleanup")
+	}
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "GET /api/users/{id}", spans[0].Name())
+	attrSet := attribute.NewSet(spans[0].Attributes()...)
+	gotRoute, ok := attrSet.Value("http.route")
+	require.True(t, ok)
+	assert.Equal(t, "/api/users/{id}", gotRoute.AsString())
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	foundDuration := false
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name != "http.server.request.duration" {
+			continue
+		}
+		foundDuration = true
+		data, ok := m.Data.(metricdata.Histogram[float64])
+		require.True(t, ok)
+		require.Len(t, data.DataPoints, 1)
+		v, ok := data.DataPoints[0].Attributes.Value("http.route")
+		require.True(t, ok)
+		assert.Equal(t, "/api/users/{id}", v.AsString())
+	}
+	assert.True(t, foundDuration)
+}
+
 func TestHandlerMetricsIgnoreRequestHost(t *testing.T) {
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 

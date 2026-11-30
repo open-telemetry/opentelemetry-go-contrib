@@ -310,18 +310,34 @@ func (h *middleware) updateSpanRoute(span trace.Span, route *routeContext, origR
 	return h.applySpanRoute(span, route, origReq, rCtx, nameUpdate)
 }
 
-func (h *middleware) applySpanRoute(span trace.Span, _ *routeContext, origReq, rCtx *http.Request, nameUpdate spanNameUpdate) string {
-	if nameUpdate.set {
-		span.SetName(nameUpdate.name)
-	}
+func (h *middleware) applySpanRoute(span trace.Span, route *routeContext, origReq, rCtx *http.Request, nameUpdate spanNameUpdate) string {
+	var routeStr string
 	// RequestTraceAttrs already set http.route from origReq.Pattern before
 	// spanStartOptions; only update it when Pattern changed during ServeHTTP.
 	if rCtx.Pattern != origReq.Pattern {
-		if routeStr := semconv.HTTPRoute(rCtx.Pattern); routeStr != "" {
-			span.SetAttributes(h.semconv.Route(routeStr))
+		routeStr = semconv.HTTPRoute(rCtx.Pattern)
+	}
+
+	if route != nil {
+		route.Lock()
+		defer route.Unlock()
+		if route.route != "" {
+			// An inner RouteMiddleware recorded a route while we were formatting
+			// the outer pattern; preserve the inner route.
+			return route.route
+		}
+		if routeStr != "" {
+			route.route = routeStr
 		}
 	}
-	return ""
+
+	if nameUpdate.set {
+		span.SetName(nameUpdate.name)
+	}
+	if routeStr != "" {
+		span.SetAttributes(h.semconv.Route(routeStr))
+	}
+	return routeStr
 }
 
 func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
