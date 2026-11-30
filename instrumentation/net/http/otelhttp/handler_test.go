@@ -922,6 +922,7 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 		method         string
 		target         string
 		initialPattern string
+		wantStatus     int
 		wantSpanName   string
 		wantRoute      string
 		wantHasRoute   bool
@@ -1036,6 +1037,99 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 			wantRoute:    "/api/users/{id}",
 			wantHasRoute: true,
 		},
+		{
+			name: "CONNECT trailing-slash redirect omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/1/",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped path omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%20b",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/a b/",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped trailing slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%2F",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/a//",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1/",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}/",
+			wantRoute:    "/rpc/{id}/",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT exact match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT methodless match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("/rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1048,7 +1142,11 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 
 			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
 			r.Pattern = tc.initialPattern
-			h.ServeHTTP(httptest.NewRecorder(), r)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, r)
+			if tc.wantStatus != 0 {
+				assert.Equal(t, tc.wantStatus, rr.Code)
+			}
 
 			spans := sr.Ended()
 			require.Len(t, spans, 1)
