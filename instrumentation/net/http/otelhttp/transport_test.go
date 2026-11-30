@@ -2345,14 +2345,19 @@ func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
 	require.NoError(t, reader.Collect(ctx, &rm))
 	require.Len(t, rm.ScopeMetrics, 1)
 
-	var durationMetric metricdata.Metrics
-	for _, m := range rm.ScopeMetrics[0].Metrics {
-		if m.Name == "http.client.request.duration" {
-			durationMetric = m
-			break
-		}
+	metrics := rm.ScopeMetrics[0].Metrics
+
+	metricNames := make([]string, 0, len(metrics))
+	for _, m := range metrics {
+		metricNames = append(metricNames, m.Name)
 	}
-	require.Equal(t, "http.client.request.duration", durationMetric.Name)
+
+	require.ElementsMatch(t, []string{
+		"http.client.request.body.size",
+		"http.client.request.duration",
+	}, metricNames)
+
+	durationMetric := assertMetricByName(t, metrics, "http.client.request.duration")
 
 	hist, ok := durationMetric.Data.(metricdata.Histogram[float64])
 	require.True(t, ok)
@@ -2361,4 +2366,17 @@ func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
 	errorTypeVal, hasErrorType := hist.DataPoints[0].Attributes.Value(semconv.ErrorTypeKey)
 	require.True(t, hasErrorType, "error.type attribute should be present for HTTP error status")
 	assert.Equal(t, "500", errorTypeVal.AsString())
+}
+
+func assertMetricByName(t *testing.T, metrics []metricdata.Metrics, name string) metricdata.Metrics {
+	t.Helper()
+
+	for _, m := range metrics {
+		if m.Name == name {
+			return m
+		}
+	}
+
+	require.FailNow(t, "expected metric not found", "metric: %s", name)
+	return metricdata.Metrics{}
 }

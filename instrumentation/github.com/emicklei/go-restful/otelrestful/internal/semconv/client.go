@@ -221,7 +221,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		count++
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
+	errorType, hasErrorType := statusErrorType(resp.StatusCode)
+	if hasErrorType {
 		count++
 	}
 
@@ -245,9 +246,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, semconv.HTTPResponseStatusCode(resp.StatusCode))
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
-		errorType := strconv.Itoa(resp.StatusCode)
-		attrs = append(attrs, semconv.ErrorTypeKey.String(errorType))
+	if hasErrorType {
+		attrs = append(attrs, errorType)
 	}
 
 	if protoName != "" && protoName != "http" {
@@ -275,7 +275,12 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 }
 
 func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	num := len(additionalAttributes) + 2
+	// Three mandatory attributes are appended below:
+	// http.request.method, server.address, and url.scheme.
+	// Reserve one additional slot for the optional error.type attribute
+	// appended by MetricOptions.
+	num := 4
+
 	requestHost, port := serverAddressPort(req)
 	if port > 0 {
 		num++
@@ -339,8 +344,11 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
 	attributes := n.MetricAttributes(ma.Req, ma.Resp, ma.StatusCode, ma.AdditionalAttributes)
-	if ma.StatusCode != 0 && isErrorStatusCode(ma.StatusCode) {
-		attributes = append(attributes, semconv.ErrorTypeKey.String(strconv.Itoa(ma.StatusCode)))
+
+	if ma.StatusCode > 0 {
+		if errorType, ok := statusErrorType(ma.StatusCode); ok {
+			attributes = append(attributes, errorType)
+		}
 	} else if ma.StatusCode == 0 && ma.Err != nil {
 		attributes = append(attributes, n.ErrorType(ma.Err))
 	}
@@ -484,6 +492,14 @@ func (HTTPClient) scheme(req *http.Request) attribute.KeyValue {
 		return semconv.URLScheme("https")
 	}
 	return semconv.URLScheme("http")
+}
+
+func statusErrorType(code int) (attribute.KeyValue, bool) {
+	if !isErrorStatusCode(code) {
+		return attribute.KeyValue{}, false
+	}
+
+	return semconv.ErrorTypeKey.String(strconv.Itoa(code)), true
 }
 
 func isErrorStatusCode(code int) bool {
