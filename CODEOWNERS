@@ -50,7 +50,7 @@ detectors/consul/                                                       @open-te
 detectors/digitalocean/                                                 @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/dynatrace/                                                    @open-telemetry/go-approvers @evan-bradley @paulojmdias @iblancasa
 detectors/gcp/                                                          @open-telemetry/go-approvers @dashpole
-detectors/heroku/                                                       @open-telemetry/go-approvers @paulojmdias
+detectors/heroku/                                                       @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/hetzner/                                                      @open-telemetry/go-approvers @paulojmdias
 detectors/docker/                                                       @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/ibmcloud/classic/                                             @open-telemetry/go-approvers @paulojmdias @iblancasa
