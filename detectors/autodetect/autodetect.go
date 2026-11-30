@@ -29,6 +29,7 @@ import (
 	"go.opentelemetry.io/contrib/detectors/docker"
 	"go.opentelemetry.io/contrib/detectors/dynatrace"
 	"go.opentelemetry.io/contrib/detectors/gcp"
+	"go.opentelemetry.io/contrib/detectors/heroku"
 	"go.opentelemetry.io/contrib/detectors/hetzner"
 	"go.opentelemetry.io/contrib/detectors/ibmcloud/classic"
 	"go.opentelemetry.io/contrib/detectors/ibmcloud/vpc"
@@ -99,6 +100,9 @@ var (
 	// Google Cloud Platform (GCP) environments (see gcp.NewDetector for
 	// details).
 	IDGCP = ID("gcp")
+	// IDHeroku is the ID for the Heroku detector that detects resource
+	// attributes on Heroku dynos (see heroku.NewResourceDetector for details).
+	IDHeroku = ID("heroku")
 	// IDHetzner is the ID for the Hetzner Cloud detector that detects resource
 	// attributes on Hetzner Cloud servers (see hetzner.NewResourceDetector for
 	// details).
@@ -240,6 +244,8 @@ var (
 		IDDynatrace:    func() resource.Detector { return dynatrace.NewResourceDetector() },
 
 		IDGCP: gcp.NewDetector,
+
+		IDHeroku: func() resource.Detector { return heroku.NewResourceDetector() },
 
 		IDHetzner: func() resource.Detector { return hetzner.NewResourceDetector() },
 
