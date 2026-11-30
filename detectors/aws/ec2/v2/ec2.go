@@ -21,6 +21,8 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
+	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go/logging"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -32,7 +34,12 @@ var (
 	newIMDSClient     = func(cfg aws.Config, optFns ...func(*imds.Options)) client {
 		return imds.NewFromConfig(cfg, optFns...)
 	}
+	newTagsClient = func(cfg aws.Config, optFns ...func(*awsec2.Options)) awsec2.DescribeTagsAPIClient {
+		return awsec2.NewFromConfig(cfg, optFns...)
+	}
 )
+
+const tagAttributePrefix = "ec2.tag."
 
 // client implements methods to capture EC2 environment metadata information.
 type client interface {
@@ -46,6 +53,9 @@ type resourceDetector struct {
 
 	mu sync.Mutex
 	c  client
+	// tc is the EC2 API client used to describe instance tags. It is only
+	// created when tags are requested through WithDescribeTags.
+	tc awsec2.DescribeTagsAPIClient
 }
 
 // compile time assertion that imds.Client implements client.
@@ -106,6 +116,18 @@ func WithIMDSTags(patterns ...*regexp.Regexp) Option {
 	})
 }
 
+// WithDescribeTags adds the EC2 instance tags whose keys match any of the
+// patterns as "ec2.tag.<key>" resource attributes. Tags are read with the EC2
+// DescribeTags API, so the instance credentials must allow the
+// "ec2:DescribeTags" action. Unlike [WithIMDSTags], this does not require
+// access to tags in instance metadata to be enabled. Tags are not read if no
+// patterns are provided.
+func WithDescribeTags(patterns ...*regexp.Regexp) Option {
+	return optionFunc(func(c *config) {
+		c.describeTagPatterns = patterns
+	})
+}
+
 // Option configures an AWS SDK client.
 type Option interface {
 	apply(*config)
@@ -120,6 +142,8 @@ type config struct {
 	maxAttempts *int
 	maxBackoff  *time.Duration
 	tagPatterns []*regexp.Regexp
+
+	describeTagPatterns []*regexp.Regexp
 }
 
 func (detector *resourceDetector) getClient(ctx context.Context) (client, error) {
@@ -169,6 +193,14 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 
 	attributes = append(attributes, m.attributes...)
 
+	if len(detector.cfg.describeTagPatterns) > 0 {
+		tags, err := detector.describeTags(ctx, doc.Region, doc.InstanceID)
+		attributes = append(attributes, tags...)
+		if err != nil {
+			m.errs = append(m.errs, fmt.Errorf("describe tags: %w", err))
+		}
+	}
+
 	if len(m.errs) > 0 {
 		err = fmt.Errorf("%w: %s", resource.ErrPartialResource, m.errs)
 	}
@@ -176,12 +208,82 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	return resource.NewWithAttributes(semconv.SchemaURL, attributes...), err
 }
 
+// describeTags returns the matching tags of the instance as resource
+// attributes. Tags read before a failing page are returned with the error.
+func (detector *resourceDetector) describeTags(ctx context.Context, region, instanceID string) ([]attribute.KeyValue, error) {
+	tc, err := detector.getTagsClient(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	var attrs []attribute.KeyValue
+	pages := awsec2.NewDescribeTagsPaginator(tc, &awsec2.DescribeTagsInput{
+		Filters: []ec2types.Filter{
+			{Name: aws.String("resource-id"), Values: []string{instanceID}},
+			{Name: aws.String("resource-type"), Values: []string{string(ec2types.ResourceTypeInstance)}},
+		},
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return attrs, err
+		}
+		for _, tag := range page.Tags {
+			if tag.Key == nil || tag.Value == nil {
+				continue
+			}
+			key := *tag.Key
+			if slices.ContainsFunc(detector.cfg.describeTagPatterns, func(re *regexp.Regexp) bool {
+				return re != nil && re.MatchString(key)
+			}) {
+				attrs = append(attrs, attribute.String(tagAttributePrefix+key, *tag.Value))
+			}
+		}
+	}
+	return attrs, nil
+}
+
+func (detector *resourceDetector) getTagsClient(ctx context.Context, region string) (awsec2.DescribeTagsAPIClient, error) {
+	detector.mu.Lock()
+	defer detector.mu.Unlock()
+	if detector.tc != nil {
+		return detector.tc, nil
+	}
+
+	cfg, err := loadConfig(ctx, detector.cfg)
+	if err != nil {
+		return nil, err
+	}
+	detector.tc = newTagsClient(cfg, func(o *awsec2.Options) {
+		o.Region = region
+	})
+	return detector.tc, nil
+}
+
 func newClient(ctx context.Context, c config) (client, error) {
+	cfg, err := loadConfig(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
+	var imdsOptFns []func(*imds.Options)
+	if c.maxBackoff != nil {
+		imdsOptFns = append(imdsOptFns, func(o *imds.Options) {
+			o.DisableDefaultMaxBackoff = true
+		})
+	}
+
+	return newIMDSClient(cfg, imdsOptFns...), nil
+}
+
+// loadConfig loads the AWS SDK configuration with the logger and retry limits
+// of c applied.
+func loadConfig(ctx context.Context, c config) (aws.Config, error) {
 	if c.maxAttempts != nil && *c.maxAttempts <= 0 {
-		return nil, fmt.Errorf("max attempts must be greater than zero: %d", *c.maxAttempts)
+		return aws.Config{}, fmt.Errorf("max attempts must be greater than zero: %d", *c.maxAttempts)
 	}
 	if c.maxBackoff != nil && *c.maxBackoff <= 0 {
-		return nil, fmt.Errorf("max backoff must be greater than zero: %s", *c.maxBackoff)
+		return aws.Config{}, fmt.Errorf("max backoff must be greater than zero: %s", *c.maxBackoff)
 	}
 
 	var optFns []func(*awsconfig.LoadOptions) error
@@ -191,7 +293,7 @@ func newClient(ctx context.Context, c config) (client, error) {
 
 	cfg, err := loadDefaultConfig(ctx, optFns...)
 	if err != nil {
-		return nil, err
+		return aws.Config{}, err
 	}
 
 	if c.maxAttempts != nil || c.maxBackoff != nil {
@@ -211,14 +313,7 @@ func newClient(ctx context.Context, c config) (client, error) {
 		}
 	}
 
-	var imdsOptFns []func(*imds.Options)
-	if c.maxBackoff != nil {
-		imdsOptFns = append(imdsOptFns, func(o *imds.Options) {
-			o.DisableDefaultMaxBackoff = true
-		})
-	}
-
-	return newIMDSClient(cfg, imdsOptFns...), nil
+	return cfg, nil
 }
 
 type metadata struct {
@@ -245,7 +340,7 @@ func (m *metadata) addTags(ctx context.Context, patterns []*regexp.Regexp) {
 		}) {
 			continue
 		}
-		m.add(ctx, attribute.Key("ec2.tag."+key), "tags/instance/"+key)
+		m.add(ctx, attribute.Key(tagAttributePrefix+key), "tags/instance/"+key)
 	}
 }
 

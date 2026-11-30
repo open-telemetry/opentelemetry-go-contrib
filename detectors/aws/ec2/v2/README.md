@@ -25,3 +25,14 @@ detector := ec2.NewResourceDetectorWithOptions(
 
 Only tags whose keys match at least one pattern are added.
 Access to tags in instance metadata must be enabled for the instance; otherwise no tag attributes are added.
+
+Alternatively, read the tags with the EC2 `DescribeTags` API:
+
+```go
+detector := ec2.NewResourceDetectorWithOptions(
+	ec2.WithDescribeTags(regexp.MustCompile(`^Name$`), regexp.MustCompile(`^team-`)),
+)
+```
+
+This does not require access to tags in instance metadata, but the instance credentials must allow the `ec2:DescribeTags` action.
+If the call fails, the detector returns the remaining attributes together with `resource.ErrPartialResource`.
