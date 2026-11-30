@@ -5,6 +5,7 @@ package otelhttp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/request"
 )
@@ -1332,6 +1334,71 @@ func TestHandlerServeMuxRouteSpanAttribute_PreservesInnerRouteRecordedDuringFall
 		v, ok := data.DataPoints[0].Attributes.Value("http.route")
 		require.True(t, ok)
 		assert.Equal(t, "/api/users/{id}", v.AsString())
+	}
+	assert.True(t, foundDuration)
+}
+
+type nonRecordingSpanSpy struct {
+	noop.Span
+	setAttrs []attribute.KeyValue
+}
+
+func (s *nonRecordingSpanSpy) SetAttributes(kv ...attribute.KeyValue) {
+	s.setAttrs = append(s.setAttrs, kv...)
+}
+
+type nonRecordingTracerSpy struct {
+	noop.Tracer
+	span *nonRecordingSpanSpy
+}
+
+func (t *nonRecordingTracerSpy) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return trace.ContextWithSpan(ctx, t.span), t.span
+}
+
+type nonRecordingTracerProviderSpy struct {
+	noop.TracerProvider
+	tracer *nonRecordingTracerSpy
+}
+
+func (p *nonRecordingTracerProviderSpy) Tracer(_ string, _ ...trace.TracerOption) trace.Tracer {
+	return p.tracer
+}
+
+func TestHandlerServeMuxRouteSpanAttribute_NonRecordingSpanSkipsLateAttrButRecordsMetric(t *testing.T) {
+	spySpan := &nonRecordingSpanSpy{}
+	tp := &nonRecordingTracerProviderSpy{tracer: &nonRecordingTracerSpy{span: spySpan}}
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	h := NewHandler(mux, "test_handler", WithTracerProvider(tp), WithMeterProvider(mp))
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/items/42", http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+
+	for _, kv := range spySpan.setAttrs {
+		assert.NotEqual(t, attribute.Key("http.route"), kv.Key, "non-recording span must skip late http.route SetAttributes call")
+	}
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	foundDuration := false
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name != "http.server.request.duration" {
+			continue
+		}
+		foundDuration = true
+		data, ok := m.Data.(metricdata.Histogram[float64])
+		require.True(t, ok)
+		require.Len(t, data.DataPoints, 1)
+		v, ok := data.DataPoints[0].Attributes.Value("http.route")
+		require.True(t, ok)
+		assert.Equal(t, "/items/{id}", v.AsString())
 	}
 	assert.True(t, foundDuration)
 }
