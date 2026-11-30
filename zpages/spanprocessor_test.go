@@ -195,18 +195,27 @@ func TestSpanProcessorShutdownConcurrentSafe(t *testing.T) {
 	tracer := tp.Tracer("test")
 	ctx := t.Context()
 
-	const numProducers = 4
+	const (
+		numProducers = 4
+		numReaders   = 2
+	)
 	activeSpans := make([][]trace.Span, numProducers)
+	stop := make(chan struct{})
 
-	var producersReady sync.WaitGroup
-	producersReady.Add(numProducers)
+	var (
+		loopsReady   sync.WaitGroup
+		postShutdown sync.WaitGroup
+		shutdownDone atomic.Bool
+		wg           sync.WaitGroup
+	)
+	loopsReady.Add(numProducers + numReaders)
+	postShutdown.Add(numProducers)
 
-	var wg sync.WaitGroup
 	for i := range numProducers {
 		name := "concurrent-" + strconv.Itoa(i)
 		wg.Go(func() {
-			// Populate both completed and un-ended active spans before
-			// signaling Shutdown so Shutdown contends with live state.
+			// Populate both completed and un-ended active spans before entering
+			// the continuous loop so Shutdown contends with live state.
 			for j := range 5 {
 				_, active := tracer.Start(ctx, name)
 				activeSpans[i] = append(activeSpans[i], active)
@@ -217,20 +226,36 @@ func TestSpanProcessorShutdownConcurrentSafe(t *testing.T) {
 				}
 				done.End()
 			}
-			producersReady.Done()
 
-			// Continue starting both ended and un-ended spans concurrently
-			// with Shutdown.
-			for j := range 100 {
+			signaledLoop := false
+			signaledPost := false
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
 				_, span := tracer.Start(ctx, name)
-				if j%4 == 0 {
+				if shutdownDone.Load() && !signaledPost {
 					activeSpans[i] = append(activeSpans[i], span)
+					_, errSpan := tracer.Start(ctx, name)
+					errSpan.SetStatus(codes.Error, "post-shutdown")
+					errSpan.End()
+					signaledPost = true
+					postShutdown.Done()
 					continue
 				}
-				if j%2 == 0 {
+				if len(activeSpans[i]) < 15 {
+					activeSpans[i] = append(activeSpans[i], span)
+				} else {
 					span.SetStatus(codes.Error, "err")
+					span.End()
 				}
-				span.End()
+				if !signaledLoop {
+					signaledLoop = true
+					loopsReady.Done()
+				}
 			}
 		})
 	}
@@ -241,26 +266,46 @@ func TestSpanProcessorShutdownConcurrentSafe(t *testing.T) {
 		"/tracez?zspanname=concurrent-0&ztype=1&zlatencybucket=0",
 		"/tracez?zspanname=concurrent-0&ztype=2",
 	}
-	for range 2 {
+	for range numReaders {
 		wg.Go(func() {
-			producersReady.Wait()
-			for j := range 40 {
+			signaledLoop := false
+			for j := 0; ; j++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
 				req := httptest.NewRequestWithContext(ctx, http.MethodGet, urls[j%len(urls)], http.NoBody)
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, req)
 				resp := w.Result()
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 				_ = resp.Body.Close()
+				if !signaledLoop {
+					signaledLoop = true
+					loopsReady.Done()
+				}
 			}
 		})
 	}
+
+	// Wait until every producer and HTTP reader is actively inside its loop.
+	loopsReady.Wait()
+
+	// Run concurrent Shutdown calls while producers and readers are mid-flight.
+	var shutdownWG sync.WaitGroup
 	for range 2 {
-		wg.Go(func() {
-			producersReady.Wait()
+		shutdownWG.Go(func() {
 			assert.NoError(t, zsp.Shutdown(ctx))
 		})
 	}
+	shutdownWG.Wait()
 
+	// Guarantee every producer runs post-shutdown OnStart and OnEnd calls
+	// before stopping the loops.
+	shutdownDone.Store(true)
+	postShutdown.Wait()
+	close(stop)
 	wg.Wait()
 
 	// Verify both active and completed span state were released even though held
