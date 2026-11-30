@@ -1083,7 +1083,7 @@ func BenchmarkHandlerServeHTTP(b *testing.B) {
 func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 	tests := []struct {
 		name             string
-		optIn            string
+		option            string
 		wantRequestSize  bool
 		wantResponseSize bool
 	}{
@@ -1092,19 +1092,19 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 		},
 		{
 			name:            "request body size only",
-			optIn:           "http.server.request.body.size",
+			option:           "http.server.request.body.size",
 			wantRequestSize: true,
 		},
 		{
 			name:             "response body size only",
-			optIn:            "http.server.response.body.size",
+			option:            "http.server.response.body.size",
 			wantResponseSize: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optIn)
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.option)
 
 			reader := sdkmetric.NewManualReader()
 			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

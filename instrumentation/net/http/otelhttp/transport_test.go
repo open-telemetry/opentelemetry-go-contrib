@@ -2344,7 +2344,7 @@ func TestTransportErrorTypeMetricAttribute(t *testing.T) {
 func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
 	tests := []struct {
 		name     string
-		optIn    string
+		option    string
 		wantSize bool
 	}{
 		{
@@ -2352,14 +2352,14 @@ func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
 		},
 		{
 			name:     "enabled",
-			optIn:    "http.client.request.body.size",
+			option:    "http.client.request.body.size",
 			wantSize: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optIn)
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.option)
 
 			reader := sdkmetric.NewManualReader()
 			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
