@@ -2344,7 +2344,7 @@ func TestTransportErrorTypeMetricAttribute(t *testing.T) {
 func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
 	tests := []struct {
 		name     string
-		option    string
+		option   string
 		wantSize bool
 	}{
 		{
@@ -2352,7 +2352,7 @@ func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
 		},
 		{
 			name:     "enabled",
-			option:    "http.client.request.body.size",
+			option:   "http.client.request.body.size",
 			wantSize: true,
 		},
 	}

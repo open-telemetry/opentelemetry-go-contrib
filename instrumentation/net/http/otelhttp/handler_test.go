@@ -1083,7 +1083,7 @@ func BenchmarkHandlerServeHTTP(b *testing.B) {
 func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 	tests := []struct {
 		name             string
-		option            string
+		option           string
 		wantRequestSize  bool
 		wantResponseSize bool
 	}{
@@ -1092,12 +1092,12 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 		},
 		{
 			name:            "request body size only",
-			option:           "http.server.request.body.size",
+			option:          "http.server.request.body.size",
 			wantRequestSize: true,
 		},
 		{
 			name:             "response body size only",
-			option:            "http.server.response.body.size",
+			option:           "http.server.response.body.size",
 			wantResponseSize: true,
 		},
 	}
