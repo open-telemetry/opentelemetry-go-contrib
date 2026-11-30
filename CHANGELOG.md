@@ -19,7 +19,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Support exemplars on exponential (native) histograms in `go.opentelemetry.io/contrib/bridges/prometheus`. (#8427)
 - Convert Prometheus `UNIT` metadata to UCUM units in `go.opentelemetry.io/contrib/bridges/prometheus`. (#10042)
 - Add the opt-in `go.memory.detailed_type` attribute to `go.memory.used` and `go.cpu.detailed_state` attribute to `go.cpu.time` in `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10021)
-- Add `WithMeterProvider` and HTTP server metrics (`http.server.request.duration`, `http.server.request.body.size`, `http.server.response.body.size`), and record `http.response.body.size` on server spans in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10055)
+- Add `WithMeterProvider` and HTTP server metrics (`http.server.request.duration`, `http.server.request.body.size`, `http.server.response.body.size`), and add opt-in recording of `http.response.body.size` on server spans via the `OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN` environment variable in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10055, #10450)
 - Add `DefaultMinimumRefreshInterval` and `WithMinimumRefreshInterval` to `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10066)
 - Add `WithHostID` option to `go.opentelemetry.io/contrib/detectors/k8sapi` to detect the `host.id` resource attribute from the machine ID reported by the node's kubelet. (#9973)
 - Add support for the `aws.lambda` resource detector in `go.opentelemetry.io/contrib/otelconf/x`. (#9924)
