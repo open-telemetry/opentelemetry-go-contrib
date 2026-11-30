@@ -224,7 +224,7 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 			r.MultipartForm = rCtx.MultipartForm
 		}
 		if !routeUpdated {
-			h.updateSpanRoute(span, route, r, rCtx)
+			h.updateSpanRouteOnUnwind(span, route, r, rCtx)
 		}
 	}()
 	next.ServeHTTP(w, rCtx)
@@ -267,24 +267,61 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 	})
 }
 
-func (h *middleware) updateSpanRoute(span trace.Span, route *routeContext, origReq, rCtx *http.Request) string {
-	var capturedRoute string
-	if route != nil {
-		route.RLock()
-		capturedRoute = route.route
-		route.RUnlock()
+type spanNameUpdate struct {
+	name string
+	set  bool
+}
+
+func (h *middleware) formatSpanNameSafe(r *http.Request) (update spanNameUpdate) {
+	defer func() {
+		_ = recover()
+	}()
+	return spanNameUpdate{name: h.spanNameFormatter(h.operation, r), set: true}
+}
+
+func capturedRoute(route *routeContext) string {
+	if route == nil {
+		return ""
 	}
-	if capturedRoute == "" && rCtx.Pattern != "" {
-		span.SetName(h.spanNameFormatter(h.operation, rCtx))
-		// RequestTraceAttrs already set http.route from origReq.Pattern before
-		// spanStartOptions; only update it when Pattern changed during ServeHTTP.
-		if rCtx.Pattern != origReq.Pattern {
-			if routeStr := semconv.HTTPRoute(rCtx.Pattern); routeStr != "" {
-				span.SetAttributes(h.semconv.Route(routeStr))
-			}
+	route.RLock()
+	captured := route.route
+	route.RUnlock()
+	return captured
+}
+
+func (h *middleware) updateSpanRouteOnUnwind(span trace.Span, route *routeContext, origReq, rCtx *http.Request) {
+	if capturedRoute(route) != "" || rCtx.Pattern == "" {
+		return
+	}
+	// Format outside route.Lock so a slow spanNameFormatter cannot block
+	// a concurrent RouteMiddleware, and recover any formatter panic so it
+	// does not replace the handler's original panic (e.g. http.ErrAbortHandler).
+	nameUpdate := h.formatSpanNameSafe(rCtx)
+	h.applySpanRoute(span, route, origReq, rCtx, nameUpdate)
+}
+
+func (h *middleware) updateSpanRoute(span trace.Span, route *routeContext, origReq, rCtx *http.Request) string {
+	if captured := capturedRoute(route); captured != "" || rCtx.Pattern == "" {
+		return captured
+	}
+	// Format outside route.Lock so a slow spanNameFormatter cannot block
+	// a concurrent RouteMiddleware.
+	nameUpdate := spanNameUpdate{name: h.spanNameFormatter(h.operation, rCtx), set: true}
+	return h.applySpanRoute(span, route, origReq, rCtx, nameUpdate)
+}
+
+func (h *middleware) applySpanRoute(span trace.Span, _ *routeContext, origReq, rCtx *http.Request, nameUpdate spanNameUpdate) string {
+	if nameUpdate.set {
+		span.SetName(nameUpdate.name)
+	}
+	// RequestTraceAttrs already set http.route from origReq.Pattern before
+	// spanStartOptions; only update it when Pattern changed during ServeHTTP.
+	if rCtx.Pattern != origReq.Pattern {
+		if routeStr := semconv.HTTPRoute(rCtx.Pattern); routeStr != "" {
+			span.SetAttributes(h.semconv.Route(routeStr))
 		}
 	}
-	return capturedRoute
+	return ""
 }
 
 func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
