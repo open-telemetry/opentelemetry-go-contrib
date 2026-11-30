@@ -315,9 +315,11 @@ func (h *middleware) updateSpanRoute(span trace.Span, route *routeContext, origR
 func (h *middleware) applySpanRoute(span trace.Span, route *routeContext, origReq, rCtx *http.Request, nameUpdate spanNameUpdate) string {
 	var routeStr string
 	// RequestTraceAttrs already set http.route from origReq.Pattern before
-	// spanStartOptions; only update it when Pattern changed during ServeHTTP.
-	if rCtx.Pattern != origReq.Pattern && !isConnectRedirectPattern(rCtx) {
-		routeStr = semconv.HTTPRoute(rCtx.Pattern)
+	// spanStartOptions; only update it when the normalized route changed during ServeHTTP.
+	if !isConnectRedirectPattern(rCtx) {
+		if candidate := semconv.HTTPRoute(rCtx.Pattern); candidate != "" && candidate != semconv.HTTPRoute(origReq.Pattern) {
+			routeStr = candidate
+		}
 	}
 
 	if route != nil {

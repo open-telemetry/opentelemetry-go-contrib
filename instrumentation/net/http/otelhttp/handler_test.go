@@ -1018,6 +1018,25 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 			wantHasRoute:   true,
 		},
 		{
+			name: "equivalent normalized pattern preserves WithSpanOptions http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanOptions(trace.WithAttributes(attribute.String("http.route", "/custom"))),
+			},
+			method:         http.MethodGet,
+			target:         "http://example.com/items/42",
+			initialPattern: "/items/{id}",
+			wantSpanName:   "GET /items/{id}",
+			wantRoute:      "/custom",
+			wantHasRoute:   true,
+		},
+		{
 			name: "RouteMiddleware inner route takes precedence over outer ServeMux pattern",
 			handler: func() http.Handler {
 				inner := http.NewServeMux()
