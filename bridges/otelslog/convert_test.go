@@ -29,6 +29,10 @@ func (e observedError) Error() string {
 	return "observed"
 }
 
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
 func TestConvertValue(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -144,6 +148,16 @@ func TestConvertValue(t *testing.T) {
 			name:      "error",
 			value:     errors.New("test error"),
 			wantValue: attribute.StringValue("test error"),
+		},
+		{
+			name:      "error typed nil pointer",
+			value:     (*ptrError)(nil),
+			wantValue: attribute.Value{},
+		},
+		{
+			name:      "error typed nil pointer in slice",
+			value:     []error{(*ptrError)(nil)},
+			wantValue: attribute.SliceValue(attribute.Value{}),
 		},
 		{
 			name:      "error-nested",

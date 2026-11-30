@@ -70,7 +70,7 @@ func convertValue(v any) attribute.Value {
 	case []byte:
 		return attribute.ByteSliceValue(val)
 	case error:
-		return attribute.StringValue(val.Error())
+		return convertError(val)
 	case attribute.Value:
 		return val
 	}
@@ -192,7 +192,7 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 	case []byte:
 		return attribute.ByteSliceValue(val), true
 	case error:
-		return attribute.StringValue(val.Error()), true
+		return convertError(val), true
 	case attribute.Value:
 		return val, true
 	}
@@ -268,4 +268,14 @@ func convertUintValue(v uint64) attribute.Value {
 		return attribute.StringValue(strconv.FormatUint(v, 10))
 	}
 	return attribute.Int64Value(int64(v))
+}
+
+// convertError converts err to a string value. A typed nil pointer error
+// yields an empty value instead of calling its Error method, which may
+// dereference nil.
+func convertError(err error) attribute.Value {
+	if rv := reflect.ValueOf(err); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return attribute.Value{}
+	}
+	return attribute.StringValue(err.Error())
 }
