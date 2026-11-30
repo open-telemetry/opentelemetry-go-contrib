@@ -60,16 +60,19 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	)
 	return func(handler http.Handler) http.Handler {
 		return traceware{
-			service:            service,
-			tracer:             tracer,
-			propagators:        cfg.Propagators,
-			handler:            handler,
-			spanNameFormatter:  cfg.spanNameFormatter,
-			publicEndpoint:     cfg.PublicEndpoint,
-			publicEndpointFn:   cfg.PublicEndpointFn,
-			filters:            cfg.Filters,
-			meter:              meter,
-			semconv:            semconv.NewHTTPServer(meter, true, true),
+			service:           service,
+			tracer:            tracer,
+			propagators:       cfg.Propagators,
+			handler:           handler,
+			spanNameFormatter: cfg.spanNameFormatter,
+			publicEndpoint:    cfg.PublicEndpoint,
+			publicEndpointFn:  cfg.PublicEndpointFn,
+			filters:           cfg.Filters,
+			meter:             meter,
+			semconv: semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+				RecordRequestBodySize:  true,
+				RecordResponseBodySize: true,
+			}),
 			metricAttributesFn: cfg.MetricAttributesFn,
 		}
 	}

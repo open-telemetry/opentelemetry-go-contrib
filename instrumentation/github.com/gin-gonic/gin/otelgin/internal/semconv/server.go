@@ -45,22 +45,25 @@ type HTTPServer struct {
 	recordResponseSize        bool
 }
 
-func NewHTTPServer(meter metric.Meter, optIn ...bool) HTTPServer {
-	recordRequestSize := len(optIn) > 0 && optIn[0]
-	recordResponseSize := len(optIn) > 1 && optIn[1]
+// HTTPServerOptions configures optional HTTP server metric behavior.
+type HTTPServerOptions struct {
+	RecordRequestBodySize  bool
+	RecordResponseBodySize bool
+}
 
+func NewHTTPServer(meter metric.Meter, opts HTTPServerOptions) HTTPServer {
 	server := HTTPServer{
-		recordRequestSize:  recordRequestSize,
-		recordResponseSize: recordResponseSize,
+		recordRequestSize:  opts.RecordRequestBodySize,
+		recordResponseSize: opts.RecordResponseBodySize,
 	}
 
 	var err error
-	if recordRequestSize {
+	if opts.RecordRequestBodySize {
 		server.requestBodySizeHistogram, err = httpconv.NewServerRequestBodySize(meter)
 		handleErr(err)
 	}
 
-	if recordResponseSize {
+	if opts.RecordResponseBodySize {
 		server.responseBodySizeHistogram, err = httpconv.NewServerResponseBodySize(meter)
 		handleErr(err)
 	}

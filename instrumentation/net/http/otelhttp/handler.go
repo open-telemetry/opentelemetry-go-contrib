@@ -83,11 +83,10 @@ func (h *middleware) configure(c *config) {
 	h.spanNameFormatter = c.SpanNameFormatter
 	h.publicEndpointFn = c.PublicEndpointFn
 	h.server = c.ServerName
-	h.semconv = semconv.NewHTTPServer(
-		c.Meter,
-		x.OptInMetrics.Enabled("http.server.request.body.size"),
-		x.OptInMetrics.Enabled("http.server.response.body.size"),
-	)
+	h.semconv = semconv.NewHTTPServer(c.Meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
+		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
+	})
 	h.metricAttributesFn = c.MetricAttributesFn
 }
 
@@ -142,9 +141,9 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 		}
 	}
 
-	// if request body is nil or NoBody, we don't want to mutate the body as it
-	// will affect the identity of it in an unforeseeable way because we assert
-	// ReadCloser fulfills a certain interface and it is indeed nil or NoBody.
+	// Track request body reads for the http.request.body.size span attribute
+	// and optional read events. This is independent of request body size
+	// metric opt-in.
 	bw := request.NewBodyWrapper(r.Body, readRecordFunc)
 	if r.Body != nil && r.Body != http.NoBody {
 		origReq := r

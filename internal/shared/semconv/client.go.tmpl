@@ -38,15 +38,10 @@ type HTTPClientOptions struct {
 	RecordRequestBodySize bool
 }
 
-func NewHTTPClient(meter metric.Meter, opts ...HTTPClientOptions) HTTPClient {
-	var options HTTPClientOptions
-	if len(opts) > 0 {
-		options = opts[0]
-	}
+func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
+	client := HTTPClient{recordRequestBodySize: opts.RecordRequestBodySize}
 
-	client := HTTPClient{recordRequestBodySize: options.RecordRequestBodySize}
-
-	if options.RecordRequestBodySize {
+	if opts.RecordRequestBodySize {
 		var err error
 		client.requestBodySize, err = httpconv.NewClientRequestBodySize(meter)
 		handleErr(err)

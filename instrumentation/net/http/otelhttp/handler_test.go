@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,7 +137,7 @@ func TestHandlerResponseControllerFlushErrorOnly(t *testing.T) {
 }
 
 func TestHandlerBasics(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.server.request.body.size,http.server.response.body.size")
+	enableBodySizeMetrics(t)
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 	rr := httptest.NewRecorder()
 
@@ -212,7 +213,7 @@ func (w readerFromResponseRecorder) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func TestHandlerResponseBodySizeReadFrom(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.server.response.body.size")
+	enableBodySizeMetrics(t)
 	body := "test"
 	bodysize := int64(len(body))
 
@@ -790,7 +791,7 @@ func TestSpanStatus(t *testing.T) {
 }
 
 func TestHandlerWithMetricAttributesFn(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.server.request.body.size,http.server.response.body.size")
+	enableBodySizeMetrics(t)
 	const (
 		serverRequestSize  = "http.server.request.size"
 		serverResponseSize = "http.server.response.size"
@@ -863,7 +864,7 @@ func TestHandlerWithMetricAttributesFn(t *testing.T) {
 }
 
 func TestHandlerServeMuxRouteMetric(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.server.request.body.size,http.server.response.body.size")
+	enableBodySizeMetrics(t)
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 
 	reader := sdkmetric.NewManualReader()
@@ -1100,6 +1101,12 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 			option:           "http.server.response.body.size",
 			wantResponseSize: true,
 		},
+		{
+			name:             "both request and response body size",
+			option:           "http.server.request.body.size,http.server.response.body.size",
+			wantRequestSize:  true,
+			wantResponseSize: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1143,14 +1150,17 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 func assertMetricPresence(t *testing.T, rm metricdata.ResourceMetrics, name string, want bool) {
 	t.Helper()
 
-	found := false
-	for _, scope := range rm.ScopeMetrics {
-		for _, metric := range scope.Metrics {
-			if metric.Name == name {
-				found = true
-			}
-		}
-	}
+	found := slices.ContainsFunc(rm.ScopeMetrics, func(sm metricdata.ScopeMetrics) bool {
+		return slices.ContainsFunc(sm.Metrics, func(m metricdata.Metrics) bool { return m.Name == name })
+	})
 
 	assert.Equal(t, want, found, "unexpected presence of metric %q", name)
+}
+
+func enableBodySizeMetrics(t testing.TB) {
+	t.Helper()
+	t.Setenv(
+		"OTEL_GO_X_HTTP_METRICS_OPTIN",
+		"http.server.request.body.size,http.server.response.body.size,http.client.request.body.size,http.client.response.body.size",
+	)
 }

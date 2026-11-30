@@ -904,7 +904,7 @@ func TestWithHTTPTrace(t *testing.T) {
 }
 
 func TestTransportMetrics(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	requestBody := []byte("john")
 	responseBody := []byte("Hello, world!")
 
@@ -1119,7 +1119,7 @@ func TestTransportMetrics(t *testing.T) {
 }
 
 func TestTransportMetricsReportFinalRequestBodySize(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1197,7 +1197,7 @@ func TestTransportMetricsReportFinalRequestBodySize(t *testing.T) {
 }
 
 func TestTransportMetricsReportFinalRequestBodySizeUnknownLength(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1275,7 +1275,7 @@ func TestTransportMetricsReportFinalRequestBodySizeUnknownLength(t *testing.T) {
 }
 
 func TestTransportMetricsRecordedBeforeResponseBodyFinalized(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1327,7 +1327,7 @@ func (tr *errAsyncBodyCloseTransport) RoundTrip(r *http.Request) (*http.Response
 }
 
 func TestTransportErrorReportsFinalRequestBodySize(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1387,7 +1387,7 @@ func (tr *overDeclaredBodyTransport) RoundTrip(r *http.Request) (*http.Response,
 }
 
 func TestTransportMetricsReportActualSizeOverDeclaredContentLength(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1462,7 +1462,7 @@ func (asyncBlockedCloseTransport) RoundTrip(r *http.Request) (*http.Response, er
 }
 
 func TestTransportMetricsRecordedWhenRequestBodyCloseBlocks(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1517,7 +1517,7 @@ func (tr bodyReplayingTransport) RoundTrip(r *http.Request) (*http.Response, err
 }
 
 func TestTransportMetricsRecordedWhenRequestBodyDrainedWithoutClose(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1957,7 +1957,7 @@ func assertClientScopeMetrics(t *testing.T, sm metricdata.ScopeMetrics, attrs at
 }
 
 func TestCustomAttributesHandling(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 	const (
 		clientRequestSize = "http.client.request.size"
@@ -2022,7 +2022,7 @@ func TestCustomAttributesHandling(t *testing.T) {
 }
 
 func TestMetricsExistenceOnRequestError(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 
 	ctx := t.Context()
@@ -2060,7 +2060,7 @@ func TestMetricsExistenceOnRequestError(t *testing.T) {
 }
 
 func TestDefaultAttributesHandling(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 	const (
 		clientRequestSize = "http.client.request.size"
@@ -2285,7 +2285,7 @@ func TestHandleErrorOnGetBodyError(t *testing.T) {
 }
 
 func TestTransportErrorTypeMetricAttribute(t *testing.T) {
-	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+	enableBodySizeMetrics(t)
 	ctx := t.Context()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

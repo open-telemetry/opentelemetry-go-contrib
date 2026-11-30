@@ -58,7 +58,10 @@ func Middleware(service string, opts ...Option) gin.HandlerFunc {
 		metric.WithInstrumentationVersion(Version),
 	)
 
-	sc := semconv.NewHTTPServer(meter, true, true)
+	sc := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  true,
+		RecordResponseBodySize: true,
+	})
 
 	return func(c *gin.Context) {
 		requestStartTime := time.Now()
