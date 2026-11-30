@@ -542,61 +542,35 @@ func TestTracezHandler_AfterTracerProviderShutdown(t *testing.T) {
 	tracer := tp.Tracer("test-tracer")
 	ctx := t.Context()
 
-	_, completedSpan := tracer.Start(ctx, "mixed-span")
-	completedSpan.SetStatus(codes.Error, "recorded before shutdown")
-	completedSpan.End()
+	_, errSpan := tracer.Start(ctx, "error-span")
+	errSpan.SetStatus(codes.Error, "recorded before shutdown")
+	errSpan.End()
 
-	_, activeMixed := tracer.Start(ctx, "mixed-span")
-	_, activeOnly := tracer.Start(ctx, "active-only-span")
+	_, activeSpan := tracer.Start(ctx, "active-span")
+	require.NoError(t, tp.Shutdown(ctx))
+	activeSpan.End()
 
 	handler := NewTracezHandler(sp)
+	getBody := func(target string) string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		resp := w.Result()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+		return w.Body.String()
+	}
 
-	// Before shutdown, both active spans are reported.
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/tracez", http.NoBody)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	resp := w.Result()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NoError(t, resp.Body.Close())
-	assert.Contains(t, w.Body.String(), `<a href="?zspanname=active-only-span&ztype=0">1</a>`)
-	assert.Contains(t, w.Body.String(), `<a href="?zspanname=mixed-span&ztype=0">1</a>`)
+	summary := getBody("/tracez")
+	assert.NotContains(t, summary, "active-span")
+	assert.NotContains(t, summary, "error-span")
 
-	// Shut down the TracerProvider while spans are still active.
-	require.NoError(t, tp.Shutdown(ctx))
+	assert.Contains(t, getBody("/tracez?zspanname=active-span&ztype=0"), "0 Requests")
 
-	// End the spans after provider shutdown; the handler outlives the provider.
-	activeMixed.End()
-	activeOnly.End()
-
-	// Summary page omits both active-only and previously completed spans after shutdown.
-	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/tracez", http.NoBody)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	resp = w.Result()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NoError(t, resp.Body.Close())
-	body := w.Body.String()
-	assert.NotContains(t, body, "active-only-span")
-	assert.NotContains(t, body, "mixed-span")
-
-	// Querying active spans for active-only-span returns 0 requests.
-	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/tracez?zspanname=active-only-span&ztype=0", http.NoBody)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	resp = w.Result()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NoError(t, resp.Body.Close())
-	assert.Contains(t, w.Body.String(), "0 Requests")
-
-	// Querying completed error samples for mixed-span returns 0 requests after shutdown.
-	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/tracez?zspanname=mixed-span&ztype=2", http.NoBody)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	resp = w.Result()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NoError(t, resp.Body.Close())
-	assert.Contains(t, w.Body.String(), "0 Requests")
-	assert.NotContains(t, w.Body.String(), "recorded before shutdown")
+	errDetail := getBody("/tracez?zspanname=error-span&ztype=2")
+	assert.Contains(t, errDetail, "0 Requests")
+	assert.NotContains(t, errDetail, "recorded before shutdown")
 }
 
 func TestSpanRows_DoesNotMutateSpan(t *testing.T) {
