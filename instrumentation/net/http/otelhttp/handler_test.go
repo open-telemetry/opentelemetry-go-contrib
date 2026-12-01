@@ -1161,6 +1161,6 @@ func enableBodySizeMetrics(t testing.TB) {
 	t.Helper()
 	t.Setenv(
 		"OTEL_GO_X_HTTP_METRICS_OPTIN",
-		"http.server.request.body.size,http.server.response.body.size,http.client.request.body.size,http.client.response.body.size",
+		"http.server.request.body.size,http.server.response.body.size,http.client.request.body.size",
 	)
 }
