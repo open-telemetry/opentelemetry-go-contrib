@@ -1,7 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package gcp provides a resource detector for GCP Cloud Function.
+// Package gcp provides a resource detector for Google Cloud Platform environments.
 package gcp
 
 import (
