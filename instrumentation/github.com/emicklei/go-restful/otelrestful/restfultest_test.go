@@ -790,7 +790,7 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "unknown request content length (-1) omits request body size metric",
-			optInEnv:           "http.server.response.body.size",
+			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "chunked",
@@ -820,9 +820,7 @@ func TestMetrics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.optInEnv != "" {
-				t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optInEnv)
-			}
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optInEnv)
 
 			reader := sdkmetric.NewManualReader()
 			meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
