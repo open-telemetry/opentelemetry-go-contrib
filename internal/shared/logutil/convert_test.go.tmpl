@@ -33,6 +33,28 @@ type ptrError struct{ msg string }
 
 func (e *ptrError) Error() string { return e.msg }
 
+func BenchmarkConvertError(b *testing.B) {
+	err := errors.New("test error")
+	typedNil := (*ptrError)(nil)
+
+	for _, tt := range []struct {
+		name  string
+		value any
+	}{
+		{name: "Error", value: err},
+		{name: "TypedNil", value: typedNil},
+		{name: "ErrorInSlice", value: []error{err}},
+		{name: "TypedNilInSlice", value: []error{typedNil}},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				convertValue(tt.value)
+			}
+		})
+	}
+}
+
 func TestConvertValue(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
