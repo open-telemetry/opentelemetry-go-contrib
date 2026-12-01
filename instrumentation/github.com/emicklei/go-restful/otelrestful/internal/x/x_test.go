@@ -4,12 +4,18 @@
 package x
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestListFeatureEnabled(t *testing.T) {
+	const envKey = "OTEL_GO_X_HTTP_METRICS_OPTIN"
+	t.Setenv(envKey, "")
+	if err := os.Unsetenv(envKey); err != nil {
+		t.Fatal(err)
+	}
 	const metricA = "http.server.request.body.size"
 	const metricB = "http.server.response.body.size"
 	const otherMetric = "http.server.request.duration"
