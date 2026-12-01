@@ -17,6 +17,7 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful/internal/semconv"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful/internal/x"
 )
 
 // ScopeName is the instrumentation scope name.
@@ -50,8 +51,8 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 		metric.WithInstrumentationVersion(Version),
 	)
 	semconvServer := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
-		RecordRequestBodySize:  true,
-		RecordResponseBodySize: true,
+		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
+		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
 	})
 
 	return func(req *restful.Request, resp *restful.Response, chain *restful.FilterChain) {
