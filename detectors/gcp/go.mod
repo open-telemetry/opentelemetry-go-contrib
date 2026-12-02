@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/compute/metadata v0.10.0
 	github.com/google/go-cmp v0.7.0
 	github.com/stretchr/testify v1.12.1
-	go.opentelemetry.io/otel v1.47.1-0.20261201204708-2468f387ee89
+	go.opentelemetry.io/otel v1.47.1-0.20261202151517-d97797f79768
 	go.opentelemetry.io/otel/sdk v1.47.1-0.20261119094326-34915e1fc1ec
 	golang.org/x/oauth2 v0.38.0
 )
