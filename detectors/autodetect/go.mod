@@ -19,6 +19,7 @@ require (
 	go.opentelemetry.io/contrib/detectors/docker v0.19.0
 	go.opentelemetry.io/contrib/detectors/dynatrace v0.19.0
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0
+	go.opentelemetry.io/contrib/detectors/heroku v0.19.0
 	go.opentelemetry.io/contrib/detectors/hetzner v0.19.0
 	go.opentelemetry.io/contrib/detectors/ibmcloud/classic v0.19.0
 	go.opentelemetry.io/contrib/detectors/ibmcloud/vpc v0.19.0
@@ -197,3 +198,5 @@ replace go.opentelemetry.io/contrib/detectors/upcloud => ../upcloud
 replace go.opentelemetry.io/contrib/detectors/azure/azureaks => ../azure/azureaks
 
 replace go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp => ../../instrumentation/net/http/otelhttp
+
+replace go.opentelemetry.io/contrib/detectors/heroku => ../heroku
