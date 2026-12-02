@@ -632,6 +632,20 @@ func TestNewSDKWithEnvVarDoesNotModifyOptions(t *testing.T) {
 	require.NoError(t, sdk.Shutdown(t.Context()))
 }
 
+func TestCreateSDKIgnoresEnvVar(t *testing.T) {
+	t.Setenv(envVarConfigFile, filepath.Join("testdata", "file_missing.yaml"))
+
+	sdk, err := CreateSDK(
+		WithContext(t.Context()),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider: &MeterProvider{},
+		}),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
+	assert.IsType(t, &sdkmetric.MeterProvider{}, sdk.MeterProvider())
+}
+
 func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfiguration {
 	material.CACertPath = filepath.ToSlash(material.CACertPath)
 	material.ClientCertPath = filepath.ToSlash(material.ClientCertPath)
