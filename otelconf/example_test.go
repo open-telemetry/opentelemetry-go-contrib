@@ -55,12 +55,18 @@ func Example() {
 // Add values to a configuration file that only the application knows at
 // startup, such as a generated service.instance.id, before creating the SDK.
 func ExampleCreateSDK() {
-	b, err := os.ReadFile(filepath.Join("testdata", "v1.0.0.yaml"))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	c, err := otelconf.ParseYAML(b)
+	c, err := otelconf.ParseYAML([]byte(`
+file_format: "1.0"
+resource:
+  attributes:
+    - name: service.name
+      value: example
+tracer_provider:
+  processors:
+    - simple:
+        exporter:
+          console:
+`))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -83,6 +89,7 @@ func ExampleCreateSDK() {
 		}
 	}()
 	otel.SetTracerProvider(s.TracerProvider())
+	// Output:
 }
 
 // Serve metrics on the application's own HTTP server: build the Prometheus
