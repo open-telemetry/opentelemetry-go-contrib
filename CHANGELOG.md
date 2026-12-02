@@ -90,6 +90,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Set `error.type` on the span and on the request-duration, request-body-size, and response-body-size metrics for failed server requests in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Classify an observed response-write error, non-EOF request-body read error, or request-context error (in that order), falling back to the status-code string for a 5xx response. (#9404)
 - Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
 - Use the standardized SNS system value `aws.sns` instead of the custom value `aws_sns` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`.
