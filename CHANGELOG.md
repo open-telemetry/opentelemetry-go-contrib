@@ -46,6 +46,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add `aws.sns.topic.arn` from `TopicArn` to SNS `Publish` and `PublishBatch` spans in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#9954)
 - Add the opt-in `http.client.active_requests` metric to `Transport` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, enabled by listing it in the `OTEL_GO_X_HTTP_METRICS_OPTIN` environment variable. (#10069)
 - Add the `aws.ecs.task.id` resource attribute, parsed from the task ARN, to `go.opentelemetry.io/contrib/detectors/aws/ecs`, matching the `ecs` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#10087)
+- Add the `db.operation.name` attribute to DynamoDB spans in the default attribute builder of `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#8295)
 - Add `go.opentelemetry.io/contrib/detectors/upcloud`, a new resource detector for UpCloud Cloud Servers, ported from `processor/resourcedetectionprocessor/internal/upcloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.region`, `host.id`, and `host.name`. (#9498)
 
 ### Changed
@@ -91,11 +92,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - Substitute environment variables in `go.opentelemetry.io/contrib/otelconf` after the configuration is parsed, so a substituted value can no longer add keys to or truncate the configuration, and return substitution errors that a later valid reference previously discarded. (#10088)
+- Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
 - Use the standardized SNS system value `aws.sns` instead of the custom value `aws_sns` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`.
   This corrects an existing mismatch with the semantic conventions; the standardized SNS value was already `aws.sns` before v1.45.0. (#10343)
 - Bound Azure VM metadata requests to ten seconds and reject responses over 1 MiB in `go.opentelemetry.io/contrib/detectors/azure/azurevm`. (#10299)
 - Fix response body size accounting for copies through `ReadFrom` in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`. (#10317)
+- Trim whitespace around every semicolon-separated part of the `X-Amzn-Trace-Id` header in `go.opentelemetry.io/contrib/propagators/aws/xray`, so a space before a non-final field such as `Parent` no longer drops the trace context. (#10336)
 - Send the `Metadata` header as `true` instead of `True` in `go.opentelemetry.io/contrib/detectors/azure/azurevm`, as the Azure Instance Metadata Service rejects requests with `True`. (#10264)
 - Use the sampling endpoint in `go.opentelemetry.io/contrib/samplers/jaegerremote/example` so the example applies the remote sampling strategy. (#10089)
 - Render all latency columns for active spans and add the missing closing anchor tag for error counts in the summary table of `go.opentelemetry.io/contrib/zpages`. (#10074)

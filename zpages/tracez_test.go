@@ -532,6 +532,47 @@ func TestTracezHandler_CustomMountPaths(t *testing.T) {
 	}
 }
 
+func TestTracezHandler_AfterTracerProviderShutdown(t *testing.T) {
+	sp := NewSpanProcessor()
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSpanProcessor(sp),
+	)
+
+	tracer := tp.Tracer("test-tracer")
+	ctx := t.Context()
+
+	_, errSpan := tracer.Start(ctx, "error-span")
+	errSpan.SetStatus(codes.Error, "recorded before shutdown")
+	errSpan.End()
+
+	_, activeSpan := tracer.Start(ctx, "active-span")
+	require.NoError(t, tp.Shutdown(ctx))
+	activeSpan.End()
+
+	handler := NewTracezHandler(sp)
+	getBody := func(target string) string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		resp := w.Result()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+		return w.Body.String()
+	}
+
+	summary := getBody("/tracez")
+	assert.NotContains(t, summary, "active-span")
+	assert.NotContains(t, summary, "error-span")
+
+	assert.Contains(t, getBody("/tracez?zspanname=active-span&ztype=0"), "0 Requests")
+
+	errDetail := getBody("/tracez?zspanname=error-span&ztype=2")
+	assert.Contains(t, errDetail, "0 Requests")
+	assert.NotContains(t, errDetail, "recorded before shutdown")
+}
+
 func TestSpanRows_DoesNotMutateSpan(t *testing.T) {
 	sp := NewSpanProcessor()
 	defer func() {
