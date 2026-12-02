@@ -6,10 +6,13 @@ package gcp
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
@@ -785,6 +788,24 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 		semconv.CloudRegion("us-central1"),
 		semconv.CloudAvailabilityZone("us-central1-c"),
 	), res)
+}
+
+func TestGCEDetectHostType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/computeMetadata/v1/instance/machine-type" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("projects/123456789012/machineTypes/e2-medium"))
+	}))
+	defer srv.Close()
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+	res, err := (&GCE{}).Detect(t.Context())
+	require.NoError(t, err)
+	v, ok := res.Set().Value(semconv.HostTypeKey)
+	require.True(t, ok)
+	assert.Equal(t, "e2-medium", v.AsString())
 }
 
 func TestDetectCanceledContext(t *testing.T) {

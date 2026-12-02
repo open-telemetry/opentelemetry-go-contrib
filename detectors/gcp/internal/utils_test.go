@@ -42,7 +42,7 @@ const (
 	fakeInstanceID          = "1234567891"
 	fakeInstanceName        = "my-instance"
 	fakeInstanceHostname    = fakeInstanceName + "." + fakeZone + ".c." + fakeProjectID + ".internal"
-	fakeInstanceMachineType = "n1-standard1"
+	fakeInstanceMachineType = "projects/123456789012/machineTypes/n1-standard1"
 )
 
 type FakeMetadataTransport struct {
