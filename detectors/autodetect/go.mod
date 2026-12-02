@@ -31,7 +31,7 @@ require (
 	go.opentelemetry.io/contrib/detectors/tencent/cvm v0.19.0
 	go.opentelemetry.io/contrib/detectors/upcloud v0.19.0
 	go.opentelemetry.io/contrib/detectors/vultr v0.19.0
-	go.opentelemetry.io/otel v1.47.1-0.20261201204708-2468f387ee89
+	go.opentelemetry.io/otel v1.47.1-0.20261202151517-d97797f79768
 	go.opentelemetry.io/otel/sdk v1.47.1-0.20261119094326-34915e1fc1ec
 )
 
