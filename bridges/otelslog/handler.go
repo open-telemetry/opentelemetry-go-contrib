@@ -231,7 +231,7 @@ func (h *Handler) convertRecord(r slog.Record) log.Record {
 
 		if n > 0 {
 			var stack [recordAttrsBufferSize]attribute.KeyValue
-			kvs, err := appendRecordAttrs(recordAttrsBuffer(stack[:0], n), &r)
+			kvs, err := appendRecordAttrs(stack[:0], n, &r)
 			if err != nil {
 				record.SetErr(err)
 			}
@@ -253,7 +253,7 @@ func (h *Handler) convertRecord(r slog.Record) log.Record {
 		}
 	} else if n > 0 {
 		var stack [recordAttrsBufferSize]attribute.KeyValue
-		kvs, err := appendRecordAttrs(recordAttrsBuffer(stack[:0], n), &r)
+		kvs, err := appendRecordAttrs(stack[:0], n, &r)
 		if err != nil {
 			record.SetErr(err)
 		}
@@ -426,23 +426,28 @@ func newKVBuffer(n int) *kvBuffer {
 
 // recordAttrsBufferSize is the number of record attributes convertRecord can
 // convert without allocating.
+//
+// attribute.KeyValue is 64 bytes, so the stack array costs 1 KiB of stack per
+// convertRecord call. At 16, BenchmarkHandlerHandleAttrs shows the converted
+// attributes no longer allocate for the 1, 5 and 10 attribute cases, with and
+// without a group. Records with more than 16 attributes fall back to the heap
+// and perform as before (the 20 and 40 attribute cases). Re-run that benchmark
+// when changing this value.
 const recordAttrsBufferSize = 16
 
-// recordAttrsBuffer returns an empty slice to convert n record attributes
-// into. It returns stack if n fits, so callers can back stack with an array on
-// their stack. This is only safe because the converted attributes are copied
-// by [log.Record.AddAttributes] and [attribute.Map], so the buffer is not
-// referenced after convertRecord returns.
-func recordAttrsBuffer(stack []attribute.KeyValue, n int) []attribute.KeyValue {
+// appendRecordAttrs converts the n attributes of r into stack, or into a new
+// slice if n exceeds cap(stack). It returns the converted attributes and the
+// last error-valued attribute of r, if any.
+//
+// Callers back stack with an array on their own stack. This is only safe
+// because the converted attributes are copied by [log.Record.AddAttributes]
+// and [attribute.Map], so the result is not referenced after convertRecord
+// returns.
+func appendRecordAttrs(stack []attribute.KeyValue, n int, r *slog.Record) ([]attribute.KeyValue, error) {
+	dst := stack[:0]
 	if n > cap(stack) {
-		return make([]attribute.KeyValue, 0, n)
+		dst = make([]attribute.KeyValue, 0, n)
 	}
-	return stack[:0]
-}
-
-// appendRecordAttrs appends the converted attributes of r to dst. It returns
-// the last error-valued attribute of r, if any.
-func appendRecordAttrs(dst []attribute.KeyValue, r *slog.Record) ([]attribute.KeyValue, error) {
 	var err error
 	r.Attrs(func(a slog.Attr) bool {
 		dst = appendAttr(dst, a, &err)
@@ -483,6 +488,9 @@ func (b *kvBuffer) KeyValues(kvs ...attribute.KeyValue) []attribute.KeyValue {
 
 // AddAttrs adds attrs to b.
 func (b *kvBuffer) AddAttrs(attrs []slog.Attr) {
+	// Collect into a local and assign b.data once at the end, so b.data is
+	// never left half-updated if appendAttr panics partway through. Do not
+	// inline this into b.data.
 	data := slices.Grow(b.data, len(attrs))
 	for _, a := range attrs {
 		data = appendAttr(data, a, &b.err)
@@ -562,6 +570,7 @@ func convert(v slog.Value) attribute.Value {
 			// Keep error-valued attributes: a group maps to an attribute.MAP
 			// that has no dedicated error slot like a record does, so a
 			// promoted error would be silently dropped.
+			// A nil errp keeps error-valued attributes in kvs.
 			kvs = appendAttr(kvs, a, nil)
 		}
 		return attribute.MapValue(kvs...)
