@@ -5,10 +5,12 @@ package provider
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestInvalidEnvVarName(t *testing.T) {
@@ -16,8 +18,8 @@ func TestInvalidEnvVarName(t *testing.T) {
 	require.ErrorContains(t, err, errors.New("invalid environment variable name: $%&(*&)").Error())
 }
 
-func TestCheckRawConfTypeNil(t *testing.T) {
-	err := checkRawConfType([]byte{})
+func TestResolveScalarEmpty(t *testing.T) {
+	_, err := resolveScalar("# only a comment")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "unsupported type=<nil> for retrieved config")
 }
@@ -74,16 +76,67 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: $${NOT_REPLACED}",
 		},
 		{
+			name:  "escaped dollar sign at the end of a plain scalar",
+			input: "key: cost$$",
+			want:  "key: cost$",
+		},
+		{
+			name:  "escaped dollar sign at the end of a quoted scalar",
+			input: "key: 'cost$$'",
+			want:  "key: cost$",
+		},
+		{
+			name:  "escaped dollar signs around a reference",
+			input: "key: $$${TEST_VAR}$$",
+			env:   map[string]string{"TEST_VAR": "test_value"},
+			want:  "key: $test_value$",
+		},
+		{
+			name:  "four dollar signs are two escapes",
+			input: "key: $$$$x",
+			want:  "key: $$x",
+		},
+		{
 			name:  "mixed escaped and unescaped",
 			input: "key1: ${REPLACE_ME}\nkey2: $${NOT_REPLACED}",
 			env:   map[string]string{"REPLACE_ME": "replaced"},
 			want:  "key1: replaced\nkey2: ${NOT_REPLACED}",
 		},
 		{
-			name:  "environment variable in key position",
+			name:  "environment variable in key position is not substituted",
 			input: "${KEY_VAR}: value",
 			env:   map[string]string{"KEY_VAR": "dynamic_key"},
-			want:  "dynamic_key: value",
+			want:  "${KEY_VAR}: value",
+		},
+		{
+			name:  "environment variables in a sequence",
+			input: "key:\n  - ${VAR1}\n  - ${VAR2}\n",
+			env:   map[string]string{"VAR1": "first", "VAR2": "2"},
+			want:  "key:\n  - first\n  - 2\n",
+		},
+		{
+			name:  "aliased environment variable is substituted once",
+			input: "key: &anchor $$${TEST_VAR}\nkey2: *anchor\n",
+			env:   map[string]string{"TEST_VAR": "test_value"},
+			want:  "key: $test_value\nkey2: $test_value\n",
+		},
+		{
+			name:  "aliased environment variable keeps its type",
+			input: "key: &anchor ${NUM_VAR}\nkey2: *anchor\n",
+			env:   map[string]string{"NUM_VAR": "42"},
+			want:  "key: 42\nkey2: 42\n",
+		},
+		{
+			name:  "anchored value used as a key is not substituted",
+			input: "key: &anchor ${KEY_VAR}\n? *anchor\n: true\n",
+			env:   map[string]string{"KEY_VAR": "injected"},
+			want:  "key: injected\n${KEY_VAR}: true\n",
+		},
+		{
+			name:  "anchor defined on a key is substituted where it is a value",
+			input: "&anchor ${KEY_VAR}: ignored\nkey: *anchor\n",
+			env:   map[string]string{"KEY_VAR": "value"},
+			want:  "${KEY_VAR}: ignored\nkey: value\n",
 		},
 		{
 			name:  "multiple environment variables in same line",
@@ -93,6 +146,18 @@ func TestReplaceEnvVar(t *testing.T) {
 				"VAR2": "second",
 			},
 			want: "key: first and second",
+		},
+		{
+			name:  "empty reference leaves no whitespace in a typed value",
+			input: "limit: ${NUM_VAR} ${UNDEFINED_VAR}",
+			env:   map[string]string{"NUM_VAR": "4"},
+			want:  "limit: 4",
+		},
+		{
+			name:  "empty reference leaves no whitespace in a tagged value",
+			input: "limit: !!int ${NUM_VAR} ${UNDEFINED_VAR}",
+			env:   map[string]string{"NUM_VAR": "4"},
+			want:  "limit: 4",
 		},
 		{
 			name:  "environment variable with spaces in default",
@@ -136,6 +201,48 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: \"quoted_value\"",
 		},
 		{
+			name:  "quoted boolean environment variable is a string",
+			input: "key: \"${BOOL_VAR}\"",
+			env:   map[string]string{"BOOL_VAR": "true"},
+			want:  "key: \"true\"",
+		},
+		{
+			name:  "quoted reference takes YAML text as a string",
+			input: `key: "${MAP_VAR}"`,
+			env:   map[string]string{"MAP_VAR": "team: platform"},
+			want:  `key: "team: platform"`,
+		},
+		{
+			name:  "block scalar takes YAML text as a string",
+			input: "key: |\n  ${MAP_VAR}\n",
+			env:   map[string]string{"MAP_VAR": "team: platform"},
+			want:  "key: \"team: platform\\n\"",
+		},
+		{
+			name:  "tagged reference keeps its tag",
+			input: "key: !!int \"${NUM_VAR}\"",
+			env:   map[string]string{"NUM_VAR": "42"},
+			want:  "key: 42",
+		},
+		{
+			name:  "quoted and tagged references in a flow sequence",
+			input: "key: [\"${TEST_VAR}\", !!int '${NUM_VAR}']",
+			env:   map[string]string{"TEST_VAR": "test_value", "NUM_VAR": "42"},
+			want:  "key: [test_value, 42]",
+		},
+		{
+			name:  "value that is a quoted scalar is kept as written",
+			input: "key: ${QUOTED_VAR}",
+			env:   map[string]string{"QUOTED_VAR": `"quoted"`},
+			want:  `key: '"quoted"'`,
+		},
+		{
+			name:  "value with a line break is kept as written",
+			input: "key: ${MULTILINE_VAR}",
+			env:   map[string]string{"MULTILINE_VAR": "line one\nline two"},
+			want:  `key: "line one\nline two"`,
+		},
+		{
 			name:  "environment variable with special characters",
 			input: "key: ${SPECIAL_VAR}",
 			env:   map[string]string{"SPECIAL_VAR": "value\\nwith\\tescape"},
@@ -152,28 +259,104 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: a $ b",
 		},
 		{
+			name:    "comment cuts a plain reference short",
+			input:   "key: ${TEST_VAR:-default # label}",
+			env:     map[string]string{"TEST_VAR": "test_value"},
+			wantErr: true,
+		},
+		{
+			name:  "quoted reference with a comment in the default",
+			input: `key: "${UNDEFINED_VAR:-default # label}"`,
+			want:  `key: "default # label"`,
+		},
+		{
+			name:  "unterminated reference in a quoted scalar is literal",
+			input: `key: "${TEST_VAR"`,
+			want:  `key: "${TEST_VAR"`,
+		},
+		{
 			name: "complex YAML with multiple substitutions",
-			input: `service:
-		  name: ${SERVICE_NAME:-default-service}
-		  version: ${SERVICE_VERSION}
-		config:
-		  endpoint: ${ENDPOINT}
-		  escaped: $${NOT_REPLACED}`,
+			input: "service:\n" +
+				"  name: ${SERVICE_NAME:-default-service}\n" +
+				"  version: ${SERVICE_VERSION}\n" +
+				"config:\n" +
+				"  endpoint: ${ENDPOINT}\n" +
+				"  escaped: $${NOT_REPLACED}\n",
 			env: map[string]string{
 				"SERVICE_VERSION": "1.0.0",
 				"ENDPOINT":        "http://localhost:8080",
 			},
-			want: `service:
-		  name: default-service
-		  version: 1.0.0
-		config:
-		  endpoint: http://localhost:8080
-		  escaped: ${NOT_REPLACED}`,
+			want: "service:\n" +
+				"  name: default-service\n" +
+				"  version: 1.0.0\n" +
+				"config:\n" +
+				"  endpoint: http://localhost:8080\n" +
+				"  escaped: ${NOT_REPLACED}\n",
 		},
 		{
 			name:    "YAML injection causes error",
 			input:   "key: ${MALICIOUS_VAR}",
 			env:     map[string]string{"MALICIOUS_VAR": "value\\nkey2: injected"},
+			wantErr: true,
+		},
+		{
+			name:  "block scalar value does not add keys",
+			input: "parent:\n  key: ${MALICIOUS_VAR}\n",
+			env:   map[string]string{"MALICIOUS_VAR": "|\nkey2: injected"},
+			want:  "parent:\n  key: \"|\\nkey2: injected\"\n",
+		},
+		{
+			name:  "document marker in value does not truncate the document",
+			input: "key: ${MALICIOUS_VAR}\nkey2: kept\n",
+			env:   map[string]string{"MALICIOUS_VAR": "value\n---\n"},
+			want:  "key: \"value\\n---\"\nkey2: kept\n",
+		},
+		{
+			name:  "value cannot close a double quoted scalar",
+			input: `key: "${MALICIOUS_VAR}"`,
+			env:   map[string]string{"MALICIOUS_VAR": "\"\nkey2: injected\nkey3: \""},
+			want:  `key: "\"\nkey2: injected\nkey3: \""`,
+		},
+		{
+			name:  "value cannot close a single quoted scalar",
+			input: "key: '${MALICIOUS_VAR}'",
+			env:   map[string]string{"MALICIOUS_VAR": "'\nkey2: injected\nkey3: '"},
+			want:  `key: "'\nkey2: injected\nkey3: '"`,
+		},
+		{
+			name:  "trailing line break in a whole value",
+			input: "key: ${TRAILING_NEWLINE_VAR}",
+			env:   map[string]string{"TRAILING_NEWLINE_VAR": "value\r\n"},
+			want:  "key: value",
+		},
+		{
+			name:  "trailing line break before a literal suffix",
+			input: "parent:\n  key: ${TRAILING_NEWLINE_VAR}---\n  key2: kept\n",
+			env:   map[string]string{"TRAILING_NEWLINE_VAR": "value\r\n"},
+			want:  "parent:\n  key: \"value\\r\\n---\"\n  key2: kept\n",
+		},
+		{
+			name:    "error case - invalid value followed by a valid reference",
+			input:   "key: ${MALICIOUS_VAR}\nkey2: ${TEST_VAR}",
+			env:     map[string]string{"MALICIOUS_VAR": "key3: injected", "TEST_VAR": "value"},
+			wantErr: true,
+		},
+		{
+			name:    "error case - invalid substitution syntax followed by a valid reference",
+			input:   "key: ${ERR_INVALID_SUFFIX:?error}\nkey2: ${TEST_VAR}",
+			env:     map[string]string{"TEST_VAR": "value"},
+			wantErr: true,
+		},
+		{
+			name:    "error case - invalid value and a valid reference in one scalar",
+			input:   "key: ${MALICIOUS_VAR} ${TEST_VAR}",
+			env:     map[string]string{"MALICIOUS_VAR": "key3: injected", "TEST_VAR": "value"},
+			wantErr: true,
+		},
+		{
+			name:    "error case - invalid substitution syntax and a valid reference in one scalar",
+			input:   "key: ${ERR_INVALID_SUFFIX:?error} ${TEST_VAR}",
+			env:     map[string]string{"TEST_VAR": "value"},
 			wantErr: true,
 		},
 		{
@@ -214,13 +397,76 @@ func TestReplaceEnvVar(t *testing.T) {
 			}
 
 			got, err := ReplaceEnvVars([]byte(tt.input))
-
 			if tt.wantErr {
 				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
+				assert.Nil(t, got)
+				return
 			}
-			assert.Equal(t, tt.want, string(got))
+			require.NoError(t, err)
+
+			// Compare decoded values so resolved types are checked too.
+			var gotVal, wantVal any
+			require.NoError(t, got.Decode(&gotVal))
+			require.NoError(t, yaml.Unmarshal([]byte(tt.want), &wantVal))
+			assert.Equal(t, wantVal, gotVal)
 		})
 	}
+}
+
+func TestReplaceEnvVarsRecursiveAlias(t *testing.T) {
+	t.Setenv("TEST_VAR", "value")
+
+	// Substitution must not follow the alias back into the sequence. The
+	// recursion is still rejected when the node is decoded.
+	node, err := ReplaceEnvVars([]byte("key: &anchor\n  - ${TEST_VAR}\n  - *anchor\n"))
+	require.NoError(t, err)
+
+	var got any
+	require.ErrorContains(t, node.Decode(&got), "contains itself")
+}
+
+func FuzzReplaceEnvVars(f *testing.F) {
+	f.Add("simple")
+	f.Add("|\nkey2: injected")
+	f.Add("value\n---\n")
+	f.Add("\"\nkey2: injected\nkey3: \"")
+	f.Add("'\nkey2: injected\nkey3: '")
+	f.Add("value\r\n")
+	f.Add("cost$$")
+	f.Add("# comment")
+
+	templates := []string{
+		"parent:\n  target: ${V}\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: \"${V}\"\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: '${V}'\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: prefix-${V}-suffix\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: ${V}---\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: ${V} ${V}\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: |\n    ${V}\n  sentinel: keep\nafter: keep\n",
+	}
+
+	f.Fuzz(func(t *testing.T, val string) {
+		if strings.ContainsRune(val, '\x00') {
+			t.Skip()
+		}
+		t.Setenv("V", val)
+		for _, tmpl := range templates {
+			node, err := ReplaceEnvVars([]byte(tmpl))
+			if err != nil {
+				continue
+			}
+			var got map[string]any
+			if err := node.Decode(&got); err != nil {
+				continue
+			}
+			require.Equal(t, "keep", got["after"])
+			require.Len(t, got, 2)
+			parent, ok := got["parent"].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "keep", parent["sentinel"])
+			require.Len(t, parent, 2)
+			require.IsNotType(t, map[string]any(nil), parent["target"])
+			require.IsNotType(t, []any(nil), parent["target"])
+		}
+	})
 }
