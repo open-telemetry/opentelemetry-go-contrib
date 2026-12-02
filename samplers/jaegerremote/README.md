@@ -1,6 +1,6 @@
 # Jaeger Remote Sampler
-[![Go Reference](https://pkg.go.dev/badge/go.opentelemetry.io/contrib/samplers/jaegerremote.svg)](https://pkg.go.dev/go.opentelemetry.io/contrib/samplers/jaegerremote)
 
+[![Go Reference](https://pkg.go.dev/badge/go.opentelemetry.io/contrib/samplers/jaegerremote.svg)](https://pkg.go.dev/go.opentelemetry.io/contrib/samplers/jaegerremote)
 
 This package implements [Jaeger remote sampler](https://www.jaegertracing.io/docs/latest/sampling/#remote-sampling).
 Remote sampler allows defining sampling configuration for services at the backend, at the granularity of service + endpoint.
