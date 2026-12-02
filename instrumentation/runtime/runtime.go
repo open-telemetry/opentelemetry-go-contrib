@@ -14,8 +14,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	metricx "go.opentelemetry.io/otel/metric/x"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/goconv"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/goconv"
 )
 
 // ScopeName is the instrumentation scope name.
@@ -158,7 +158,7 @@ func Start(opts ...Option) error {
 		}
 	}
 
-	collector := newCollector(c.MinimumReadMemStatsInterval, metricNames)
+	collector := newCollector(c.MinimumRefreshInterval, metricNames)
 	var lock sync.Mutex
 	_, err = meter.RegisterCallback(
 		func(_ context.Context, o metric.Observer) error {
