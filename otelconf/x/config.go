@@ -113,7 +113,7 @@ func parseConfigFileFromEnvironment(filename string) (ConfigurationOption, error
 // Use [CreateSDK] to create the SDK from a configuration model without
 // consulting the environment.
 func NewSDK(opts ...ConfigurationOption) (SDK, error) {
-	return newSDKWithDiagnosticWriter(os.Stderr, otel.SetLogger, opts...)
+	return newSDK(os.Stderr, otel.SetLogger, opts...)
 }
 
 // CreateSDK creates SDK providers based on the configuration model passed with
@@ -125,7 +125,7 @@ func CreateSDK(opts ...ConfigurationOption) (SDK, error) {
 	return createSDK(os.Stderr, otel.SetLogger, opts...)
 }
 
-func newSDKWithDiagnosticWriter(output io.Writer, setLogger func(logr.Logger), opts ...ConfigurationOption) (SDK, error) {
+func newSDK(output io.Writer, setLogger func(logr.Logger), opts ...ConfigurationOption) (SDK, error) {
 	filename, ok := os.LookupEnv(envVarConfigFile)
 
 	if ok {

@@ -482,7 +482,7 @@ func TestNewSDKDiagnosticLogger(t *testing.T) {
 			var output bytes.Buffer
 			var installedLogger logr.Logger
 
-			sdk, err := newSDKWithDiagnosticWriter(
+			sdk, err := newSDK(
 				&output,
 				func(logger logr.Logger) {
 					installedLogger = logger
