@@ -91,11 +91,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
 - Use the standardized SNS system value `aws.sns` instead of the custom value `aws_sns` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`.
   This corrects an existing mismatch with the semantic conventions; the standardized SNS value was already `aws.sns` before v1.45.0. (#10343)
 - Bound Azure VM metadata requests to ten seconds and reject responses over 1 MiB in `go.opentelemetry.io/contrib/detectors/azure/azurevm`. (#10299)
 - Fix response body size accounting for copies through `ReadFrom` in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`. (#10317)
+- Trim whitespace around every semicolon-separated part of the `X-Amzn-Trace-Id` header in `go.opentelemetry.io/contrib/propagators/aws/xray`, so a space before a non-final field such as `Parent` no longer drops the trace context. (#10336)
 - Send the `Metadata` header as `true` instead of `True` in `go.opentelemetry.io/contrib/detectors/azure/azurevm`, as the Azure Instance Metadata Service rejects requests with `True`. (#10264)
 - Use the sampling endpoint in `go.opentelemetry.io/contrib/samplers/jaegerremote/example` so the example applies the remote sampling strategy. (#10089)
 - Render all latency columns for active spans and add the missing closing anchor tag for error counts in the summary table of `go.opentelemetry.io/contrib/zpages`. (#10074)
