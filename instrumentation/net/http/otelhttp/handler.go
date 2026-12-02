@@ -134,17 +134,9 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 	ctx, span := tracer.Start(ctx, h.spanNameFormatter(h.operation, r), opts...)
 	defer span.End()
 
-	readRecordFunc := func(int64) {}
-	if h.readEvent {
-		readRecordFunc = func(int64) {
-			span.AddEvent("read")
-		}
-	}
-
 	// Track request body reads for the http.request.body.size span attribute
 	// and optional read events. This is independent of request body size
 	// metric opt-in.
-	bw := request.NewBodyWrapper(r.Body, readRecordFunc)
 	// if request body is nil or NoBody, we don't want to mutate the body as it
 	// will affect the identity of it in an unforeseeable way because we assert
 	// ReadCloser fulfills a certain interface and it is indeed nil or NoBody.
