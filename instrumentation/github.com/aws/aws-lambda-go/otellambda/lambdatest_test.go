@@ -264,6 +264,61 @@ func TestWrapHandlerTracingError(t *testing.T) {
 	assertErrorSpan(t, memExporter.GetSpans()[0], handlerErr)
 }
 
+func TestInstrumentHandlerTracingErrorKeepsApplicationClassification(t *testing.T) {
+	handlerErr := errors.New("bad request")
+	tests := []struct {
+		name string
+		fn   func(ctx context.Context) error
+		want sdktrace.Status
+		errT bool
+	}{
+		{
+			name: "http 400 left unset",
+			fn: func(ctx context.Context) error {
+				trace.SpanFromContext(ctx).SetAttributes(semconv.HTTPResponseStatusCode(400))
+				return handlerErr
+			},
+		},
+		{
+			name: "application sets status",
+			fn: func(ctx context.Context) error {
+				trace.SpanFromContext(ctx).SetStatus(codes.Unset, "")
+				return handlerErr
+			},
+		},
+		{
+			name: "http 500 is an error",
+			fn: func(ctx context.Context) error {
+				trace.SpanFromContext(ctx).SetAttributes(semconv.HTTPResponseStatusCode(500))
+				return handlerErr
+			},
+			want: sdktrace.Status{Code: codes.Error, Description: handlerErr.Error()},
+			errT: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnvVars(t)
+			tp, memExporter := initMockTracerProvider()
+
+			wrapped := otellambda.InstrumentHandler(tt.fn, otellambda.WithTracerProvider(tp))
+			resp := reflect.ValueOf(wrapped).Call([]reflect.Value{reflect.ValueOf(mockContext)})
+			assert.Equal(t, handlerErr, resp[len(resp)-1].Interface())
+
+			spans := memExporter.GetSpans()
+			require.Len(t, spans, 1)
+			assert.Equal(t, tt.want, spans[0].Status)
+			if tt.errT {
+				assert.Contains(t, spans[0].Attributes, semconv.ErrorType(handlerErr))
+			} else {
+				for _, a := range spans[0].Attributes {
+					assert.NotEqual(t, semconv.ErrorTypeKey, a.Key)
+				}
+			}
+		})
+	}
+}
+
 func assertErrorSpan(t *testing.T, stub tracetest.SpanStub, handlerErr error) {
 	t.Helper()
 	assert.Equal(t, sdktrace.Status{Code: codes.Error, Description: handlerErr.Error()}, stub.Status)

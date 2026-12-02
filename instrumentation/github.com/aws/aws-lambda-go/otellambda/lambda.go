@@ -86,12 +86,17 @@ func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (cont
 
 	ctx, span = i.tracer.Start(ctx, spanName, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attributes...))
 
+	// Hand the handler the same span through the context, wrapped so that a
+	// status chosen by the application is kept when the handler returns an error.
+	span = &handlerSpan{Span: span}
+	ctx = trace.ContextWithSpan(ctx, span)
+
 	return ctx, span
 }
 
 // Logic to wrap up OTel Tracing.
 func (i *instrumentor) tracingEnd(ctx context.Context, span trace.Span, err error) {
-	if err != nil {
+	if hs, ok := span.(*handlerSpan); err != nil && (!ok || !hs.classifiedByApplication()) {
 		span.SetAttributes(semconv.ErrorType(err))
 		span.SetStatus(codes.Error, err.Error())
 	}
