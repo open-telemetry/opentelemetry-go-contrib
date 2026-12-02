@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -263,39 +264,95 @@ func lowMemory(ik sdkmetric.InstrumentKind) metricdata.Temporality {
 }
 
 // newIncludeExcludeFilter returns a Filter that includes attributes
-// in the include list and excludes attributes in the excludes list.
-// It returns an error if an attribute is in both lists
+// matching the include list and excludes attributes matching the exclude
+// list. Entries are case-sensitive patterns where "*" matches zero or more
+// characters and "?" matches exactly one character.
+//
+// Exclusions are evaluated after inclusions and always win, so an entry that
+// appears in both lists is excluded.
 //
 // If IncludeExclude is empty an include-all filter is returned.
-func newIncludeExcludeFilter(lists *IncludeExclude) (attribute.Filter, error) {
+func newIncludeExcludeFilter(lists *IncludeExclude) attribute.Filter {
 	if lists == nil {
-		return func(attribute.KeyValue) bool { return true }, nil
+		return func(attribute.KeyValue) bool { return true }
 	}
 
-	included := make(map[attribute.Key]struct{})
-	for _, k := range lists.Included {
-		included[attribute.Key(k)] = struct{}{}
-	}
-	excluded := make(map[attribute.Key]struct{})
-	for _, k := range lists.Excluded {
-		if _, ok := included[attribute.Key(k)]; ok {
-			return nil, fmt.Errorf("attribute cannot be in both include and exclude list: %s", k)
-		}
-		excluded[attribute.Key(k)] = struct{}{}
-	}
+	included := newKeyMatcher(lists.Included)
+	excluded := newKeyMatcher(lists.Excluded)
 	return func(kv attribute.KeyValue) bool {
 		// check if a value is excluded first
-		if _, ok := excluded[kv.Key]; ok {
+		if excluded.match(string(kv.Key)) {
 			return false
 		}
 
-		if len(included) == 0 {
+		if included.empty() {
 			return true
 		}
 
-		_, ok := included[kv.Key]
-		return ok
-	}, nil
+		return included.match(string(kv.Key))
+	}
+}
+
+// keyMatcher matches attribute keys against a list of patterns.
+type keyMatcher struct {
+	literals map[string]struct{}
+	patterns []string
+}
+
+func newKeyMatcher(entries []string) keyMatcher {
+	m := keyMatcher{literals: make(map[string]struct{}, len(entries))}
+	for _, e := range entries {
+		if strings.ContainsAny(e, "*?") {
+			m.patterns = append(m.patterns, e)
+			continue
+		}
+		m.literals[e] = struct{}{}
+	}
+	return m
+}
+
+func (m keyMatcher) empty() bool {
+	return len(m.literals) == 0 && len(m.patterns) == 0
+}
+
+func (m keyMatcher) match(key string) bool {
+	if _, ok := m.literals[key]; ok {
+		return true
+	}
+	for _, p := range m.patterns {
+		if wildcardMatch(p, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// wildcardMatch reports whether s matches pattern, where "*" matches zero or
+// more characters and "?" matches exactly one character.
+func wildcardMatch(pattern, s string) bool {
+	p, str := []rune(pattern), []rune(s)
+	var pi, si int
+	star, mark := -1, 0
+	for si < len(str) {
+		switch {
+		case pi < len(p) && p[pi] == '*':
+			star, mark = pi, si
+			pi++
+		case pi < len(p) && (p[pi] == '?' || p[pi] == str[si]):
+			pi++
+			si++
+		case star >= 0:
+			// backtrack: let the last star absorb one more character
+			mark++
+			pi, si = star+1, mark
+		default:
+			return false
+		}
+	}
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
 }
 
 func prometheusReader(ctx context.Context, prometheusConfig *Prometheus) (sdkmetric.Reader, error) {
@@ -323,10 +380,7 @@ func prometheusReader(ctx context.Context, prometheusConfig *Prometheus) (sdkmet
 	// An empty filter would include every attribute. With no lists set, keep the
 	// exporter default of adding no resource attributes as labels.
 	if rcl := prometheusConfig.WithResourceConstantLabels; rcl != nil && (len(rcl.Included) > 0 || len(rcl.Excluded) > 0) {
-		f, err := newIncludeExcludeFilter(rcl)
-		if err != nil {
-			return nil, err
-		}
+		f := newIncludeExcludeFilter(rcl)
 		opts = append(opts, otelprom.WithResourceAsConstantLabels(f))
 	}
 

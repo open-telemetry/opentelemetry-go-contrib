@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1362,11 +1361,76 @@ func TestNewIncludeExcludeFilter(t *testing.T) {
 			wantPass: []string{"bar"},
 			wantFail: []string{"foo"},
 		},
+		{
+			name: "exclude-star-wildcard",
+			attributeKeys: new(IncludeExclude{
+				Excluded: []string{"secret.*", "process.*"},
+			}),
+			wantPass: []string{"service.name", "secret", "my.secret.token"},
+			wantFail: []string{"secret.token", "secret.", "process.command_args"},
+		},
+		{
+			name: "exclude-question-wildcard",
+			attributeKeys: new(IncludeExclude{
+				Excluded: []string{"process.?ommand_args"},
+			}),
+			wantPass: []string{"process.ommand_args", "process.xxommand_args", "service.name"},
+			wantFail: []string{"process.command_args"},
+		},
+		{
+			name: "include-wildcard",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"http.*.size", "service.name"},
+			}),
+			wantPass: []string{"http.request.size", "http.response.body.size", "http..size", "service.name"},
+			wantFail: []string{"http.size", "http.request.sizes", "service.version"},
+		},
+		{
+			name: "wildcards-are-case-sensitive",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"Foo.*"},
+			}),
+			wantPass: []string{"Foo.bar"},
+			wantFail: []string{"foo.bar"},
+		},
+		{
+			name: "wildcard-matches-whole-key",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"a*b*c"},
+			}),
+			wantPass: []string{"abc", "aXbYc", "abbbcbc", "a.b.c"},
+			wantFail: []string{"ab", "abcd", "xabc", "bc"},
+		},
+		{
+			name: "wildcard-matches-single-character-not-byte",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"k?y"},
+			}),
+			wantPass: []string{"key", "k\u00e9y"},
+			wantFail: []string{"ky", "keey"},
+		},
+		{
+			name: "exclude-wins-over-include-for-identical-entries",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"foo", "bar"},
+				Excluded: []string{"foo"},
+			}),
+			wantPass: []string{"bar"},
+			wantFail: []string{"foo", "baz"},
+		},
+		{
+			name: "exclude-wins-over-include-for-overlapping-patterns",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"service.*"},
+				Excluded: []string{"service.instance.*"},
+			}),
+			wantPass: []string{"service.name", "service.version"},
+			wantFail: []string{"service.instance.id", "host.name"},
+		},
 	}
 	for _, tt := range testCases {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newIncludeExcludeFilter(tt.attributeKeys)
-			require.NoError(t, err)
+			got := newIncludeExcludeFilter(tt.attributeKeys)
 			for _, pass := range tt.wantPass {
 				require.True(t, got(attribute.KeyValue{Key: attribute.Key(pass), Value: attribute.StringValue("")}))
 			}
@@ -1375,14 +1439,6 @@ func TestNewIncludeExcludeFilter(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNewIncludeExcludeFilterError(t *testing.T) {
-	_, err := newIncludeExcludeFilter(new(IncludeExclude{
-		Included: []string{"foo"},
-		Excluded: []string{"foo"},
-	}))
-	require.Equal(t, fmt.Errorf("attribute cannot be in both include and exclude list: foo"), err)
 }
 
 func TestPrometheusReaderOpts(t *testing.T) {
@@ -1426,8 +1482,7 @@ func TestPrometheusReaderOpts(t *testing.T) {
 	}
 	for _, tt := range testCases {
 		t.Run(tt.name, func(t *testing.T) {
-			opts, err := prometheusReaderOpts(&tt.cfg)
-			require.NoError(t, err)
+			opts := prometheusReaderOpts(&tt.cfg)
 			require.Len(t, opts, tt.wantOptions)
 		})
 	}
@@ -1442,6 +1497,9 @@ func TestPrometheusResourceConstantLabels(t *testing.T) {
 		{name: "empty", rcl: &IncludeExclude{}},
 		{name: "empty lists", rcl: &IncludeExclude{Included: []string{}, Excluded: []string{}}},
 		{name: "included", rcl: &IncludeExclude{Included: []string{"service.name"}}, wantLabel: true},
+		{name: "excluded wildcard", rcl: &IncludeExclude{Excluded: []string{"service.*"}}},
+		{name: "included wildcard", rcl: &IncludeExclude{Included: []string{"service.*"}}, wantLabel: true},
+		{name: "excluded wins over included", rcl: &IncludeExclude{Included: []string{"service.name"}, Excluded: []string{"service.*"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
