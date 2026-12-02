@@ -299,7 +299,7 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 	if md.ResponseSize >= 0 && n.recordResponseSize {
 		n.responseBodySizeHistogram.Inst().Record(ctx, md.ResponseSize, *recordOpts...)
 	}
-	n.requestDurationHistogram.Inst().Record(ctx, durationToSeconds(md.RequestDuration), o)
+	n.requestDurationHistogram.Inst().Record(ctx, durationToSeconds(md.RequestDuration), *recordOpts...)
 	*recordOpts = (*recordOpts)[:0]
 	metricRecordOptionPool.Put(recordOpts)
 }

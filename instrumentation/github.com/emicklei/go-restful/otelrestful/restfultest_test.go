@@ -816,6 +816,32 @@ func TestMetrics(t *testing.T) {
 			wantReqBodyBytes:   0,
 			wantRespBodyBytes:  4,
 		},
+		{
+			name:               "request body size metric only",
+			optInEnv:           "http.server.request.body.size",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: false,
+			wantReqBodyBytes:   5,
+		},
+		{
+			name:               "response body size metric only",
+			optInEnv:           "http.server.response.body.size",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: true,
+			wantRespBodyBytes:  7,
+		},
 	}
 
 	for _, tt := range tests {

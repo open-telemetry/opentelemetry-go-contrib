@@ -10,3 +10,4 @@ environment variable to a comma-separated list of metric names:
 
 ```sh
 export OTEL_GO_X_HTTP_METRICS_OPTIN=http.server.request.body.size,http.server.response.body.size
+```

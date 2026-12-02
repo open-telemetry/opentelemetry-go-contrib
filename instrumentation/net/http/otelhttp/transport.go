@@ -36,8 +36,9 @@ type transport struct {
 	clientTrace        func(context.Context) *httptrace.ClientTrace
 	metricAttributesFn func(*http.Request) []attribute.KeyValue
 
-	semconv              semconv.HTTPClient
-	recordActiveRequests bool
+	semconv               semconv.HTTPClient
+	recordActiveRequests  bool
+	recordRequestBodySize bool
 }
 
 var _ http.RoundTripper = &transport{}
@@ -61,7 +62,8 @@ var _ http.RoundTripper = &transport{}
 // the OTEL_GO_X_HTTP_METRICS_OPTIN environment variable when NewTransport is
 // called:
 //
-//	http.client.active_requests  {request}  Number of active HTTP requests.
+//		http.client.active_requests  {request}  Number of active HTTP requests.
+//	 http.client.request.body.size   {By}       Size of HTTP client request bodies.
 //
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns. This feature is experimental and may change.
@@ -95,6 +97,7 @@ func (t *transport) applyConfig(c *config) {
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
 		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
 	})
+	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
 	t.metricAttributesFn = c.MetricAttributesFn
 }
@@ -286,12 +289,13 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	r = r.Clone(ctx) // According to RoundTripper spec, we shouldn't modify the origin request.
 
-	// Track the request body lifecycle so metrics report the final read
-	// size even when the transport keeps reading the body after RoundTrip
-	// returns. Bodyless requests allocate no tracker and record
+	// Track the request body lifecycle when request body size recording is
+	// enabled, so metrics report the final read size even when the transport
+	// keeps reading the body after RoundTrip returns. Bodyless requests and
+	// requests without body size recording allocate no tracker and record
 	// synchronously below.
 	var tracker *requestTracker
-	if r.Body != nil && r.Body != http.NoBody {
+	if t.recordRequestBodySize && r.Body != nil && r.Body != http.NoBody {
 		tracker = newRequestTracker(t, r)
 	}
 
