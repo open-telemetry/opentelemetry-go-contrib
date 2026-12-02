@@ -6,7 +6,6 @@
 package provider
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -21,11 +20,7 @@ const validationPattern = `^[a-zA-Z_][a-zA-Z0-9_]*$`
 // stringStyles are the scalar styles that always resolve to a string.
 const stringStyles = yaml.SingleQuotedStyle | yaml.DoubleQuotedStyle | yaml.LiteralStyle | yaml.FoldedStyle
 
-var (
-	validationRegexp        = regexp.MustCompile(validationPattern)
-	doubleDollarSignsRegexp = regexp.MustCompile(`\$\$([^{$])`)
-	envVarRegexp            = regexp.MustCompile(`([$]*)\{([a-zA-Z_][a-zA-Z0-9_]*-?[^}]*)\}`)
-)
+var validationRegexp = regexp.MustCompile(validationPattern)
 
 // ReplaceEnvVars parses input as YAML and substitutes environment variable
 // references in its scalar values. Substitution happens on the parsed nodes,
@@ -96,118 +91,109 @@ func replaceValue(content []*yaml.Node, i int) error {
 }
 
 func replaceScalar(n *yaml.Node) error {
-	val, err := replaceEnvVarsInValue([]byte(n.Value))
+	val, err := substitute(n.Value, n.Style)
 	if err != nil {
 		return err
 	}
 
-	if n.Style&(stringStyles|yaml.TaggedStyle) != 0 {
-		n.Value = string(val)
+	plain := n.Style&stringStyles == 0
+	if plain {
+		// A plain scalar never starts or ends with whitespace, so drop what
+		// an empty reference leaves behind before the type is resolved.
+		val = strings.Trim(val, " \t\r\n")
+	}
+
+	if !plain || n.Style&yaml.TaggedStyle != 0 {
+		// The style or tag fixes the type, so the text is taken as is.
+		n.Value = val
 		return nil
 	}
 
-	if len(val) > 0 && isSingleReference(n.Value) {
-		// The value is parsed on its own so it keeps its type, as if it had
-		// been written in place of the reference.
-		var doc yaml.Node
-		if err := yaml.Unmarshal(val, &doc); err != nil {
-			return fmt.Errorf("invalid value type: %w", err)
-		}
-		if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.ScalarNode {
-			return errors.New("invalid value type: not a scalar")
-		}
-		v := doc.Content[0]
-		n.Tag, n.Style, n.Value = v.Tag, v.Style, v.Value
+	if val == "" {
+		// An empty plain scalar resolves to null.
+		n.Tag, n.Value = "", ""
 		return nil
 	}
 
-	// Node types are interpreted after substitution, so let the decoder
-	// resolve the tag from the new value.
-	n.Tag = ""
-	n.Value = string(val)
+	// The type is resolved once from the assembled text, as if it had been
+	// written in place of the references.
+	v, err := resolveScalar(val)
+	if err != nil {
+		return err
+	}
+	n.Tag, n.Style, n.Value = v.Tag, v.Style, v.Value
 	return nil
 }
 
-// isSingleReference reports whether s is exactly one ${...} reference.
-func isSingleReference(s string) bool {
-	m := envVarRegexp.FindStringSubmatchIndex(s)
-	return len(m) >= 4 && m[0] == 0 && m[1] == len(s) && m[3]-m[2] == 1
-}
+// substitute replaces the environment variable references in s, a scalar
+// written in the given style. The input is consumed left to right so that, as
+// the data model requires, a $ produced by a $$ escape is never part of a
+// reference.
+//
+// A quoted or block scalar is complete as written, so a reference in it with
+// no closing brace is literal text. In a plain scalar the YAML parser has cut
+// the reference short, as in ${NAME:-default # comment}, and it is an error.
+func substitute(s string, style yaml.Style) (string, error) {
+	out := make([]byte, 0, len(s))
+	for s != "" {
+		i := strings.IndexByte(s, '$')
+		if i < 0 {
+			out = append(out, s...)
+			break
+		}
+		out = append(out, s[:i]...)
+		s = s[i:]
+		rest := strings.TrimLeft(s, "$")
+		dollars := len(s) - len(rest)
+		s = rest
 
-func replaceEnvVarsInValue(input []byte) ([]byte, error) {
-	// start by replacing all $$ that are not followed by a {
+		// Each $$ pair is an escaped $.
+		for range dollars / 2 {
+			out = append(out, '$')
+		}
+		if dollars%2 == 0 || !strings.HasPrefix(s, "{") {
+			if dollars%2 == 1 {
+				out = append(out, '$')
+			}
+			continue
+		}
 
-	out := doubleDollarSignsRegexp.ReplaceAllFunc(input, func(s []byte) []byte {
-		return append([]byte("$"), doubleDollarSignsRegexp.FindSubmatch(s)[1]...)
-	})
-
-	var err error
-
-	out = envVarRegexp.ReplaceAllFunc(out, func(s []byte) []byte {
-		// ReplaceAllFunc cannot stop early, so do not let a later match
-		// overwrite the first error.
+		end := strings.IndexByte(s, '}')
+		if end < 0 {
+			if style&stringStyles == 0 {
+				return "", fmt.Errorf(
+					"unterminated environment variable reference %q:"+
+						" wrap the value in quotes if it contains YAML syntax such as %q", "$"+s, " #",
+				)
+			}
+			out = append(out, '$')
+			out = append(out, s...)
+			break
+		}
+		val, err := replaceEnvVar(s[1:end])
 		if err != nil {
-			return nil
+			return "", err
 		}
-
-		match := envVarRegexp.FindSubmatch(s)
-		var data []byte
-
-		// check if we have an odd number of $, which indicates that
-		// env var replacement should be done
-		dollarSigns := match[1]
-		if len(match) > 2 && (len(dollarSigns)%2 == 1) {
-			data, err = replaceEnvVar(string(match[2]))
-			if err != nil {
-				return data
-			}
-			if len(dollarSigns) > 1 {
-				data = append(dollarSigns[0:(len(dollarSigns)/2)], data...)
-			}
-		} else {
-			// need to expand any default value env var to support the case $${STRING_VALUE:-${STRING_VALUE}}
-			_, defaultValue := parseEnvVar(string(match[2]))
-			if !defaultValue.valid || !strings.Contains(defaultValue.data, "$") {
-				return fmt.Appendf(dollarSigns[0:(len(dollarSigns)/2)], "{%s}", match[2])
-			}
-			// expand the default value
-			data, err = replaceEnvVarsInValue(append(match[2], byte('}')))
-			if err != nil {
-				return data
-			}
-			data = fmt.Appendf(dollarSigns[0:(len(dollarSigns)/2)], "{%s", data)
-		}
-		return data
-	})
-	if err != nil {
-		return nil, err
+		out = append(out, val...)
+		s = s[end+1:]
 	}
-	return out, nil
+	return string(out), nil
 }
 
-func replaceEnvVar(in string) ([]byte, error) {
+func replaceEnvVar(in string) (string, error) {
 	envVarName, defaultValue := parseEnvVar(in)
 	if strings.Contains(envVarName, ":") {
-		return nil, fmt.Errorf("invalid environment variable name: %s", envVarName)
+		return "", fmt.Errorf("invalid environment variable name: %s", envVarName)
 	}
 	if !validationRegexp.MatchString(envVarName) {
-		return nil, fmt.Errorf("invalid environment variable name: %s", envVarName)
+		return "", fmt.Errorf("invalid environment variable name: %s", envVarName)
 	}
 
 	val := os.Getenv(envVarName)
 	if val == "" && defaultValue.valid {
 		val = strings.ReplaceAll(defaultValue.data, "$$", "$")
 	}
-	if val == "" {
-		return nil, nil
-	}
-
-	out := []byte(val)
-	if err := checkRawConfType(out); err != nil {
-		return nil, fmt.Errorf("invalid value type: %w", err)
-	}
-
-	return out, nil
+	return val, nil
 }
 
 type defaultValue struct {
@@ -224,19 +210,31 @@ func parseEnvVar(in string) (string, defaultValue) {
 	return in, defaultValue{}
 }
 
-func checkRawConfType(val []byte) error {
+// resolveScalar parses val on its own and returns the scalar it resolves to.
+// A value that resolves to a string is used as written, as the collector does,
+// so no quote, comment or line break in it is interpreted. A value that is not
+// a scalar is rejected.
+func resolveScalar(val string) (*yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(val), &doc); err != nil {
+		return nil, fmt.Errorf("invalid value type: %w", err)
+	}
+
 	var rawConf any
-	err := yaml.Unmarshal(val, &rawConf)
-	if err != nil {
-		return err
+	if len(doc.Content) > 0 {
+		if err := doc.Decode(&rawConf); err != nil {
+			return nil, fmt.Errorf("invalid value type: %w", err)
+		}
 	}
 
 	switch rawConf.(type) {
-	case int, int32, int64, float32, float64, bool, string, time.Time:
-		return nil
+	case string:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val}, nil
+	case int, int32, int64, float32, float64, bool, time.Time:
+		return doc.Content[0], nil
 	default:
-		return fmt.Errorf(
-			"unsupported type=%T for retrieved config,"+
+		return nil, fmt.Errorf(
+			"invalid value type: unsupported type=%T for retrieved config,"+
 				" ensure that values are wrapped in quotes", rawConf,
 		)
 	}

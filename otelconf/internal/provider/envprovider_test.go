@@ -18,8 +18,8 @@ func TestInvalidEnvVarName(t *testing.T) {
 	require.ErrorContains(t, err, errors.New("invalid environment variable name: $%&(*&)").Error())
 }
 
-func TestCheckRawConfTypeNil(t *testing.T) {
-	err := checkRawConfType([]byte{})
+func TestResolveScalarEmpty(t *testing.T) {
+	_, err := resolveScalar("# only a comment")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "unsupported type=<nil> for retrieved config")
 }
@@ -76,6 +76,27 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: $${NOT_REPLACED}",
 		},
 		{
+			name:  "escaped dollar sign at the end of a plain scalar",
+			input: "key: cost$$",
+			want:  "key: cost$",
+		},
+		{
+			name:  "escaped dollar sign at the end of a quoted scalar",
+			input: "key: 'cost$$'",
+			want:  "key: cost$",
+		},
+		{
+			name:  "escaped dollar signs around a reference",
+			input: "key: $$${TEST_VAR}$$",
+			env:   map[string]string{"TEST_VAR": "test_value"},
+			want:  "key: $test_value$",
+		},
+		{
+			name:  "four dollar signs are two escapes",
+			input: "key: $$$$x",
+			want:  "key: $$x",
+		},
+		{
 			name:  "mixed escaped and unescaped",
 			input: "key1: ${REPLACE_ME}\nkey2: $${NOT_REPLACED}",
 			env:   map[string]string{"REPLACE_ME": "replaced"},
@@ -127,6 +148,18 @@ func TestReplaceEnvVar(t *testing.T) {
 			want: "key: first and second",
 		},
 		{
+			name:  "empty reference leaves no whitespace in a typed value",
+			input: "limit: ${NUM_VAR} ${UNDEFINED_VAR}",
+			env:   map[string]string{"NUM_VAR": "4"},
+			want:  "limit: 4",
+		},
+		{
+			name:  "empty reference leaves no whitespace in a tagged value",
+			input: "limit: !!int ${NUM_VAR} ${UNDEFINED_VAR}",
+			env:   map[string]string{"NUM_VAR": "4"},
+			want:  "limit: 4",
+		},
+		{
 			name:  "environment variable with spaces in default",
 			input: "key: ${UNDEFINED:-default with spaces}",
 			want:  "key: default with spaces",
@@ -174,6 +207,42 @@ func TestReplaceEnvVar(t *testing.T) {
 			want:  "key: \"true\"",
 		},
 		{
+			name:  "quoted reference takes YAML text as a string",
+			input: `key: "${MAP_VAR}"`,
+			env:   map[string]string{"MAP_VAR": "team: platform"},
+			want:  `key: "team: platform"`,
+		},
+		{
+			name:  "block scalar takes YAML text as a string",
+			input: "key: |\n  ${MAP_VAR}\n",
+			env:   map[string]string{"MAP_VAR": "team: platform"},
+			want:  "key: \"team: platform\\n\"",
+		},
+		{
+			name:  "tagged reference keeps its tag",
+			input: "key: !!int \"${NUM_VAR}\"",
+			env:   map[string]string{"NUM_VAR": "42"},
+			want:  "key: 42",
+		},
+		{
+			name:  "quoted and tagged references in a flow sequence",
+			input: "key: [\"${TEST_VAR}\", !!int '${NUM_VAR}']",
+			env:   map[string]string{"TEST_VAR": "test_value", "NUM_VAR": "42"},
+			want:  "key: [test_value, 42]",
+		},
+		{
+			name:  "value that is a quoted scalar is kept as written",
+			input: "key: ${QUOTED_VAR}",
+			env:   map[string]string{"QUOTED_VAR": `"quoted"`},
+			want:  `key: '"quoted"'`,
+		},
+		{
+			name:  "value with a line break is kept as written",
+			input: "key: ${MULTILINE_VAR}",
+			env:   map[string]string{"MULTILINE_VAR": "line one\nline two"},
+			want:  `key: "line one\nline two"`,
+		},
+		{
 			name:  "environment variable with special characters",
 			input: "key: ${SPECIAL_VAR}",
 			env:   map[string]string{"SPECIAL_VAR": "value\\nwith\\tescape"},
@@ -188,6 +257,22 @@ func TestReplaceEnvVar(t *testing.T) {
 			name:  "no escape sequence with single dollar",
 			input: "key: a $ b",
 			want:  "key: a $ b",
+		},
+		{
+			name:    "comment cuts a plain reference short",
+			input:   "key: ${TEST_VAR:-default # label}",
+			env:     map[string]string{"TEST_VAR": "test_value"},
+			wantErr: true,
+		},
+		{
+			name:  "quoted reference with a comment in the default",
+			input: `key: "${UNDEFINED_VAR:-default # label}"`,
+			want:  `key: "default # label"`,
+		},
+		{
+			name:  "unterminated reference in a quoted scalar is literal",
+			input: `key: "${TEST_VAR"`,
+			want:  `key: "${TEST_VAR"`,
 		},
 		{
 			name: "complex YAML with multiple substitutions",
@@ -218,13 +303,13 @@ func TestReplaceEnvVar(t *testing.T) {
 			name:  "block scalar value does not add keys",
 			input: "parent:\n  key: ${MALICIOUS_VAR}\n",
 			env:   map[string]string{"MALICIOUS_VAR": "|\nkey2: injected"},
-			want:  "parent:\n  key: \"\"\n",
+			want:  "parent:\n  key: \"|\\nkey2: injected\"\n",
 		},
 		{
 			name:  "document marker in value does not truncate the document",
 			input: "key: ${MALICIOUS_VAR}\nkey2: kept\n",
 			env:   map[string]string{"MALICIOUS_VAR": "value\n---\n"},
-			want:  "key: value\nkey2: kept\n",
+			want:  "key: \"value\\n---\"\nkey2: kept\n",
 		},
 		{
 			name:  "value cannot close a double quoted scalar",
@@ -259,6 +344,18 @@ func TestReplaceEnvVar(t *testing.T) {
 		{
 			name:    "error case - invalid substitution syntax followed by a valid reference",
 			input:   "key: ${ERR_INVALID_SUFFIX:?error}\nkey2: ${TEST_VAR}",
+			env:     map[string]string{"TEST_VAR": "value"},
+			wantErr: true,
+		},
+		{
+			name:    "error case - invalid value and a valid reference in one scalar",
+			input:   "key: ${MALICIOUS_VAR} ${TEST_VAR}",
+			env:     map[string]string{"MALICIOUS_VAR": "key3: injected", "TEST_VAR": "value"},
+			wantErr: true,
+		},
+		{
+			name:    "error case - invalid substitution syntax and a valid reference in one scalar",
+			input:   "key: ${ERR_INVALID_SUFFIX:?error} ${TEST_VAR}",
 			env:     map[string]string{"TEST_VAR": "value"},
 			wantErr: true,
 		},
@@ -335,6 +432,8 @@ func FuzzReplaceEnvVars(f *testing.F) {
 	f.Add("\"\nkey2: injected\nkey3: \"")
 	f.Add("'\nkey2: injected\nkey3: '")
 	f.Add("value\r\n")
+	f.Add("cost$$")
+	f.Add("# comment")
 
 	templates := []string{
 		"parent:\n  target: ${V}\n  sentinel: keep\nafter: keep\n",
@@ -342,6 +441,8 @@ func FuzzReplaceEnvVars(f *testing.F) {
 		"parent:\n  target: '${V}'\n  sentinel: keep\nafter: keep\n",
 		"parent:\n  target: prefix-${V}-suffix\n  sentinel: keep\nafter: keep\n",
 		"parent:\n  target: ${V}---\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: ${V} ${V}\n  sentinel: keep\nafter: keep\n",
+		"parent:\n  target: |\n    ${V}\n  sentinel: keep\nafter: keep\n",
 	}
 
 	f.Fuzz(func(t *testing.T, val string) {
