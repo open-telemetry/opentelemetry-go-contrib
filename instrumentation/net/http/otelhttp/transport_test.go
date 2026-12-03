@@ -69,6 +69,9 @@ func TestTransportFormatter(t *testing.T) {
 
 			r, err := http.NewRequestWithContext(t.Context(), tc.method, "http://localhost/", http.NoBody)
 			require.NoError(t, err)
+			if tc.method == "" {
+				r.Method = ""
+			}
 
 			resp, err := rt.RoundTrip(r)
 			require.NoError(t, err)
