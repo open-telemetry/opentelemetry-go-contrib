@@ -207,6 +207,76 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 	}
 }
 
+func TestHTTPClient_MetricOptions_ErrorStatusCode(t *testing.T) {
+	transportErr := errors.New("connection failed")
+
+	tests := []struct {
+		name          string
+		statusCode    int
+		err           error
+		wantErrorType string
+		wantPresent   bool
+	}{
+		{
+			name:          "4xx status",
+			statusCode:    http.StatusNotFound,
+			wantErrorType: "404",
+			wantPresent:   true,
+		},
+		{
+			name:        "2xx status",
+			statusCode:  http.StatusOK,
+			wantPresent: false,
+		},
+		{
+			name:          "transport error",
+			statusCode:    0,
+			err:           transportErr,
+			wantErrorType: "errors.errorString",
+			wantPresent:   true,
+		},
+		{
+			name:          "HTTP error takes precedence over transport error",
+			statusCode:    http.StatusInternalServerError,
+			err:           transportErr,
+			wantErrorType: "500",
+			wantPresent:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"http://example.com/path",
+				http.NoBody,
+			)
+			require.NoError(t, err)
+
+			opts := HTTPClient{}.MetricOptions(MetricAttributes{
+				Req:        req,
+				StatusCode: tt.statusCode,
+				Err:        tt.err,
+			})
+
+			got := metric.NewAddConfig([]metric.AddOption{
+				opts.AddOptions(),
+			}).Attributes()
+
+			errorType, hasErrorType := got.Value(attribute.Key("error.type"))
+
+			if !tt.wantPresent {
+				assert.False(t, hasErrorType, "error.type should not be present")
+				return
+			}
+
+			require.True(t, hasErrorType, "error.type should be present")
+			assert.Equal(t, tt.wantErrorType, errorType.AsString())
+		})
+	}
+}
+
 func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -315,7 +385,7 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 func TestHTTPClient_AddActiveRequests(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	client := NewHTTPClient(mp.Meter("test"))
+	client := NewHTTPClient(mp.Meter("test"), HTTPClientOptions{})
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:8080/path", http.NoBody)
 	require.NoError(t, err)

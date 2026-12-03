@@ -44,7 +44,7 @@
 //     removed on [SpanProcessor.OnEnd] (spans dropped by the sampler are
 //     non-recording and are not passed to the processor). Active span storage
 //     is not currently bounded by count, so recording spans that are never
-//     ended remain in memory for the lifetime of the processor.
+//     ended remain in memory until [SpanProcessor.Shutdown] is called.
 //   - Completed span samples: On [SpanProcessor.OnEnd], spans are grouped by
 //     span name. Spans with status code [go.opentelemetry.io/otel/codes.Error]
 //     are sampled into a per-name error bucket; all other completed spans are
@@ -63,15 +63,17 @@
 // [SpanProcessor.ForceFlush] is a no-op because diagnostics are stored in
 // memory rather than exported.
 //
-// [SpanProcessor.Shutdown] is currently a no-op and returns nil without
-// clearing active spans or completed span samples. When the parent
-// [go.opentelemetry.io/otel/sdk/trace.TracerProvider] shuts down, the SDK
-// stops invoking [SpanProcessor.OnStart] and [SpanProcessor.OnEnd]. If an HTTP
-// handler backed by the processor continues serving after provider shutdown,
-// previously sampled spans remain visible and any spans that were active at
-// shutdown remain listed as active indefinitely. Shut down the HTTP server
-// (or stop routing to and drop references to the handler and SpanProcessor;
-// note that [net/http.ServeMux] cannot unregister routes) before shutting down
-// the TracerProvider so requests do not observe stale state and retained spans
-// can be reclaimed.
+// [SpanProcessor.Shutdown] stops processing span lifecycle events, releases
+// all stored active spans and completed span samples, and returns nil. Calls
+// to [SpanProcessor.OnStart] and [SpanProcessor.OnEnd] after Shutdown are
+// ignored, and subsequent calls to Shutdown are no-ops. When the parent
+// [go.opentelemetry.io/otel/sdk/trace.TracerProvider] shuts down, it calls
+// [SpanProcessor.Shutdown], releasing any spans that were still active at
+// shutdown as well as previously sampled spans. If an HTTP handler backed by
+// the processor continues serving after shutdown, it renders an empty summary
+// table and empty detail views. Shut down the HTTP server (or stop routing to
+// and drop references to the handler and SpanProcessor; note that
+// [net/http.ServeMux] cannot unregister routes) before shutting down the
+// TracerProvider so clients do not observe post-shutdown empty responses and
+// retained memory can be reclaimed promptly.
 package zpages
