@@ -69,26 +69,24 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 // AppendRequestTraceAttrs appends trace attributes for an HTTP request made by a client.
 func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *http.Request) []attribute.KeyValue {
 	/*
-	 below attributes are returned:
-	 - http.request.method
-	 - http.request.method.original
-	 - url.full
-	 - server.address
-	 - server.port
-	 - network.protocol.name
-	 - network.protocol.version
+		below attributes are returned:
+		- http.request.method
+		- http.request.method.original
+		- url.full
+		- server.address
+		- server.port
+		- network.protocol.name
+		- network.protocol.version
 	*/
 	requestHost, eligiblePort := serverAddressPort(req)
-        protoName, protoVersion := netProtocol(req.Proto)
+	protoName, protoVersion := netProtocol(req.Proto)
 
-        method, originalMethod := n.method(req.Method)
-        if originalMethod != (attribute.KeyValue{}) {
-                attrs = append(attrs, method, originalMethod)
-        } else {
-                attrs = append(attrs, method)
-        }
-
-
+	method, originalMethod := n.method(req.Method)
+	if originalMethod != (attribute.KeyValue{}) {
+		attrs = append(attrs, method, originalMethod)
+	} else {
+		attrs = append(attrs, method)
+	}
 
 	var u string
 	if req.URL != nil {
