@@ -4,4 +4,4 @@
 package heroku
 
 // Version is the current release version of the Heroku resource detector.
-const Version = "0.19.0"
+const Version = "0.20.0"
