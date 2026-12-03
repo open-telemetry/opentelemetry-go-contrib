@@ -81,11 +81,16 @@ func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 
 	defaultOpts := []Option{
 		WithSpanOptions(trace.WithSpanKind(trace.SpanKindClient)),
-		WithSpanNameFormatter(defaultTransportFormatter),
 	}
 
 	c := newConfig(append(defaultOpts, opts...)...)
 	t.applyConfig(c)
+
+	if t.spanNameFormatter == nil {
+		t.spanNameFormatter = func(_ string, r *http.Request) string {
+			return t.semconv.SpanName(r)
+		}
+	}
 
 	return &t
 }
