@@ -64,79 +64,82 @@ func TestBodyWrapperWithErrors(t *testing.T) {
 	require.Equal(t, errorWrapper{}, bw.Error())
 }
 
-type errorThenEOFReader struct {
-	calls int
+type scriptedErrReader struct {
+	errs []error
 }
 
-func (r *errorThenEOFReader) Read([]byte) (int, error) {
-	r.calls++
-	if r.calls == 1 {
-		return 0, errFirstCall
-	}
-
-	return 0, io.EOF
-}
-
-func TestBodyWrapperRetainsReadErrorAfterEOF(t *testing.T) {
-	bw := NewBodyWrapper(io.NopCloser(&errorThenEOFReader{}), func(int64) {})
-
-	_, err := io.ReadAll(bw)
-	require.ErrorIs(t, err, errFirstCall)
-	require.ErrorIs(t, bw.Error(), errFirstCall)
-
-	_, err = io.ReadAll(bw)
-	require.NoError(t, err)
-	assert.ErrorIs(t, bw.Error(), errFirstCall)
-}
-
-type cleanEOFThenWrappedEOFReader struct {
-	calls int
-}
-
-func (r *cleanEOFThenWrappedEOFReader) Read([]byte) (int, error) {
-	r.calls++
-	if r.calls == 1 {
+func (r *scriptedErrReader) Read([]byte) (int, error) {
+	if len(r.errs) == 0 {
 		return 0, io.EOF
 	}
-
-	return 0, fmt.Errorf("upload failed: %w", io.EOF)
+	err := r.errs[0]
+	r.errs = r.errs[1:]
+	return 0, err
 }
 
-func TestBodyWrapperReplacesCleanEOFWithWrappedEOFFailure(t *testing.T) {
-	bw := NewBodyWrapper(io.NopCloser(&cleanEOFThenWrappedEOFReader{}), func(int64) {})
+func TestBodyWrapperErrorRetention(t *testing.T) {
+	errSecondCall := errors.New("second call")
+	wrappedEOF := fmt.Errorf("upload failed: %w", io.EOF)
+	joinedEOF := errors.Join(io.EOF, errFirstCall)
 
-	_, err := io.ReadAll(bw)
-	require.NoError(t, err)
-	require.Equal(t, io.EOF, bw.Error())
-
-	_, err = io.ReadAll(bw)
-	require.ErrorIs(t, err, io.EOF)
-	assert.Equal(t, "upload failed: EOF", bw.Error().Error())
-}
-
-type joinedEOFThenEOFReader struct {
-	calls int
-}
-
-func (r *joinedEOFThenEOFReader) Read([]byte) (int, error) {
-	r.calls++
-	if r.calls == 1 {
-		return 0, errors.Join(io.EOF, errFirstCall)
+	tests := []struct {
+		name         string
+		errs         []error
+		wantFirstErr error
+		wantErrIs    error
+		wantErrText  string
+	}{
+		{
+			name:         "retains_non_eof_after_clean_eof",
+			errs:         []error{errFirstCall, io.EOF},
+			wantFirstErr: errFirstCall,
+			wantErrIs:    errFirstCall,
+		},
+		{
+			name:         "replaces_clean_eof_with_wrapped_eof",
+			errs:         []error{io.EOF, wrappedEOF},
+			wantFirstErr: io.EOF,
+			wantErrIs:    io.EOF,
+			wantErrText:  "upload failed: EOF",
+		},
+		{
+			name:         "retains_joined_eof_failure_after_clean_eof",
+			errs:         []error{joinedEOF, io.EOF},
+			wantFirstErr: errFirstCall,
+			wantErrIs:    errFirstCall,
+		},
+		{
+			name:         "replaces_first_non_eof_with_second_non_eof",
+			errs:         []error{errFirstCall, errSecondCall},
+			wantFirstErr: errFirstCall,
+			wantErrIs:    errSecondCall,
+		},
 	}
 
-	return 0, io.EOF
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bw := NewBodyWrapper(io.NopCloser(&scriptedErrReader{errs: tt.errs}), func(int64) {})
 
-func TestBodyWrapperRetainsJoinedEOFFailureAfterEOF(t *testing.T) {
-	bw := NewBodyWrapper(io.NopCloser(&joinedEOFThenEOFReader{}), func(int64) {})
+			_, err := io.ReadAll(bw)
+			if errors.Is(tt.wantFirstErr, io.EOF) {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.wantFirstErr)
+			}
+			require.ErrorIs(t, bw.Error(), tt.wantFirstErr)
 
-	_, err := io.ReadAll(bw)
-	require.ErrorIs(t, err, errFirstCall)
-	require.ErrorIs(t, bw.Error(), errFirstCall)
-
-	_, err = io.ReadAll(bw)
-	require.NoError(t, err)
-	assert.ErrorIs(t, bw.Error(), errFirstCall)
+			_, err = io.ReadAll(bw)
+			if tt.errs[1] == io.EOF { //nolint:errorlint // Check literal io.EOF expectation.
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.wantErrIs)
+			}
+			assert.ErrorIs(t, bw.Error(), tt.wantErrIs)
+			if tt.wantErrText != "" {
+				assert.EqualError(t, bw.Error(), tt.wantErrText)
+			}
+		})
+	}
 }
 
 func TestConcurrentBodyWrapper(t *testing.T) {

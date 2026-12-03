@@ -53,15 +53,13 @@ func (w *BodyWrapper) updateReadData(n int64, err error) {
 	defer w.mu.Unlock()
 
 	w.read += n
-	// Only a literal io.EOF is clean completion; a wrapped or joined EOF is a
-	// failure. A clean EOF must not erase an earlier failure, but a later
-	// failure must replace one that was recorded as clean completion.
-	if err != nil {
-		//nolint:errorlint // io.ReadAll treats only literal io.EOF as clean completion. errors.Is matches wrapped or joined io.EOF as well.
-		if err != io.EOF || w.err == nil || w.err == io.EOF {
-			w.err = err
-		}
+	// Keep the last non-nil error (matching RespWriterWrapper); a clean io.EOF
+	// must not overwrite an earlier recorded error.
+	//nolint:errorlint // io.ReadAll treats only literal io.EOF as clean completion. errors.Is matches wrapped or joined io.EOF as well.
+	if err == nil || (err == io.EOF && w.err != nil) {
+		return
 	}
+	w.err = err
 }
 
 // Close closes the io.ReadCloser.
