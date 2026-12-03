@@ -57,13 +57,29 @@ func TestTransportFormatter(t *testing.T) {
 
 	for _, tc := range httpMethods {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &http.Request{Method: tc.method}
+			spanRecorder := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
 
-			formattedName := defaultTransportFormatter("", r)
+			rt := NewTransport(
+				roundTripperFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK}, nil
+				}),
+				WithTracerProvider(provider),
+			)
 
-			if formattedName != tc.expected {
-				t.Errorf("unexpected name: got %q, want %q", formattedName, tc.expected)
+			r, err := http.NewRequestWithContext(t.Context(), tc.method, "http://localhost/", http.NoBody)
+			require.NoError(t, err)
+
+			resp, err := rt.RoundTrip(r)
+			require.NoError(t, err)
+			if resp != nil && resp.Body != nil {
+				require.NoError(t, resp.Body.Close())
 			}
+
+			assert.NoError(t, spanRecorder.ForceFlush(t.Context()))
+			spans := spanRecorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, tc.expected, spans[0].Name())
 		})
 	}
 }

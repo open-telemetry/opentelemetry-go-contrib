@@ -107,10 +107,6 @@ func (t *transport) applyConfig(c *config) {
 	t.metricAttributesFn = c.MetricAttributesFn
 }
 
-func defaultTransportFormatter(_ string, r *http.Request) string {
-	return semconv.HTTPClient{}.SpanName(r)
-}
-
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
 // records the client metrics exactly once, after the request body reaches a
 // final state.
