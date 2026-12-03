@@ -62,8 +62,8 @@ var _ http.RoundTripper = &transport{}
 // the OTEL_GO_X_HTTP_METRICS_OPTIN environment variable when NewTransport is
 // called:
 //
-//		http.client.active_requests  {request}  Number of active HTTP requests.
-//	 http.client.request.body.size   {By}       Size of HTTP client request bodies.
+//	http.client.active_requests    {request}  Number of active HTTP requests.
+//	http.client.request.body.size  {By}       Size of HTTP client request bodies.
 //
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns. This feature is experimental and may change.
