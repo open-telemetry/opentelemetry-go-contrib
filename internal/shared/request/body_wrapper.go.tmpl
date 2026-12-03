@@ -53,9 +53,15 @@ func (w *BodyWrapper) updateReadData(n int64, err error) {
 	defer w.mu.Unlock()
 
 	w.read += n
-	if err != nil {
-		w.err = err
+	if err == nil {
+		return
 	}
+	// Keep the first failure: draining the body later returns io.EOF, which
+	// must not overwrite it.
+	if err == io.EOF && w.err != nil {
+		return
+	}
+	w.err = err
 }
 
 // Close closes the io.ReadCloser.

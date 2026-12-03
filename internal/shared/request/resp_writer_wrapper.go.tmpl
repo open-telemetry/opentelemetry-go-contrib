@@ -182,7 +182,12 @@ func (w *RespWriterWrapper) FlushWithError(flush func() error) error {
 		w.writeHeader(http.StatusOK)
 	}
 
-	return flush()
+	err := flush()
+	// Keep the last non-nil error; a later successful write must not clear it.
+	if err != nil {
+		w.err = err
+	}
+	return err
 }
 
 // BytesWritten returns the number of bytes written.
