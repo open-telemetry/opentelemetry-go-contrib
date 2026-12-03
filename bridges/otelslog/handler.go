@@ -231,7 +231,7 @@ func (h *Handler) convertRecord(r slog.Record) log.Record {
 
 		if n > 0 {
 			var stack [recordAttrsBufferSize]attribute.KeyValue
-			kvs, err := appendRecordAttrs(stack[:0], n, &r)
+			kvs, err := appendRecordAttrs(stack[:0], &r)
 			if err != nil {
 				record.SetErr(err)
 			}
@@ -253,7 +253,7 @@ func (h *Handler) convertRecord(r slog.Record) log.Record {
 		}
 	} else if n > 0 {
 		var stack [recordAttrsBufferSize]attribute.KeyValue
-		kvs, err := appendRecordAttrs(stack[:0], n, &r)
+		kvs, err := appendRecordAttrs(stack[:0], &r)
 		if err != nil {
 			record.SetErr(err)
 		}
@@ -435,17 +435,17 @@ func newKVBuffer(n int) *kvBuffer {
 // when changing this value.
 const recordAttrsBufferSize = 16
 
-// appendRecordAttrs converts the n attributes of r into stack, or into a new
-// slice if n exceeds cap(stack). It returns the converted attributes and the
-// last error-valued attribute of r, if any.
+// appendRecordAttrs converts the attributes of r into stack, or into a new
+// slice if r has more than cap(stack). It returns the converted attributes and
+// the last error-valued attribute of r, if any.
 //
 // Callers back stack with an array on their own stack. This is only safe
 // because the converted attributes are copied by [log.Record.AddAttributes]
 // and [attribute.Map], so the result is not referenced after convertRecord
 // returns.
-func appendRecordAttrs(stack []attribute.KeyValue, n int, r *slog.Record) ([]attribute.KeyValue, error) {
+func appendRecordAttrs(stack []attribute.KeyValue, r *slog.Record) ([]attribute.KeyValue, error) {
 	dst := stack[:0]
-	if n > cap(stack) {
+	if n := r.NumAttrs(); n > cap(stack) {
 		dst = make([]attribute.KeyValue, 0, n)
 	}
 	var err error
@@ -488,9 +488,6 @@ func (b *kvBuffer) KeyValues(kvs ...attribute.KeyValue) []attribute.KeyValue {
 
 // AddAttrs adds attrs to b.
 func (b *kvBuffer) AddAttrs(attrs []slog.Attr) {
-	// Collect into a local and assign b.data once at the end, so b.data is
-	// never left half-updated if appendAttr panics partway through. Do not
-	// inline this into b.data.
 	data := slices.Grow(b.data, len(attrs))
 	for _, a := range attrs {
 		data = appendAttr(data, a, &b.err)
@@ -504,9 +501,7 @@ func (b *kvBuffer) AddAttrs(attrs []slog.Attr) {
 // appended. If attr is a group with an empty key, its values are flattened. If
 // attr is empty, it is dropped.
 //
-// appendAttr is a function rather than a kvBuffer method, and convert does
-// not call kvBuffer methods, so that data can be backed by a stack-allocated
-// array.
+// It takes a plain slice so callers can back it with a stack array.
 func appendAttr(data []attribute.KeyValue, attr slog.Attr, errp *error) []attribute.KeyValue { //nolint:gocritic // errp is an optional out-parameter.
 	if errp != nil && attr.Value.Kind() == slog.KindAny {
 		if err, ok := attr.Value.Any().(error); ok {
