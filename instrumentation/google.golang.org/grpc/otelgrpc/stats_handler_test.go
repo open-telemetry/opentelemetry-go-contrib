@@ -5,6 +5,7 @@ package otelgrpc
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -288,6 +289,8 @@ func TestNilInstruments(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("ServerHandler", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", "server.address,server.port")
+
 		hIface := NewServerHandler(opts...)
 		require.NotNil(t, hIface, "handler")
 		require.IsType(t, (*serverHandler)(nil), hIface)
@@ -295,6 +298,17 @@ func TestNilInstruments(t *testing.T) {
 		h := hIface.(*serverHandler)
 
 		assert.NotPanics(t, func() { h.duration.Record(ctx, 0, "") }, "duration")
+
+		rpcCtx := h.TagRPC(ctx, &stats.RPCTagInfo{FullMethodName: "/pkg.Service/Method"})
+		inHeader := &stats.InHeader{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50051}}
+		assert.NotPanics(t, func() {
+			h.HandleRPC(rpcCtx, inHeader)
+			h.HandleRPC(rpcCtx, &stats.End{})
+		}, "HandleRPC with failed instrument creation")
+		assert.NotPanics(t, func() {
+			h.handleRPC(rpcCtx, inHeader, nil, serverStatus)
+			h.handleRPC(rpcCtx, &stats.End{}, nil, serverStatus)
+		}, "handleRPC with nil duration instrument")
 	})
 
 	t.Run("ClientHandler", func(t *testing.T) {
