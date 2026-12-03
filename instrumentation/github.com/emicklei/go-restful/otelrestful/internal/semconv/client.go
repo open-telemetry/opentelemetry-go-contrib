@@ -27,18 +27,27 @@ import (
 )
 
 type HTTPClient struct {
-	requestBodySize httpconv.ClientRequestBodySize
-	requestDuration httpconv.ClientRequestDuration
-	activeRequests  httpconv.ClientActiveRequests
+	requestBodySize       httpconv.ClientRequestBodySize
+	requestDuration       httpconv.ClientRequestDuration
+	activeRequests        httpconv.ClientActiveRequests
+	recordRequestBodySize bool
 }
 
-func NewHTTPClient(meter metric.Meter) HTTPClient {
-	client := HTTPClient{}
+// HTTPClientOptions configures optional HTTP client metric behavior.
+type HTTPClientOptions struct {
+	RecordRequestBodySize bool
+}
+
+func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
+	client := HTTPClient{recordRequestBodySize: opts.RecordRequestBodySize}
+
+	if opts.RecordRequestBodySize {
+		var err error
+		client.requestBodySize, err = httpconv.NewClientRequestBodySize(meter)
+		handleErr(err)
+	}
 
 	var err error
-	client.requestBodySize, err = httpconv.NewClientRequestBodySize(meter)
-	handleErr(err)
-
 	client.requestDuration, err = httpconv.NewClientRequestDuration(
 		meter,
 		metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10),
@@ -221,7 +230,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		count++
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
+	errorType, hasErrorType := statusErrorType(resp.StatusCode)
+	if hasErrorType {
 		count++
 	}
 
@@ -245,9 +255,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, semconv.HTTPResponseStatusCode(resp.StatusCode))
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
-		errorType := strconv.Itoa(resp.StatusCode)
-		attrs = append(attrs, semconv.ErrorTypeKey.String(errorType))
+	if hasErrorType {
+		attrs = append(attrs, errorType)
 	}
 
 	if protoName != "" && protoName != "http" {
@@ -275,7 +284,12 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 }
 
 func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	num := len(additionalAttributes) + 2
+	// Three mandatory attributes are appended below:
+	// http.request.method, server.address, and url.scheme.
+	// Reserve one additional slot for the optional error.type attribute
+	// appended by MetricOptions.
+	num := 4
+
 	requestHost, port := serverAddressPort(req)
 	if port > 0 {
 		num++
@@ -339,9 +353,15 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
 	attributes := n.MetricAttributes(ma.Req, ma.Resp, ma.StatusCode, ma.AdditionalAttributes)
-	if ma.StatusCode == 0 && ma.Err != nil {
+
+	if ma.StatusCode > 0 {
+		if errorType, ok := statusErrorType(ma.StatusCode); ok {
+			attributes = append(attributes, errorType)
+		}
+	} else if ma.StatusCode == 0 && ma.Err != nil {
 		attributes = append(attributes, n.ErrorType(ma.Err))
 	}
+
 	set := metric.WithAttributeSet(attribute.NewSet(attributes...))
 
 	return MetricOpts{
@@ -391,7 +411,9 @@ func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts Metri
 	}()
 	*recordOpts = append(*recordOpts, opts.MeasurementOption())
 
-	n.requestBodySize.Inst().Record(ctx, md.RequestSize, *recordOpts...)
+	if n.recordRequestBodySize {
+		n.requestBodySize.Inst().Record(ctx, md.RequestSize, *recordOpts...)
+	}
 	n.requestDuration.Inst().Record(ctx, durationToSeconds(md.RequestDuration), *recordOpts...)
 }
 
@@ -481,6 +503,14 @@ func (HTTPClient) scheme(req *http.Request) attribute.KeyValue {
 		return semconv.URLScheme("https")
 	}
 	return semconv.URLScheme("http")
+}
+
+func statusErrorType(code int) (attribute.KeyValue, bool) {
+	if !isErrorStatusCode(code) {
+		return attribute.KeyValue{}, false
+	}
+
+	return semconv.ErrorTypeKey.String(strconv.Itoa(code)), true
 }
 
 func isErrorStatusCode(code int) bool {
