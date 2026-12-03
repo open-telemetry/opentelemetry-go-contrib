@@ -28,16 +28,23 @@ import (
 type transport struct {
 	rt http.RoundTripper
 
-	tracer             trace.Tracer
-	propagators        propagation.TextMapPropagator
-	spanStartOptions   []trace.SpanStartOption
-	filters            []Filter
-	spanNameFormatter  func(string, *http.Request) string
-	clientTrace        func(context.Context) *httptrace.ClientTrace
-	metricAttributesFn func(*http.Request) []attribute.KeyValue
+	tracer               trace.Tracer
+	propagators          propagation.TextMapPropagator
+	spanStartOptions     []trace.SpanStartOption
+	spanStartOptionsPool sync.Pool
+	filters              []Filter
+	spanNameFormatter    func(string, *http.Request) string
+	clientTrace          func(context.Context) *httptrace.ClientTrace
+	metricAttributesFn   func(*http.Request) []attribute.KeyValue
 
 	semconv              semconv.HTTPClient
 	recordActiveRequests bool
+}
+
+type spanStartOptionsBuffer struct {
+	attrs            [8]attribute.KeyValue
+	attributeOptions [8]trace.SpanStartOption
+	options          []trace.SpanStartOption
 }
 
 var _ http.RoundTripper = &transport{}
@@ -89,6 +96,15 @@ func (t *transport) applyConfig(c *config) {
 	t.tracer = c.Tracer
 	t.propagators = c.Propagators
 	t.spanStartOptions = c.SpanStartOptions
+	t.spanStartOptionsPool.New = func() any {
+		buffer := &spanStartOptionsBuffer{
+			options: make([]trace.SpanStartOption, 0, len(t.spanStartOptions)+1),
+		}
+		for i := range buffer.attributeOptions {
+			buffer.attributeOptions[i] = trace.WithAttributes(buffer.attrs[:i]...)
+		}
+		return buffer
+	}
 	t.filters = c.Filters
 	t.spanNameFormatter = c.SpanNameFormatter
 	t.clientTrace = c.ClientTrace
@@ -256,7 +272,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	requestStartTime := time.Now()
 	for _, f := range t.filters {
 		if !f(r) {
-			// Simply pass through to the base RoundTripper if a filter rejects the request
+			// Simply pass through to the base RoundTripper if a filter rejects the request.
 			return t.rt.RoundTrip(r)
 		}
 	}
@@ -271,18 +287,29 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 
-	spanStartOptions := make([]trace.SpanStartOption, 0, len(t.spanStartOptions)+1)
-	spanStartOptions = append(spanStartOptions, t.spanStartOptions...)
-	spanStartOptions = append(
-		spanStartOptions,
-		trace.WithAttributes(t.semconv.RequestTraceAttrs(r)...),
-	)
+	buffer := t.spanStartOptionsPool.Get().(*spanStartOptionsBuffer)
+	attrs := t.semconv.AppendRequestTraceAttrs(buffer.attrs[:0], r)
 
+	// Configured options come first so request attributes take precedence.
+	buffer.options = append(buffer.options[:0], t.spanStartOptions...)
+	if len(attrs) < len(buffer.attributeOptions) {
+		buffer.options = append(buffer.options, buffer.attributeOptions[len(attrs)])
+	} else {
+		// Fall back to creating an option if the request has more attributes
+		// than the pre-created options support.
+		buffer.options = append(buffer.options, trace.WithAttributes(attrs...))
+	}
 	ctx, span := tracer.Start(
 		r.Context(),
 		t.spanNameFormatter("", r),
-		spanStartOptions...,
+		buffer.options...,
 	)
+
+	// tracer.Start has consumed the options; the buffer can now be reused.
+	clear(buffer.attrs[:])
+	clear(buffer.options)
+	buffer.options = buffer.options[:0]
+	t.spanStartOptionsPool.Put(buffer)
 
 	if t.clientTrace != nil {
 		ctx = httptrace.WithClientTrace(ctx, t.clientTrace(ctx))

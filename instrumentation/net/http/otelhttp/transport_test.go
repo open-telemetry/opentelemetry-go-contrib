@@ -754,6 +754,55 @@ func TestTransportUsesFormatter(t *testing.T) {
 	}
 }
 
+func TestTransportRequestAttributesOverrideConfiguredSpanOptions(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSpanProcessor(spanRecorder),
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := http.Client{
+		Transport: NewTransport(
+			http.DefaultTransport,
+			WithTracerProvider(provider),
+			WithSpanOptions(trace.WithAttributes(
+				attribute.String("http.request.method", "POST"),
+			)),
+		),
+	}
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		server.URL,
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 1)
+
+	var method string
+	var found bool
+	for _, attr := range spans[0].Attributes() {
+		if attr.Key == "http.request.method" {
+			method, found = attr.Value.AsString(), true
+			break
+		}
+	}
+
+	require.True(t, found, "http.request.method must be present on the exported span")
+	assert.Equal(t, "GET", method)
+}
+
 func TestTransportRequestAttributesAvailableToSampler(t *testing.T) {
 	sampler := &recordingSampler{}
 	provider := sdktrace.NewTracerProvider(
