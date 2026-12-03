@@ -12,7 +12,7 @@ import (
 	"cloud.google.com/go/compute/metadata"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"go.opentelemetry.io/contrib/detectors/gcp/internal"
 )
@@ -25,6 +25,7 @@ import (
 //   - Cloud Run.
 //   - Cloud Run jobs.
 //   - Cloud Run worker pools.
+//   - Cloud Run instances.
 //   - Cloud Functions.
 //   - Bare Metal Solution (BMS).
 func NewDetector() resource.Detector {
@@ -51,6 +52,7 @@ func (f optionFunc) apply(c *config) { f(c) }
 
 type config struct {
 	gkeHostType       bool
+	gkeHostName       bool
 	gceLabelKeyFilter func(key string) bool
 }
 
@@ -62,6 +64,16 @@ type config struct {
 func WithGKEHostType() Option {
 	return optionFunc(func(c *config) {
 		c.gkeHostType = true
+	})
+}
+
+// WithGKEHostName enables detection of the host.name resource attribute on
+// Google Kubernetes Engine (GKE) from the node's instance name. It is disabled
+// by default because it requires access to instance/name metadata, which is
+// unavailable under GKE Workload Identity.
+func WithGKEHostName() Option {
+	return optionFunc(func(c *config) {
+		c.gkeHostName = true
 	})
 }
 
@@ -95,7 +107,8 @@ func hasErr(errs []error, target error) bool {
 }
 
 // Detect detects associated resources when running on GCE, GKE, GAE,
-// Cloud Run, Cloud Run jobs, Cloud Run worker pools, Cloud Functions, and Bare Metal Solution.
+// Cloud Run, Cloud Run jobs, Cloud Run worker pools, Cloud Run instances,
+// Cloud Functions, and Bare Metal Solution.
 func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 	projectID, err1 := d.detector.BareMetalSolutionProjectID(ctx)
 	region, err2 := d.detector.BareMetalSolutionCloudRegion(ctx)
@@ -124,6 +137,9 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.addZoneOrRegion(ctx, d.detector.GKEAvailabilityZoneOrRegion)
 		b.add(ctx, semconv.K8SClusterNameKey, d.detector.GKEClusterName)
 		b.add(ctx, semconv.HostIDKey, d.detector.GKEHostID)
+		if d.cfg.gkeHostName {
+			b.add(ctx, semconv.HostNameKey, d.detector.GCEHostName)
+		}
 		if d.cfg.gkeHostType {
 			b.add(ctx, semconv.HostTypeKey, func(ctx context.Context) (string, error) {
 				return d.detector.GKEHostType(ctx)
@@ -138,10 +154,17 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.addCloudResourceID("//run.googleapis.com/projects/%s/locations/%s/services/%s", projectID, region, faasName)
 	case internal.CloudRunWorkerPool:
 		b.attrs = append(b.attrs, semconv.CloudPlatformGCPCloudRun)
-		b.add(ctx, semconv.FaaSNameKey, d.detector.FaaSName)
+		faasName := b.add(ctx, semconv.FaaSNameKey, d.detector.FaaSName)
 		b.add(ctx, semconv.FaaSVersionKey, d.detector.FaaSVersion)
 		b.add(ctx, semconv.FaaSInstanceKey, d.detector.FaaSID)
-		b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		region := b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		b.addCloudResourceID("//run.googleapis.com/projects/%s/locations/%s/workerPools/%s", projectID, region, faasName)
+	case internal.CloudRunInstance:
+		b.attrs = append(b.attrs, semconv.CloudPlatformGCPCloudRun)
+		faasName := b.add(ctx, semconv.FaaSNameKey, d.detector.FaaSName)
+		b.add(ctx, semconv.FaaSInstanceKey, d.detector.FaaSID)
+		region := b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		b.addCloudResourceID("//run.googleapis.com/projects/%s/locations/%s/instances/%s", projectID, region, faasName)
 	case internal.CloudRunJob:
 		b.attrs = append(b.attrs, semconv.CloudPlatformGCPCloudRun)
 		faasName := b.add(ctx, semconv.FaaSNameKey, d.detector.FaaSName)

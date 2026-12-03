@@ -29,7 +29,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful"
@@ -79,6 +79,7 @@ func TestChildSpanFromCustomTracer(t *testing.T) {
 }
 
 func TestChildSpanNames(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "")
 	sr := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 
@@ -123,10 +124,104 @@ func TestChildSpanNames(t *testing.T) {
 		"GET /book/{title}",
 		attribute.String("server.address", "foobar"),
 		attribute.Int("http.response.status_code", http.StatusOK),
-		attribute.Int("http.response.body.size", 2),
 		attribute.String("http.request.method", "GET"),
 		attribute.String("http.route", "/book/{title}"),
 	)
+	for _, attr := range spans[1].Attributes() {
+		assert.NotEqual(t, otelsemconv.HTTPResponseBodySizeKey, attr.Key)
+	}
+}
+
+func TestResponseBodySizeSpanAttributeOptIn(t *testing.T) {
+	tests := []struct {
+		name      string
+		envVal    string
+		setEnv    bool
+		respBody  string
+		wantAttr  bool
+		wantBytes int
+	}{
+		{
+			name:     "unset omits http.response.body.size",
+			respBody: "ok",
+			wantAttr: false,
+		},
+		{
+			name:     "unrelated env value omits http.response.body.size",
+			envVal:   "other",
+			setEnv:   true,
+			respBody: "ok",
+			wantAttr: false,
+		},
+		{
+			name:      "enabled records http.response.body.size",
+			envVal:    "http.response.body.size",
+			setEnv:    true,
+			respBody:  "ok",
+			wantAttr:  true,
+			wantBytes: 2,
+		},
+		{
+			name:      "comma-separated with spaces records http.response.body.size",
+			envVal:    " other , http.response.body.size ",
+			setEnv:    true,
+			respBody:  "hello",
+			wantAttr:  true,
+			wantBytes: 5,
+		},
+		{
+			name:     "enabled with empty response body omits http.response.body.size",
+			envVal:   "http.response.body.size",
+			setEnv:   true,
+			respBody: "",
+			wantAttr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", tt.envVal)
+			if !tt.setEnv {
+				require.NoError(t, os.Unsetenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN"))
+			}
+
+			sr := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+			ws := &restful.WebService{}
+			ws.Route(ws.GET("/book/{title}").To(func(_ *restful.Request, resp *restful.Response) {
+				resp.WriteHeader(http.StatusOK)
+				if tt.respBody != "" {
+					_, _ = resp.Write([]byte(tt.respBody))
+				}
+			}))
+
+			container := restful.NewContainer()
+			container.Filter(otelrestful.OTelFilter("foobar", otelrestful.WithTracerProvider(provider)))
+			container.Add(ws)
+
+			// Verify env changes after OTelFilter construction do not affect the filter.
+			if tt.wantAttr {
+				t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "")
+			} else {
+				t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "http.response.body.size")
+			}
+
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/book/foo", http.NoBody)
+			w := httptest.NewRecorder()
+			container.ServeHTTP(w, r)
+
+			spans := sr.Ended()
+			require.Len(t, spans, 1)
+			if tt.wantAttr {
+				assert.Contains(t, spans[0].Attributes(), otelsemconv.HTTPResponseBodySize(tt.wantBytes))
+			} else {
+				for _, attr := range spans[0].Attributes() {
+					assert.NotEqual(t, otelsemconv.HTTPResponseBodySizeKey, attr.Key)
+				}
+			}
+		})
+	}
 }
 
 func TestSpanNamesAndRouteAttributesEdgeCases(t *testing.T) {

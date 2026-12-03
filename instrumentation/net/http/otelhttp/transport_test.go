@@ -32,7 +32,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -2315,4 +2315,68 @@ func TestTransportErrorTypeMetricAttribute(t *testing.T) {
 		assert.NotEmpty(t, errorTypeVal.AsString())
 		assert.NotEqual(t, "_OTHER", errorTypeVal.AsString())
 	}
+}
+
+func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
+	ctx := t.Context()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() {
+		assert.NoError(t, provider.Shutdown(ctx))
+	}()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
+	require.NoError(t, err)
+
+	transport := NewTransport(http.DefaultTransport, WithMeterProvider(provider))
+	client := http.Client{Transport: transport}
+
+	resp, err := client.Do(r)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+
+	metrics := rm.ScopeMetrics[0].Metrics
+
+	metricNames := make([]string, 0, len(metrics))
+	for _, m := range metrics {
+		metricNames = append(metricNames, m.Name)
+	}
+
+	require.ElementsMatch(t, []string{
+		"http.client.request.body.size",
+		"http.client.request.duration",
+	}, metricNames)
+
+	durationMetric := assertMetricByName(t, metrics, "http.client.request.duration")
+
+	hist, ok := durationMetric.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 1)
+
+	errorTypeVal, hasErrorType := hist.DataPoints[0].Attributes.Value(semconv.ErrorTypeKey)
+	require.True(t, hasErrorType, "error.type attribute should be present for HTTP error status")
+	assert.Equal(t, "500", errorTypeVal.AsString())
+}
+
+func assertMetricByName(t *testing.T, metrics []metricdata.Metrics, name string) metricdata.Metrics {
+	t.Helper()
+
+	for _, m := range metrics {
+		if m.Name == name {
+			return m
+		}
+	}
+
+	require.FailNow(t, "expected metric not found", "metric: %s", name)
+	return metricdata.Metrics{}
 }
