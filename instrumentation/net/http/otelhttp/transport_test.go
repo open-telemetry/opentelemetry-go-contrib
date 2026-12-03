@@ -657,6 +657,8 @@ func TestTransportProtocolSwitch(t *testing.T) {
 	ctx := t.Context()
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "WebSocket")
 
 	c := http.Client{Transport: NewTransport(http.DefaultTransport)}
 	res, err := c.Do(r)
