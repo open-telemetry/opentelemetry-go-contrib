@@ -816,7 +816,6 @@ func TestMultipartFormTempFileCleanupOnPanic(t *testing.T) {
 func TestMetrics(t *testing.T) {
 	tests := []struct {
 		name               string
-		optInEnv           string
 		useGlobalProvider  bool
 		method             string
 		target             string
@@ -832,20 +831,20 @@ func TestMetrics(t *testing.T) {
 		wantRespBodyBytes  int64
 	}{
 		{
-			name:               "default omits body size metrics when opt-in env is unset",
-			optInEnv:           "",
+			name:               "default records request and response body size metrics",
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "hello",
 			respStatus:         http.StatusOK,
 			respBody:           "world!!",
 			wantRouteAttr:      "/users/{id}",
-			wantReqBodyMetric:  false,
-			wantRespBodyMetric: false,
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   5,
+			wantRespBodyBytes:  7,
 		},
 		{
 			name:               "matched route with request and response bodies",
-			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "hello",
@@ -859,7 +858,6 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "global meter provider fallback",
-			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			useGlobalProvider:  true,
 			method:             http.MethodGet,
 			target:             "/users/123",
@@ -873,7 +871,6 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "unmatched 404 route omits http.route",
-			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			method:             http.MethodGet,
 			target:             "/users/123/unknown",
 			respStatus:         http.StatusNotFound,
@@ -885,7 +882,6 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "unknown request content length (-1) omits request body size metric",
-			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "chunked",
@@ -899,7 +895,6 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "500 status records error.type attribute",
-			optInEnv:           "http.server.request.body.size,http.server.response.body.size",
 			method:             http.MethodGet,
 			target:             "/users/500",
 			respStatus:         http.StatusInternalServerError,
@@ -911,38 +906,10 @@ func TestMetrics(t *testing.T) {
 			wantReqBodyBytes:   0,
 			wantRespBodyBytes:  4,
 		},
-		{
-			name:               "request body size metric only",
-			optInEnv:           "http.server.request.body.size",
-			method:             http.MethodPost,
-			target:             "/users/123",
-			reqBody:            "hello",
-			respStatus:         http.StatusOK,
-			respBody:           "world!!",
-			wantRouteAttr:      "/users/{id}",
-			wantReqBodyMetric:  true,
-			wantRespBodyMetric: false,
-			wantReqBodyBytes:   5,
-		},
-		{
-			name:               "response body size metric only",
-			optInEnv:           "http.server.response.body.size",
-			method:             http.MethodPost,
-			target:             "/users/123",
-			reqBody:            "hello",
-			respStatus:         http.StatusOK,
-			respBody:           "world!!",
-			wantRouteAttr:      "/users/{id}",
-			wantReqBodyMetric:  false,
-			wantRespBodyMetric: true,
-			wantRespBodyBytes:  7,
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optInEnv)
-
 			reader := sdkmetric.NewManualReader()
 			meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
