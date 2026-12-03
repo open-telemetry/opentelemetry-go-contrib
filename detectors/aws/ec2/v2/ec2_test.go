@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -930,4 +932,55 @@ func newAwsResponseError(statusCode int) *awshttp.ResponseError {
 		ResponseError: err,
 		RequestID:     "test123",
 	}
+}
+
+func TestDetectDescribeTagsLoadsConfigWithInstanceRegion(t *testing.T) {
+	t.Run("region is a config load option", func(t *testing.T) {
+		var loaded awsconfig.LoadOptions
+		var loadCalls int
+		stubClientSeams(
+			t,
+			func(_ context.Context, optFns ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				loadCalls++
+				// The first load is the IMDS client, the second the tags client.
+				if loadCalls == 2 {
+					for _, fn := range optFns {
+						require.NoError(t, fn(&loaded))
+					}
+				}
+				return aws.Config{}, nil
+			},
+			func(aws.Config, ...func(*imds.Options)) client { return newTagsTestIMDSClient() },
+		)
+		stubTagsClient(t, &fakeTagsClient{pages: []*awsec2.DescribeTagsOutput{{}}})
+
+		_, err := NewResourceDetectorWithOptions(WithDescribeTags(regexp.MustCompile(".*"))).Detect(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "us-west-2", loaded.Region)
+	})
+
+	t.Run("assume-role profile without a region", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config")
+		credsPath := filepath.Join(dir, "credentials")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(
+			"[profile target]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = base\n",
+		), 0o600))
+		require.NoError(t, os.WriteFile(credsPath, []byte(
+			"[base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = secret\n",
+		), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", cfgPath)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credsPath)
+		t.Setenv("AWS_PROFILE", "target")
+		t.Setenv("AWS_REGION", "")
+		t.Setenv("AWS_DEFAULT_REGION", "")
+
+		cfg, err := loadConfig(t.Context(), config{}, awsconfig.WithRegion("us-west-2"))
+		require.NoError(t, err)
+		assert.Equal(t, "us-west-2", cfg.Region)
+
+		without, err := loadConfig(t.Context(), config{})
+		require.NoError(t, err)
+		assert.Empty(t, without.Region)
+	})
 }

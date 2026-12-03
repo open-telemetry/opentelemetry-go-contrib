@@ -250,7 +250,10 @@ func (detector *resourceDetector) getTagsClient(ctx context.Context, region stri
 		return detector.tc, nil
 	}
 
-	cfg, err := loadConfig(ctx, detector.cfg)
+	// The instance region goes into the config rather than only the client,
+	// because credential providers such as assume-role build their own STS
+	// client from the config region while it is being loaded.
+	cfg, err := loadConfig(ctx, detector.cfg, awsconfig.WithRegion(region))
 	if err != nil {
 		return nil, err
 	}
@@ -277,8 +280,8 @@ func newClient(ctx context.Context, c config) (client, error) {
 }
 
 // loadConfig loads the AWS SDK configuration with the logger and retry limits
-// of c applied.
-func loadConfig(ctx context.Context, c config) (aws.Config, error) {
+// of c applied, followed by any extra load options.
+func loadConfig(ctx context.Context, c config, extra ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
 	if c.maxAttempts != nil && *c.maxAttempts <= 0 {
 		return aws.Config{}, fmt.Errorf("max attempts must be greater than zero: %d", *c.maxAttempts)
 	}
@@ -290,6 +293,8 @@ func loadConfig(ctx context.Context, c config) (aws.Config, error) {
 	if c.logger != nil {
 		optFns = append(optFns, awsconfig.WithLogger(c.logger))
 	}
+
+	optFns = append(optFns, extra...)
 
 	cfg, err := loadDefaultConfig(ctx, optFns...)
 	if err != nil {
