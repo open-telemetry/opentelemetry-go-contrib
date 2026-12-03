@@ -414,11 +414,13 @@ func TestHTTPClientNewMethod(t *testing.T) {
 }
 
 func TestHTTPClient_MetricAttributes_NonHTTPProtocol(t *testing.T) {
-    req, err := http.NewRequestWithContext(
-        t.Context(), http.MethodGet,
-        "http://example.com/path", http.NoBody,
-    )
-    require.NoError(t, err)
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com/path",
+		http.NoBody,
+	)
+	require.NoError(t, err)
 
     resp := &http.Response{Proto: "SPDY/3.1"}
     got := HTTPClient{}.MetricAttributes(req, resp, 200, nil)

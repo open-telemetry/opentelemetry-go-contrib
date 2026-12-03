@@ -448,11 +448,13 @@ func TestRequestTraceAttrs_URLQuery(t *testing.T) {
 }
 
 func TestHTTPServer_MetricAttributes_NonHTTPProtocol(t *testing.T) {
-    req := httptest.NewRequestWithContext(
-        t.Context(), http.MethodGet,
-        "http://example.com/path", http.NoBody,
-    )
-    req.Proto = "SPDY/3.1"
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com/path",
+		http.NoBody,
+	)
+	req.Proto = "SPDY/3.1"
 
     got := HTTPServer{}.MetricAttributes("", req, 200, "", nil)
 
