@@ -58,7 +58,11 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
 	)
-	semconvServer := semconv.NewHTTPServer(meter)
+
+	semconvServer := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  true,
+		RecordResponseBodySize: true,
+	})
 	recordRespBodySizeSpanAttr := x.OptInSpanAttributes.Enabled(string(otelsemconv.HTTPResponseBodySizeKey))
 
 	return func(req *restful.Request, resp *restful.Response, chain *restful.FilterChain) {

@@ -1,3 +1,18 @@
+# Experimental Features
+
+This package contains support for experimental features in `otelrestful`.
+It should only be used for features defined in the OpenTelemetry specification.
+
+## Body-Size Metrics
+
+ HTTP server request and response body-size metrics remain enabled by default
+ for backward compatibility. `OTEL_GO_X_HTTP_METRICS_OPTIN` does not control
+ these metrics in `otelrestful`.
+
+```sh
+export OTEL_GO_X_HTTP_METRICS_OPTIN=http.server.request.body.size,http.server.response.body.size
+```
+
 # Feature Gates
 
 The otelrestful package contains feature gates used to enable opt-in
