@@ -456,9 +456,9 @@ func TestHTTPServer_MetricAttributes_NonHTTPProtocol(t *testing.T) {
 	)
 	req.Proto = "SPDY/3.1"
 
-    got := HTTPServer{}.MetricAttributes("", req, 200, "", nil)
+	got := HTTPServer{}.MetricAttributes("", req, 200, "", nil)
 
-    require.Len(t, got, 5)
+	require.Len(t, got, 5)
     assert.ElementsMatch(t, []attribute.KeyValue{
         attribute.String("http.request.method", "GET"),
         attribute.String("url.scheme", "http"),

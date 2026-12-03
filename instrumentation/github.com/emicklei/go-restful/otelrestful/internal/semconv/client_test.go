@@ -422,8 +422,8 @@ func TestHTTPClient_MetricAttributes_NonHTTPProtocol(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-    resp := &http.Response{Proto: "SPDY/3.1"}
-    got := HTTPClient{}.MetricAttributes(req, resp, 200, nil)
+	resp := &http.Response{Proto: "SPDY/3.1"}
+	got := HTTPClient{}.MetricAttributes(req, resp, 200, nil)
 
     require.Len(t, got, 6)
     assert.ElementsMatch(t, []attribute.KeyValue{
