@@ -1104,6 +1104,70 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 			wantHasRoute: false,
 		},
 		{
+			// Go 1.26 and earlier clean the redirect destination stored in
+			// Request.Pattern ("/rpc/1/"), while later versions preserve the
+			// dot segment ("/rpc/./1/"). Use a fixed span name so the test
+			// passes for both.
+			name: "CONNECT trailing-slash redirect with dot segment omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/./1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped dot segment omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/%2E/1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with repeated slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc//1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
 			name: "CONNECT trailing-slash match preserves route template in http.route",
 			handler: func() http.Handler {
 				mux := http.NewServeMux()

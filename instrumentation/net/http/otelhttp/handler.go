@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -351,15 +352,41 @@ func isConnectRedirectPattern(r *http.Request) bool {
 	if r.Method != http.MethodConnect || r.URL == nil {
 		return false
 	}
-	path := r.URL.EscapedPath()
-	if path == "" || strings.HasSuffix(path, "/") {
+	escaped := r.URL.EscapedPath()
+	if escaped == "" || strings.HasSuffix(escaped, "/") {
 		return false
 	}
-	redirectPath, err := url.PathUnescape(path + "/")
+	// Go 1.27 and later use the unescaped request path with a trailing slash.
+	redirectPath, err := url.PathUnescape(escaped + "/")
 	if err != nil {
-		redirectPath = path + "/"
+		redirectPath = escaped + "/"
 	}
-	return r.Pattern == redirectPath
+	if r.Pattern == redirectPath {
+		return true
+	}
+	// Go 1.26 and earlier clean the request path (removing dot segments and
+	// repeated slashes) before appending the trailing slash. This also matches
+	// a method-less literal subtree pattern (such as "/a/b/") serving a
+	// non-canonical path (such as "/a/b/."); omitting http.route for that
+	// request is preferred over exporting a concrete path.
+	return r.Pattern == cleanPath(r.URL.Path)+"/"
+}
+
+// cleanPath returns the canonical path for p, eliminating . and .. elements.
+// It mirrors the unexported net/http function that http.ServeMux uses.
+func cleanPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if p[0] != '/' {
+		p = "/" + p
+	}
+	np := path.Clean(p)
+	// path.Clean removes the trailing slash except for root; put it back.
+	if p[len(p)-1] == '/' && np != "/" {
+		np += "/"
+	}
+	return np
 }
 
 func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
