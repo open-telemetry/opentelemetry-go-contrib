@@ -142,6 +142,7 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 	tcpIPv6 := &net.TCPAddr{IP: net.IPv6loopback, Port: 50051}
 	tcpPortZero := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 0}
 	unixAddr := &net.UnixAddr{Name: "/tmp/grpc.sock", Net: "unix"}
+	unixColonAddr := &net.UnixAddr{Name: "/tmp/grpc:50051", Net: "unix"}
 
 	staticAttr := attribute.String("static.key", "static-val")
 	dynamicAttr := attribute.String("dynamic.key", "dynamic-val")
@@ -239,6 +240,13 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
 		},
 		{
+			name:           "unix socket containing colon preserves full path and omits server.port",
+			envVal:         "server.address,server.port",
+			localAddr:      unixColonAddr,
+			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("/tmp/grpc:50051")),
+			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc:50051")},
+		},
+		{
 			name:           "zero port omits server.port on metrics",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpPortZero,
@@ -329,9 +337,8 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			if sr != nil && len(tt.wantSpanAddr) > 0 {
 				spans := sr.Ended()
 				require.Len(t, spans, 1)
-				for _, want := range tt.wantSpanAddr {
-					assert.Contains(t, spans[0].Attributes(), want)
-				}
+				wantSpanAttrs := append(append([]attribute.KeyValue{}, baseAttrs...), tt.wantSpanAddr...)
+				assert.ElementsMatch(t, wantSpanAttrs, spans[0].Attributes())
 			}
 		})
 	}

@@ -318,7 +318,7 @@ func (c *config) handleRPC(
 			wantSpan := span.IsRecording()
 			wantMetric := gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx)
 			if wantSpan || wantMetric {
-				addr, port, hasPort := parseServerAddr(rs.LocalAddr.String())
+				addr, port, hasPort := parseServerNetAddr(rs.LocalAddr)
 				if wantSpan {
 					if hasPort {
 						span.SetAttributes(semconv.ServerAddress(addr), semconv.ServerPort(port))

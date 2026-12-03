@@ -57,6 +57,18 @@ func serverAddrAttrsFromCanonicalTarget(target string) []attribute.KeyValue {
 	return []attribute.KeyValue{semconv.ServerAddress(target)}
 }
 
+// parseServerNetAddr extracts server address and numeric port from a net.Addr.
+// Unix domain socket addresses are returned verbatim without a port so socket
+// paths containing colons are not split as host:port pairs.
+func parseServerNetAddr(a net.Addr) (addr string, port int, hasPort bool) {
+	switch a.Network() {
+	case "unix", "unixgram", "unixpacket":
+		return a.String(), 0, false
+	default:
+		return parseServerAddr(a.String())
+	}
+}
+
 // parseServerAddr splits hostport into server address and numeric port.
 // When hostport has no valid host:port pair or a non-numeric port, hasPort is
 // false and addr holds the best-effort address string.
