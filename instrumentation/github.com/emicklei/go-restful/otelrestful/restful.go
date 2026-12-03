@@ -28,6 +28,14 @@ const ScopeName = "go.opentelemetry.io/contrib/instrumentation/github.com/emickl
 // The service parameter should describe the name of the (virtual) server handling
 // the request.  Options can be applied to configure the tracer and propagators
 // used for this filter.
+//
+// The following opt-in span attributes are recorded when listed,
+// comma-separated, in the OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN environment
+// variable when OTelFilter is called:
+//
+//	http.response.body.size  Size of the HTTP response body in bytes.
+//
+// This feature is experimental and may change.
 func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 	cfg := config{}
 	for _, opt := range opts {
@@ -50,10 +58,12 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
 	)
+
 	semconvServer := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
 		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
 		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
 	})
+	recordRespBodySizeSpanAttr := x.OptInSpanAttributes.Enabled(string(otelsemconv.HTTPResponseBodySizeKey))
 
 	return func(req *restful.Request, resp *restful.Response, chain *restful.FilterChain) {
 		requestStartTime := time.Now()
@@ -112,10 +122,13 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 		}
 
 		respSize := int64(max(resp.ContentLength(), 0))
-		span.SetAttributes(semconvServer.ResponseTraceAttrs(semconv.ResponseTelemetry{
+		respTelemetry := semconv.ResponseTelemetry{
 			StatusCode: status,
-			WriteBytes: respSize,
-		})...)
+		}
+		if recordRespBodySizeSpanAttr {
+			respTelemetry.WriteBytes = respSize
+		}
+		span.SetAttributes(semconvServer.ResponseTraceAttrs(respTelemetry)...)
 
 		semconvServer.RecordMetrics(ctx, semconv.ServerMetricData{
 			ServerName:   service,
