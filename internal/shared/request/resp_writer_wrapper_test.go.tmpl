@@ -70,6 +70,11 @@ func TestRespWriterFlushWithError(t *testing.T) {
 	err = rw.FlushWithError(func() error { return nil })
 	require.NoError(t, err)
 	assert.ErrorIs(t, rw.Error(), wantErr)
+
+	secondErr := errors.New("second flush failed")
+	err = rw.FlushWithError(func() error { return secondErr })
+	require.ErrorIs(t, err, secondErr)
+	assert.ErrorIs(t, rw.Error(), secondErr)
 }
 
 type nonFlushableResponseWriter struct{}
