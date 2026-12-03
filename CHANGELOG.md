@@ -79,6 +79,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Change the return type of `NewTransport` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` from `*Transport` to `http.RoundTripper`. (#9955)
 - Updated `example/dice` app based on updated specifications for the reference application. (#8099)
 - Avoid unnecessary `BodyWrapper` and callback heap allocations on body-less requests in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10316)
+- Reduce allocations when recording HTTP server metrics in the generated `internal/semconv` packages.
+  Updated modules include:
+  - `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`
+  - `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`
+  - `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`
+  - `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`
+  - `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
 
 ### Deprecated
 
