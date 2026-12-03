@@ -114,6 +114,31 @@ func TestBodyWrapperReplacesCleanEOFWithWrappedEOFFailure(t *testing.T) {
 	assert.Equal(t, "upload failed: EOF", bw.Error().Error())
 }
 
+type joinedEOFThenEOFReader struct {
+	calls int
+}
+
+func (r *joinedEOFThenEOFReader) Read([]byte) (int, error) {
+	r.calls++
+	if r.calls == 1 {
+		return 0, errors.Join(io.EOF, errFirstCall)
+	}
+
+	return 0, io.EOF
+}
+
+func TestBodyWrapperRetainsJoinedEOFFailureAfterEOF(t *testing.T) {
+	bw := NewBodyWrapper(io.NopCloser(&joinedEOFThenEOFReader{}), func(int64) {})
+
+	_, err := io.ReadAll(bw)
+	require.ErrorIs(t, err, errFirstCall)
+	require.ErrorIs(t, bw.Error(), errFirstCall)
+
+	_, err = io.ReadAll(bw)
+	require.NoError(t, err)
+	assert.ErrorIs(t, bw.Error(), errFirstCall)
+}
+
 func TestConcurrentBodyWrapper(t *testing.T) {
 	bw := NewBodyWrapper(io.NopCloser(strings.NewReader("hello world")), func(int64) {})
 
