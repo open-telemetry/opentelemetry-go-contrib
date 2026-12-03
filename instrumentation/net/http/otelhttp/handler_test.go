@@ -1215,6 +1215,7 @@ func enableBodySizeMetrics(t testing.TB) {
 		"http.server.request.body.size,http.server.response.body.size,http.client.request.body.size",
 	)
 }
+
 // TestReadEvents_BodyPresent verifies that a read event and the request body
 // size attribute are recorded when a Read() operation is executed on a valid body.
 func TestReadEvents_BodyPresent(t *testing.T) {
