@@ -2392,6 +2392,8 @@ func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
 			assertMetricPresence(t, rm, "http.client.request.duration", true)
 		})
 	}
+}
+
 func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
 	ctx := t.Context()
 	reader := sdkmetric.NewManualReader()
