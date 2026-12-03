@@ -2430,7 +2430,6 @@ func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, []string{
-		"http.client.request.body.size",
 		"http.client.request.duration",
 	}, metricNames)
 
