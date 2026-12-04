@@ -203,7 +203,7 @@ func redactQuery(rawQuery string) string {
 // ResponseTraceAttrs returns trace attributes for an HTTP response made by a client.
 func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	/*
-	 below attributes are returned:
+		below attributes are returned:
 		- http.response.status_code
 		- error.type
 		- network.protocol.name (only when it is not "http")
