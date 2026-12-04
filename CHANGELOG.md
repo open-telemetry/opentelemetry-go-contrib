@@ -22,6 +22,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Added
 
+- Add the `cloud.region` resource attribute on zonal GKE clusters, derived from `cloud.availability_zone`, in `go.opentelemetry.io/contrib/detectors/gcp`. (#10495)
 - Add `go.opentelemetry.io/contrib/detectors/heroku`, a new resource detector for Heroku dynos, ported from `processor/resourcedetectionprocessor/internal/heroku` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `heroku.app.id`, `heroku.release.commit`, `heroku.release.creation_timestamp`, `service.instance.id`, `service.name`, and `service.version`. (#10451)
 - Add `NormalizeKey` to `go.opentelemetry.io/contrib/propagators/envcar` so callers can derive canonical environment variable names for propagator fields. (#10357)
 - Add detection for Cloud Run instances and add the `cloud.resource_id` resource attribute for Cloud Run worker pools and Cloud Run instances in `go.opentelemetry.io/contrib/detectors/gcp`. (#10350)
@@ -66,6 +67,9 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Changed
 
+- ⚠️ **Breaking Change:** Make `url.scheme` opt-in on the `http.client.request.duration`, `http.client.request.body.size`, and `http.client.active_requests` metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
+  To keep reporting it, include `url.scheme` in `OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN`. Client metrics also retain `server.port` for default `http` (`80`) and `https` (`443`) ports. (#10367)
+- ⚠️ **Breaking Change:** Use the HTTP method as the default client span name in `Transport` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Non-standard methods use `HTTP`. Update span name filters such as `HTTP GET` to `GET`. (#10332)
 - ⚠️ **Breaking Change:** Make `http.client.request.body.size`, `http.server.request.body.size`, and `http.server.response.body.size` opt-in in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
   To continue collecting them, add the metric names to the comma-separated `OTEL_GO_X_HTTP_METRICS_OPTIN` environment variable. (#10359)
 - ⚠️ **Breaking Change:** Rename `rpc.response.status_code` to `rpc.status_code` on spans and metrics in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`.
