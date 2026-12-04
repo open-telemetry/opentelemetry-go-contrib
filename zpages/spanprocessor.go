@@ -42,7 +42,12 @@ type spanState struct {
 	activeSpansStore sync.Map
 	spanSampleStores sync.Map
 
-	// numSpanNames is the number of entries in spanSampleStores.
+	// admitMu serializes the admission of new span names into
+	// spanSampleStores so concurrent OnEnd calls with the same new name share
+	// a single entry instead of claiming one slot each.
+	admitMu sync.Mutex
+	// numSpanNames is the number of entries in spanSampleStores. It is only
+	// written while holding admitMu.
 	numSpanNames atomic.Int64
 	// notSampled is the number of ended spans that were not sampled because
 	// the span name limit was reached.
@@ -152,18 +157,23 @@ func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 // fewer span names than the limit allows.
 //
 // It reports false, and counts the span as not sampled, if the limit has been
-// reached and name has no sampleStore. A slot is reserved before the store is
-// created so concurrent calls cannot exceed the limit.
+// reached and name has no sampleStore. Admission is serialized and the store
+// of name is looked up again while holding admitMu, so concurrent calls with
+// the same new name consume a single slot.
 func (ssm *SpanProcessor) admit(st *spanState, name string) (any, bool) {
-	if st.numSpanNames.Add(1) > ssm.spanNameLimit() {
-		st.numSpanNames.Add(-1)
+	st.admitMu.Lock()
+	defer st.admitMu.Unlock()
+
+	if value, ok := st.spanSampleStores.Load(name); ok {
+		return value, true
+	}
+	if st.numSpanNames.Load() >= ssm.spanNameLimit() {
 		st.notSampled.Add(1)
 		return nil, false
 	}
-	value, loaded := st.spanSampleStores.LoadOrStore(name, newSampleStore(defaultBucketCapacity, defaultBucketCapacity))
-	if loaded {
-		st.numSpanNames.Add(-1)
-	}
+	value := newSampleStore(defaultBucketCapacity, defaultBucketCapacity)
+	st.spanSampleStores.Store(name, value)
+	st.numSpanNames.Add(1)
 	return value, true
 }
 

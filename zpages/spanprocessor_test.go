@@ -598,6 +598,52 @@ func TestSpanProcessorMaxSpanNames(t *testing.T) {
 	assert.Len(t, zsp.errorSpans("existing"), 1)
 }
 
+func TestSpanProcessorMaxSpanNamesConcurrentSameName(t *testing.T) {
+	// Spans that share one new name must claim a single slot, however many of
+	// them end at the same time. Admission is racy, so repeat each round.
+	const (
+		goroutines = 64
+		rounds     = 4
+	)
+	for _, maxSpanNames := range []int{1, 2} {
+		for range rounds {
+			zsp := NewSpanProcessor(WithMaxSpanNames(maxSpanNames))
+			ts := &testSpan{
+				spanContext: trace.NewSpanContext(trace.SpanContextConfig{
+					TraceID:    [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1},
+					SpanID:     [8]byte{1, 2, 3, 4, 5, 6, 7, 8},
+					TraceFlags: trace.FlagsSampled,
+				}),
+				name:      "concurrent",
+				startTime: time.Unix(10, 0),
+				endTime:   time.Unix(10, int64(time.Millisecond)),
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(goroutines)
+			for range goroutines {
+				go func() {
+					defer wg.Done()
+					<-start
+					zsp.OnEnd(ts)
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			st := zsp.currentState()
+			require.NotNil(t, st)
+			assert.Equal(t, 1, mapLen(&st.spanSampleStores), "span names stored, limit %d", maxSpanNames)
+			assert.Equal(t, int64(1), st.numSpanNames.Load(), "slots claimed, limit %d", maxSpanNames)
+			assert.Positive(t, totalLatencySamples(zsp, "concurrent"))
+
+			_, notSampled := zsp.maxSpanNamesReached()
+			assert.Zero(t, notSampled, "spans dropped while their name had a slot, limit %d", maxSpanNames)
+		}
+	}
+}
+
 func TestSpanProcessorWithMaxSpanNames(t *testing.T) {
 	zsp := NewSpanProcessor(WithMaxSpanNames(2))
 	tracerProvider := sdktrace.NewTracerProvider(
