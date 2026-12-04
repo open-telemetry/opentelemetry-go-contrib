@@ -2637,7 +2637,7 @@ func TestTransportPooledBufferReuse(t *testing.T) {
 		},
 		{
 			method:      http.MethodPost,
-			target:      "http://example.internal/three",
+			target:      (&url.URL{Scheme: "http", Host: "example.internal", Path: "/three"}).String(),
 			wantMethod:  "POST",
 			hasPort:     false,
 			wantAddress: "example.internal",
