@@ -106,7 +106,7 @@ func netProtocol(proto string) (name, version string) {
 // recorded. The semantic conventions default it to "http", so it is only
 // emitted for other protocols.
 func includeProtocolName(name string) bool {
-    return name != "" && name != "http"
+	return name != "" && name != "http"
 }
 
 var methodLookup = map[string]attribute.KeyValue{

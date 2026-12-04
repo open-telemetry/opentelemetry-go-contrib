@@ -177,7 +177,7 @@ func (n HTTPServer) RequestTraceAttrs(server string, req *http.Request, opts Req
 
 	protoName, protoVersion := netProtocol(req.Proto)
 	if includeProtocolName(protoName) {
-    	count++
+		count++
 	}
 	if protoVersion != "" {
 		count++

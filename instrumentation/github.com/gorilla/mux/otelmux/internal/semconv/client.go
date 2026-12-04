@@ -100,8 +100,8 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
-		if includeProtocolName(protoName) {
-    	numOfAttributes++
+	if includeProtocolName(protoName) {
+		numOfAttributes++
 	}
 	if protoVersion != "" {
 		numOfAttributes++
