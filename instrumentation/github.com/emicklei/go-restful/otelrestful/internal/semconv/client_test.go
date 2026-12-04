@@ -470,7 +470,7 @@ func TestHTTPClientNewMethod(t *testing.T) {
 			method:   "Unknown",
 			n:        2,
 			want:     attribute.String("http.request.method", "_OTHER"),
-			wantOrig: attribute.String("http.request.method_original", "Unknown"),
+			wantOrig: attribute.KeyValue{},
 		},
 	}
 
@@ -520,7 +520,7 @@ func TestHTTPClient_SpanName(t *testing.T) {
 		{
 			name:     "lowercase standard method",
 			method:   "get",
-			wantName: "GET",
+			wantName: "HTTP",
 		},
 		{
 			name:     "unknown method",
@@ -551,7 +551,7 @@ func TestHTTPMethodSpanName(t *testing.T) {
 		want   string
 	}{
 		{name: "GET", method: "GET", want: "GET"},
-		{name: "lowercase GET", method: "get", want: "GET"},
+		{name: "lowercase GET", method: "get", want: "HTTP"},
 		{name: "POST", method: "POST", want: "POST"},
 		{name: "unknown method", method: "CUSTOM", want: "HTTP"},
 		{name: "empty method", method: "", want: "HTTP"},

@@ -312,7 +312,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 	if protoName != "" && protoName != "http" {
 		num++
 	}
-	if includeProtocolName(protoName) {
+	if protoVersion != "" {
 		num++
 	}
 
