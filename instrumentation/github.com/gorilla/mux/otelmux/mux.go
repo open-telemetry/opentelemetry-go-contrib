@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/felixge/httpsnoop"
@@ -89,32 +88,9 @@ type traceware struct {
 	metricAttributesFn func(*http.Request) []attribute.KeyValue
 }
 
-// validMethods are all the OTel recognized HTTP methods.
-var validMethods = map[string]struct{}{
-	http.MethodGet:     {},
-	http.MethodHead:    {},
-	http.MethodPost:    {},
-	http.MethodPut:     {},
-	http.MethodPatch:   {},
-	http.MethodDelete:  {},
-	http.MethodConnect: {},
-	http.MethodOptions: {},
-	http.MethodTrace:   {},
-}
-
 // defaultSpanNameFunc returns the semconv based default span name.
 func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	return normalizeMethod(r.Method, "HTTP") + " " + routeName
-}
-
-// normalizeMethod returns the upper-cased m if it is a known HTTP method,
-// otherwise fallback. Upper-casing matches how http.request.method is recorded.
-func normalizeMethod(m, fallback string) string {
-	m = strings.ToUpper(m)
-	if _, ok := validMethods[m]; !ok {
-		return fallback
-	}
-	return m
+	return semconv.StandardizeHTTPMethod(r.Method) + " " + routeName
 }
 
 // ServeHTTP implements the http.Handler interface. It does the actual
@@ -148,7 +124,7 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if routeStr == "" {
 		// routeStr is recorded as http.route on metrics, so it must not
 		// carry the raw, client-controlled method.
-		method := normalizeMethod(r.Method, "_OTHER")
+		method := semconv.StandardizeHTTPMethod(r.Method)
 		routeStr = fmt.Sprintf("HTTP %s route not found", method)
 	} else {
 		rAttr := tw.semconv.Route(routeStr)

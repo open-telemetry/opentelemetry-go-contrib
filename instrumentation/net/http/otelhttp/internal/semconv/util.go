@@ -158,6 +158,12 @@ func standardizeHTTPMethod(method string) string {
 	return "_OTHER"
 }
 
+// StandardizeHTTPMethod returns method if it is a known HTTP method in the
+// configured lookup, or "_OTHER" otherwise.
+func StandardizeHTTPMethod(method string) string {
+	return standardizeHTTPMethod(method)
+}
+
 func durationToSeconds(d time.Duration) float64 {
 	// Use floating point division here for higher precision (instead of Seconds method).
 	return float64(d) / float64(time.Second)
