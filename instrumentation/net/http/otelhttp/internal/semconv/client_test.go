@@ -520,7 +520,7 @@ func TestHTTPClient_SpanName(t *testing.T) {
 		{
 			name:     "lowercase standard method",
 			method:   "get",
-			wantName: "HTTP",
+			wantName: "GET",
 		},
 		{
 			name:     "unknown method",
@@ -551,7 +551,7 @@ func TestHTTPMethodSpanName(t *testing.T) {
 		want   string
 	}{
 		{name: "GET", method: "GET", want: "GET"},
-		{name: "lowercase GET", method: "get", want: "HTTP"},
+		{name: "lowercase GET", method: "get", want: "GET"},
 		{name: "POST", method: "POST", want: "POST"},
 		{name: "unknown method", method: "CUSTOM", want: "HTTP"},
 		{name: "empty method", method: "", want: "HTTP"},
