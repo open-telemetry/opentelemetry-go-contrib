@@ -8,6 +8,7 @@ package semconv
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -137,6 +138,63 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 	}
 	unknownSchemeRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "custom://example.com/path?query=test", http.NoBody)
 	require.NoError(t, err)
+	hostOverrideExplicitPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://backend.example/path", http.NoBody)
+	require.NoError(t, err)
+	hostOverrideExplicitPortRequest.Host = "tenant.example:8443"
+	hostOverrideNoPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://backend.example:8080/path", http.NoBody)
+	require.NoError(t, err)
+	hostOverrideNoPortRequest.Host = "tenant.example"
+	hostOverrideInvalidPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://backend.example/path", http.NoBody)
+	require.NoError(t, err)
+	hostOverrideInvalidPortRequest.Host = "tenant.example:65536"
+	hostOverrideMalformedRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://backend.example/path", http.NoBody)
+	require.NoError(t, err)
+	hostOverrideMalformedRequest.Host = "[fe80::1::"
+	emptyHostFieldRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+		URL:    &url.URL{Scheme: "https", Host: "backend.example"},
+	}
+	nilURLRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+	}
+	tlsEmptySchemeRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+		Host:   "tls.example:8443",
+		TLS:    &tls.ConnectionState{},
+	}
+	originFormOpaqueRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://backend.example/path", http.NoBody)
+	require.NoError(t, err)
+	originFormOpaqueRequest.URL.Opaque = "/raw%2Fpath?next=http://ignored.example:9999"
+	originFormOpaqueRequest.Host = "tenant.example:8443"
+	absoluteFormOpaqueRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://proxy.example:3128/", http.NoBody)
+	require.NoError(t, err)
+	absoluteFormOpaqueRequest.URL.Opaque = "//target.example:9000/path"
+	absoluteFormOpaqueRequest.Host = "tenant.example:8443"
+	absoluteFormOpaqueDefaultPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://proxy.example:3128/", http.NoBody)
+	require.NoError(t, err)
+	absoluteFormOpaqueDefaultPortRequest.URL.Opaque = "HTTPS://user:pass@target.example"
+	absoluteFormOpaqueDefaultPortRequest.Host = "tenant.example:8443"
+	absoluteFormOpaqueInvalidSchemeRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+		Host:   "tenant.example:8443",
+		URL:    &url.URL{Scheme: "", Opaque: "//target.example:9000/path"},
+	}
+	absoluteFormOpaqueBadSchemeCharRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+		Host:   "tenant.example:8443",
+		URL:    &url.URL{Scheme: "http", Opaque: "bad_scheme://target.example:9000/path"},
+	}
+	connectOpaqueRequest := &http.Request{
+		Method: http.MethodConnect,
+		Proto:  "HTTP/1.1",
+		Host:   "tunnel.example:443",
+		URL:    &url.URL{Scheme: "https", Opaque: "//other.example:9000/path"},
+	}
 
 	tests := []struct {
 		name                 string
@@ -359,6 +417,214 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 				}, attrs)
 			},
 		},
+		{
+			name:       "req.Host override with explicit port",
+			req:        hostOverrideExplicitPortRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.Int("server.port", 8443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "req.Host override without port infers scheme default port",
+			req:        hostOverrideNoPortRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.Int("server.port", 80),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "req.Host override with out-of-range port does not infer default port",
+			req:        hostOverrideInvalidPortRequest,
+			statusCode: 0,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:       "malformed req.Host does not fall back to URL.Host",
+			req:        hostOverrideMalformedRequest,
+			statusCode: 0,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", ""),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:       "empty req.Host falls back to URL.Host",
+			req:        emptyHostFieldRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "backend.example"),
+					attribute.Int("server.port", 443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:            "nil URL and empty Host omits server port and falls back to http scheme",
+			req:             nilURLRequest,
+			statusCode:      0,
+			recordURLScheme: true,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 5)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", ""),
+					attribute.String("url.scheme", "http"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:            "TLS request without URL scheme falls back to https scheme",
+			req:             tlsEmptySchemeRequest,
+			statusCode:      200,
+			recordURLScheme: true,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 7)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tls.example"),
+					attribute.Int("server.port", 8443),
+					attribute.String("url.scheme", "https"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "origin-form opaque path uses req.Host",
+			req:        originFormOpaqueRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.Int("server.port", 8443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "absolute-form opaque target keeps request-target authority",
+			req:        absoluteFormOpaqueRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "target.example"),
+					attribute.Int("server.port", 9000),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:            "absolute-form opaque target with scheme and userinfo infers target default port and scheme",
+			req:             absoluteFormOpaqueDefaultPortRequest,
+			statusCode:      200,
+			recordURLScheme: true,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 7)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "target.example"),
+					attribute.Int("server.port", 443),
+					attribute.String("url.scheme", "https"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "opaque with empty URL scheme falls back to req.Host",
+			req:        absoluteFormOpaqueInvalidSchemeRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.Int("server.port", 8443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "opaque with invalid scheme character falls back to req.Host",
+			req:        absoluteFormOpaqueBadSchemeCharRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "tenant.example"),
+					attribute.Int("server.port", 8443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "CONNECT request uses authority from req.Host",
+			req:        connectOpaqueRequest,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "CONNECT"),
+					attribute.String("server.address", "tunnel.example"),
+					attribute.Int("server.port", 443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -368,6 +634,68 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 				tt.req, tt.resp, tt.statusCode, tt.additionalAttributes,
 			)
 			tt.wantFunc(t, got)
+		})
+	}
+}
+
+func TestHTTPClient_RequestTraceAttrs_ServerAuthority(t *testing.T) {
+	tests := []struct {
+		name     string
+		rawURL   string
+		host     string
+		opaque   string
+		wantAddr string
+		wantPort int
+	}{
+		{
+			name:     "origin-form req.Host override with non-default port",
+			rawURL:   "http://backend.example/path",
+			host:     "tenant.example:8443",
+			wantAddr: "tenant.example",
+			wantPort: 8443,
+		},
+		{
+			name:     "origin-form req.Host override with default port omits server.port",
+			rawURL:   "http://backend.example:8080/path",
+			host:     "tenant.example:80",
+			wantAddr: "tenant.example",
+		},
+		{
+			name:     "absolute-form opaque target omits target scheme default port",
+			rawURL:   "http://proxy.example:3128/",
+			host:     "tenant.example:8443",
+			opaque:   "https://target.example:443/path",
+			wantAddr: "target.example",
+		},
+		{
+			name:     "absolute-form opaque target preserves non-default port for target scheme",
+			rawURL:   "http://proxy.example:3128/",
+			host:     "tenant.example:8443",
+			opaque:   "https://target.example:80/path",
+			wantAddr: "target.example",
+			wantPort: 80,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tt.rawURL, http.NoBody)
+			require.NoError(t, err)
+			req.Host = tt.host
+			req.URL.Opaque = tt.opaque
+
+			got := attribute.NewSet(HTTPClient{}.RequestTraceAttrs(req)...)
+			addr, hasAddr := got.Value("server.address")
+			require.True(t, hasAddr)
+			assert.Equal(t, tt.wantAddr, addr.AsString())
+
+			port, hasPort := got.Value("server.port")
+			if tt.wantPort > 0 {
+				require.True(t, hasPort)
+				assert.Equal(t, int64(tt.wantPort), port.AsInt64())
+			} else {
+				assert.False(t, hasPort)
+			}
 		})
 	}
 }
@@ -447,6 +775,8 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 		name            string
 		method          string
 		url             string
+		host            string
+		opaque          string
 		recordURLScheme bool
 		additional      []attribute.KeyValue
 		want            []attribute.KeyValue
@@ -562,6 +892,29 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 			},
 		},
 		{
+			name:   "req.Host override with explicit port",
+			method: http.MethodGet,
+			url:    "http://backend.example/path",
+			host:   "tenant.example:8443",
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "tenant.example"),
+				attribute.Int("server.port", 8443),
+			},
+		},
+		{
+			name:   "absolute-form opaque target keeps request-target authority",
+			method: http.MethodGet,
+			url:    "http://proxy.example:3128/",
+			host:   "tenant.example:8443",
+			opaque: "//target.example:9000/path",
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "target.example"),
+				attribute.Int("server.port", 9000),
+			},
+		},
+		{
 			name:       "additional attributes",
 			method:     http.MethodGet,
 			url:        "http://example.com/path",
@@ -579,6 +932,12 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), tt.method, tt.url, http.NoBody)
 			require.NoError(t, err)
+			if tt.host != "" {
+				req.Host = tt.host
+			}
+			if tt.opaque != "" {
+				req.URL.Opaque = tt.opaque
+			}
 
 			client := HTTPClient{recordURLScheme: tt.recordURLScheme}
 			opt := client.ActiveRequestsOption(req, tt.additional)
