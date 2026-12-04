@@ -471,7 +471,7 @@ func TestHTTPClientNewMethod(t *testing.T) {
 			n:        2,
 			want:     attribute.String("http.request.method", "_OTHER"),
 			wantOrig: attribute.String("http.request.method_original", "Unknown"),
-	},
+		},
 	}
 
 	for _, tt := range testCases {
