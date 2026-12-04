@@ -845,6 +845,19 @@ func TestTransportRequestAttributesAvailableToSampler(t *testing.T) {
 	serverAddress, ok := attrs["server.address"]
 	require.True(t, ok, "server.address must be available to the sampler")
 	assert.NotEmpty(t, serverAddress.AsString())
+
+	urlFull, ok := attrs["url.full"]
+	require.True(t, ok, "url.full must be available to the sampler")
+	assert.Equal(t, ts.URL, urlFull.AsString())
+
+	_, portStr, err := net.SplitHostPort(ts.Listener.Addr().String())
+	require.NoError(t, err)
+	wantPort, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	serverPort, ok := attrs["server.port"]
+	require.True(t, ok, "server.port must be available to the sampler")
+	assert.Equal(t, int64(wantPort), serverPort.AsInt64())
 }
 
 func TestTransportErrorStatus(t *testing.T) {

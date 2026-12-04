@@ -63,7 +63,7 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
 func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
-	return n.AppendRequestTraceAttrs(nil, req)
+	return n.AppendRequestTraceAttrs(make([]attribute.KeyValue, 0, 7), req)
 }
 
 // AppendRequestTraceAttrs appends trace attributes for an HTTP request made by a client.
@@ -195,10 +195,10 @@ func redactQuery(rawQuery string) string {
 func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	/*
 	 below attributes are returned:
-	 - http.response.status_code
-	 - error.type
-	 - network.protocol.name (only when it is not "http")
-	 - network.protocol.version
+		- http.response.status_code
+		- error.type
+		- network.protocol.name (only when it is not "http")
+		- network.protocol.version
 	*/
 	var count int
 	if resp.StatusCode > 0 {

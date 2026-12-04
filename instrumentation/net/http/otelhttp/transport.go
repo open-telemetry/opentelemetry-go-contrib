@@ -25,6 +25,8 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/x"
 )
 
+const maxRequestTraceAttrs = 7
+
 type transport struct {
 	rt http.RoundTripper
 
@@ -42,8 +44,8 @@ type transport struct {
 }
 
 type spanStartOptionsBuffer struct {
-	attrs            [8]attribute.KeyValue
-	attributeOptions [8]trace.SpanStartOption
+	attrs            [maxRequestTraceAttrs]attribute.KeyValue
+	attributeOptions [maxRequestTraceAttrs + 1]trace.SpanStartOption
 	options          []trace.SpanStartOption
 }
 
@@ -118,7 +120,7 @@ func defaultTransportFormatter(_ string, r *http.Request) string {
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
-// records the client metrics exactly once, after the request body reaches a
+// records the client metrics once, after the request body reaches a
 // final state.
 //
 // A single tracker is allocated per request with a body, replacing the
@@ -292,13 +294,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	// Configured options come first so request attributes take precedence.
 	buffer.options = append(buffer.options[:0], t.spanStartOptions...)
-	if len(attrs) < len(buffer.attributeOptions) {
-		buffer.options = append(buffer.options, buffer.attributeOptions[len(attrs)])
-	} else {
-		// Fall back to creating an option if the request has more attributes
-		// than the pre-created options support.
-		buffer.options = append(buffer.options, trace.WithAttributes(attrs...))
-	}
+	buffer.options = append(buffer.options, buffer.attributeOptions[len(attrs)])
 	ctx, span := tracer.Start(
 		r.Context(),
 		t.spanNameFormatter("", r),
