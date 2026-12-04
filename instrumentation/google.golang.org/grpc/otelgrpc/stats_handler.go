@@ -5,6 +5,7 @@ package otelgrpc
 
 import (
 	"context"
+	"net"
 	"strconv"
 	"time"
 
@@ -404,6 +405,18 @@ func (c *config) handleRPC(
 
 	default:
 		return
+	}
+}
+
+// parseServerNetAddr extracts server address and numeric port from a net.Addr.
+// Unix domain socket addresses are returned verbatim without a port so socket
+// paths containing colons are not split as host:port pairs.
+func parseServerNetAddr(a net.Addr) (addr string, port int, hasPort bool) {
+	switch a.Network() {
+	case "unix", "unixgram", "unixpacket":
+		return a.String(), 0, false
+	default:
+		return parseServerAddr(a.String())
 	}
 }
 
