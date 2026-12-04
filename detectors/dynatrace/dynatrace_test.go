@@ -18,15 +18,17 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
-// fullProperties holds every reported key alongside entries the detector must
-// ignore: an unreported Dynatrace key, an unrelated key, and a line without a
-// separator.
+// fullProperties holds the host entity keys, a primary Grail field and a
+// primary tag alongside entries the detector must ignore: an unreported
+// Dynatrace key, an unrelated key, and a line without a separator.
 const fullProperties = `
 dt.entity.host=my-host-from-properties
 host.name=my-host-from-properties
 dt.entity.host_group=my-host-group-from-properties
 dt.foo=bar
 dt.smartscape.host=my-smartscaped-host
+dt.host_group.id=my-host-group
+primary_tags.team=my-team
 invalid-entry
 `
 
@@ -59,6 +61,67 @@ func TestDetect(t *testing.T) {
 		dtEntityHostKey.String("my-host-from-properties"),
 		semconv.HostName("my-host-from-properties"),
 		dtSmartscapeHostKey.String("my-smartscaped-host"),
+		dtHostGroupIDKey.String("my-host-group"),
+		attribute.String("primary_tags.team", "my-team"),
+	}, res.Attributes())
+}
+
+func TestDetectPrimaryGrailFields(t *testing.T) {
+	d, _ := newDetector(t, `
+aws.account.id=123456789012
+aws.region=eu-central-1
+azure.location=westeurope
+azure.resource.group=my-rg
+azure.subscription=my-subscription
+deployment.release_product=my-product
+deployment.release_stage=production
+deployment.release_version=1.2.3
+dt.host_group.id=my-host-group
+dt.space=my-space
+gcp.project.id=my-project
+gcp.region=europe-west3
+k8s.cluster.name=my-cluster
+k8s.namespace.name=my-namespace
+`)
+
+	res, err := d.Detect(t.Context())
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []attribute.KeyValue{
+		awsAccountIDKey.String("123456789012"),
+		awsRegionKey.String("eu-central-1"),
+		azureLocationKey.String("westeurope"),
+		azureResourceGroupKey.String("my-rg"),
+		azureSubscriptionKey.String("my-subscription"),
+		deploymentReleaseProductKey.String("my-product"),
+		deploymentReleaseStageKey.String("production"),
+		deploymentReleaseVersionKey.String("1.2.3"),
+		dtHostGroupIDKey.String("my-host-group"),
+		dtSpaceKey.String("my-space"),
+		gcpProjectIDKey.String("my-project"),
+		gcpRegionKey.String("europe-west3"),
+		semconv.K8SClusterName("my-cluster"),
+		semconv.K8SNamespaceName("my-namespace"),
+	}, res.Attributes())
+}
+
+func TestDetectPrimaryTags(t *testing.T) {
+	d, _ := newDetector(t, `
+primary_tags.team=checkout
+primary_tags.cost.center=cc-42
+primary_tags.=no-tag-name
+primary_tags.empty=
+primary_tagsteam=missing-dot
+PRIMARY_TAGS.team=wrong-case
+tags.team=not-primary
+`)
+
+	res, err := d.Detect(t.Context())
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []attribute.KeyValue{
+		attribute.String("primary_tags.team", "checkout"),
+		attribute.String("primary_tags.cost.center", "cc-42"),
 	}, res.Attributes())
 }
 

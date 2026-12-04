@@ -40,6 +40,63 @@ const (
 	dtSmartscapeHostKey = attribute.Key("dt.smartscape.host")
 )
 
+// Dynatrace primary Grail fields, listed in the semantic dictionary at
+// https://docs.dynatrace.com/docs/shortlink/semantic-dictionary-primary-grail-fields.
+// Only the fields without an equivalent in the OpenTelemetry semantic
+// conventions are declared here; k8s.cluster.name and k8s.namespace.name are
+// taken from semconv.
+const (
+	awsAccountIDKey             = attribute.Key("aws.account.id")
+	awsRegionKey                = attribute.Key("aws.region")
+	azureLocationKey            = attribute.Key("azure.location")
+	azureResourceGroupKey       = attribute.Key("azure.resource.group")
+	azureSubscriptionKey        = attribute.Key("azure.subscription")
+	deploymentReleaseProductKey = attribute.Key("deployment.release_product")
+	deploymentReleaseStageKey   = attribute.Key("deployment.release_stage")
+	deploymentReleaseVersionKey = attribute.Key("deployment.release_version")
+	dtHostGroupIDKey            = attribute.Key("dt.host_group.id")
+	dtSpaceKey                  = attribute.Key("dt.space")
+	gcpProjectIDKey             = attribute.Key("gcp.project.id")
+	gcpRegionKey                = attribute.Key("gcp.region")
+)
+
+// primaryTagsPrefix prefixes the user-defined primary tags of the host. Every
+// key carrying it, with a non-empty tag name after it, is reported verbatim.
+const primaryTagsPrefix = "primary_tags."
+
+// reportedKeys holds the exact keys the detector reports: the host entity
+// identifiers and the primary Grail fields.
+var reportedKeys = map[attribute.Key]struct{}{
+	dtEntityHostKey:     {},
+	semconv.HostNameKey: {},
+	dtSmartscapeHostKey: {},
+
+	awsAccountIDKey:             {},
+	awsRegionKey:                {},
+	azureLocationKey:            {},
+	azureResourceGroupKey:       {},
+	azureSubscriptionKey:        {},
+	deploymentReleaseProductKey: {},
+	deploymentReleaseStageKey:   {},
+	deploymentReleaseVersionKey: {},
+	dtHostGroupIDKey:            {},
+	dtSpaceKey:                  {},
+	gcpProjectIDKey:             {},
+	gcpRegionKey:                {},
+	semconv.K8SClusterNameKey:   {},
+	semconv.K8SNamespaceNameKey: {},
+}
+
+// isReportedKey reports whether key is one the detector includes in the
+// resource.
+func isReportedKey(key string) bool {
+	if _, ok := reportedKeys[attribute.Key(key)]; ok {
+		return true
+	}
+	tag, ok := strings.CutPrefix(key, primaryTagsPrefix)
+	return ok && tag != ""
+}
+
 // Compile-time interface assertion.
 var _ resource.Detector = (*ResourceDetector)(nil)
 
@@ -164,13 +221,8 @@ func parseProperties(r io.Reader) ([]attribute.KeyValue, error) {
 			continue
 		}
 
-		switch key {
-		case string(dtEntityHostKey):
-			attrs = append(attrs, dtEntityHostKey.String(value))
-		case string(semconv.HostNameKey):
-			attrs = append(attrs, semconv.HostName(value))
-		case string(dtSmartscapeHostKey):
-			attrs = append(attrs, dtSmartscapeHostKey.String(value))
+		if isReportedKey(key) {
+			attrs = append(attrs, attribute.String(key, value))
 		}
 	}
 	if err := scanner.Err(); err != nil {
