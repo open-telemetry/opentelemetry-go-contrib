@@ -8,6 +8,7 @@ The GCP resource detector supports detecting resources on:
 * Cloud Run
 * Cloud Run jobs
 * Cloud Run worker pools
+* Cloud Run instances
 * Cloud Functions
 * Bare Metal Solution (BMS)
 
@@ -95,6 +96,16 @@ On Google Kubernetes Engine (GKE), detecting the node machine type (`host.type`)
 ```golang
 res, err := resource.New(ctx,
     resource.WithDetectors(gcp.NewDetectorWithOptions(gcp.WithGKEHostType())),
+)
+```
+
+## GKE `host.name` Detection
+
+On Google Kubernetes Engine (GKE), detecting the node instance name (`host.name`) requires access to `instance/name` metadata, which is unavailable under GKE Workload Identity. Because of this, `host.name` detection on GKE is disabled by default and can be enabled via `NewDetectorWithOptions`:
+
+```golang
+res, err := resource.New(ctx,
+    resource.WithDetectors(gcp.NewDetectorWithOptions(gcp.WithGKEHostName())),
 )
 ```
 

@@ -28,7 +28,7 @@ import (
 )
 
 func TestNewTraceRequest(t *testing.T) {
-	serv := semconv.NewHTTPServer(nil)
+	serv := semconv.NewHTTPServer(nil, semconv.HTTPServerOptions{})
 	want := func(req testServerReq) []attribute.KeyValue {
 		return []attribute.KeyValue{
 			attribute.String("http.request.method", "GET"),
@@ -168,7 +168,7 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		{
 			name: "No Meter",
 			serverFunc: func(metric.MeterProvider) semconv.HTTPServer {
-				return semconv.NewHTTPServer(nil)
+				return semconv.NewHTTPServer(nil, semconv.HTTPServerOptions{})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				assert.Empty(t, rm.ScopeMetrics)
@@ -177,7 +177,7 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		{
 			name: "With Meter",
 			serverFunc: func(mp metric.MeterProvider) semconv.HTTPServer {
-				return semconv.NewHTTPServer(mp.Meter("test"))
+				return semconv.NewHTTPServer(mp.Meter("test"), semconv.HTTPServerOptions{RecordRequestBodySize: true, RecordResponseBodySize: true})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				require.Len(t, rm.ScopeMetrics, 1)
@@ -284,7 +284,7 @@ func TestNewTraceRequest_Client(t *testing.T) {
 		attribute.Int("server.port", 8888),
 		attribute.String("network.protocol.version", "1.1"),
 	}
-	client := semconv.NewHTTPClient(nil)
+	client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 	assert.ElementsMatch(t, want, client.RequestTraceAttrs(req))
 }
 
@@ -314,7 +314,7 @@ func TestNewTraceResponse_Client(t *testing.T) {
 	}
 
 	for _, tt := range testcases {
-		client := semconv.NewHTTPClient(nil)
+		client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 		assert.ElementsMatch(t, tt.want, client.ResponseTraceAttrs(&tt.resp))
 	}
 }
@@ -547,7 +547,7 @@ func TestNewClientRecordMetrics(t *testing.T) {
 		{
 			name: "No environment variable set, and no Meter",
 			clientFunc: func(metric.MeterProvider) semconv.HTTPClient {
-				return semconv.NewHTTPClient(nil)
+				return semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				assert.Empty(t, rm.ScopeMetrics)
@@ -556,7 +556,9 @@ func TestNewClientRecordMetrics(t *testing.T) {
 		{
 			name: "With Meter",
 			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
-				return semconv.NewHTTPClient(mp.Meter("test"))
+				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
+					RecordRequestBodySize: true,
+				})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				require.Len(t, rm.ScopeMetrics, 1)

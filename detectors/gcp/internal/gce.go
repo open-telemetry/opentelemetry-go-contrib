@@ -48,7 +48,11 @@ func (d *Detector) onGCE(ctx context.Context) bool {
 
 // GCEHostType returns the machine type of the instance on which this program is running.
 func (d *Detector) GCEHostType(ctx context.Context) (string, error) {
-	return d.metadata.GetWithContext(ctx, machineTypeMetadataAttr)
+	v, err := d.metadata.GetWithContext(ctx, machineTypeMetadataAttr)
+	if err != nil {
+		return "", err
+	}
+	return lastPathSegment(v), nil
 }
 
 // GCEHostID returns the instance ID of the instance on which this program is running.
