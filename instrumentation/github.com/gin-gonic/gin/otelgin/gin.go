@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin/internal/semconv"
@@ -58,7 +58,10 @@ func Middleware(service string, opts ...Option) gin.HandlerFunc {
 		metric.WithInstrumentationVersion(Version),
 	)
 
-	sc := semconv.NewHTTPServer(meter)
+	sc := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  true,
+		RecordResponseBodySize: true,
+	})
 
 	return func(c *gin.Context) {
 		requestStartTime := time.Now()
