@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -304,6 +303,14 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 	metricRecordOptionPool.Put(recordOpts)
 }
 
+func httpMethodSpanName(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
+}
+
 // SpanName returns the span name for an HTTP request following the
 // OpenTelemetry HTTP semantic conventions.
 // It returns "{method} {route}" when the request has a pattern,
@@ -322,15 +329,12 @@ func (HTTPServer) method(method string) (attribute.KeyValue, attribute.KeyValue)
 	if method == "" {
 		return semconv.HTTPRequestMethodOther, attribute.KeyValue{}
 	}
+
 	if attr, ok := methodLookup[method]; ok {
 		return attr, attribute.KeyValue{}
 	}
 
-	orig := semconv.HTTPRequestMethodOriginal(method)
-	if attr, ok := methodLookup[strings.ToUpper(method)]; ok {
-		return attr, orig
-	}
-	return semconv.HTTPRequestMethodOther, orig
+	return semconv.HTTPRequestMethodOther, semconv.HTTPRequestMethodOriginal(method)
 }
 
 func (n HTTPServer) scheme(https bool) attribute.KeyValue { //nolint:revive // ignore linter

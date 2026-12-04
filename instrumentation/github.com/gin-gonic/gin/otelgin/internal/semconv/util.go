@@ -9,6 +9,7 @@ package semconv
 import (
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -102,17 +103,48 @@ func netProtocol(proto string) (name, version string) {
 	return name, version
 }
 
-var methodLookup = map[string]attribute.KeyValue{
-	http.MethodConnect: semconvNew.HTTPRequestMethodConnect,
-	http.MethodDelete:  semconvNew.HTTPRequestMethodDelete,
-	http.MethodGet:     semconvNew.HTTPRequestMethodGet,
-	http.MethodHead:    semconvNew.HTTPRequestMethodHead,
-	http.MethodOptions: semconvNew.HTTPRequestMethodOptions,
-	http.MethodPatch:   semconvNew.HTTPRequestMethodPatch,
-	http.MethodPost:    semconvNew.HTTPRequestMethodPost,
-	http.MethodPut:     semconvNew.HTTPRequestMethodPut,
-	http.MethodTrace:   semconvNew.HTTPRequestMethodTrace,
+const knownHTTPMethodsEnv = "OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"
+
+var defaultKnownHTTPMethods = []string{
+	http.MethodConnect,
+	http.MethodDelete,
+	http.MethodGet,
+	http.MethodHead,
+	http.MethodOptions,
+	http.MethodPatch,
+	http.MethodPost,
+	http.MethodPut,
+	http.MethodTrace,
+	"QUERY",
 }
+
+func newMethodLookup() map[string]attribute.KeyValue {
+	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
+	if !configured {
+		return methodLookupFromEnv(nil)
+	}
+
+	return methodLookupFromEnv(strings.Split(methods, ","))
+}
+
+func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
+	if methods == nil {
+		methods = defaultKnownHTTPMethods
+	}
+
+	lookup := make(map[string]attribute.KeyValue, len(methods))
+	for _, method := range methods {
+		method = strings.TrimSpace(method)
+		if method == "" {
+			continue
+		}
+		lookup[method] = semconvNew.HTTPRequestMethodKey.String(method)
+	}
+
+	return lookup
+}
+
+var methodLookup = newMethodLookup()
 
 func httpMethodSpanName(method string) string {
 	method = strings.ToUpper(method)
@@ -129,13 +161,33 @@ func handleErr(err error) {
 }
 
 func standardizeHTTPMethod(method string) string {
-	method = strings.ToUpper(method)
-	switch method {
-	case http.MethodConnect, http.MethodDelete, http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodTrace:
-	default:
-		method = "_OTHER"
+	if _, ok := methodLookup[method]; ok {
+		return method
 	}
-	return method
+	return "_OTHER"
+}
+
+// StandardizeHTTPMethod returns method if it is a known HTTP method in the
+// configured lookup, or "_OTHER" otherwise.
+func StandardizeHTTPMethod(method string) string {
+	return standardizeHTTPMethod(method)
+}
+
+// SpanMethod returns method if it is a known HTTP method, or "HTTP" otherwise.
+func SpanMethod(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
+}
+
+func httpMethodSpanName(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
 }
 
 func durationToSeconds(d time.Duration) float64 {

@@ -5,10 +5,13 @@ package otelmux_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -170,8 +173,17 @@ func TestSDKIntegration(t *testing.T) {
 			method:       "post",
 			path:         "/book/foo",
 			reqFunc:      nil,
-			wantSpanName: "POST /book/{title}",
-			wantMethod:   http.MethodPost,
+			wantSpanName: "HTTP /book/{title}",
+			wantMethod:   "_OTHER",
+			wantRoute:    "/book/{title}",
+		},
+		{
+			name:         "default QUERY method",
+			method:       "QUERY",
+			path:         "/book/foo",
+			reqFunc:      nil,
+			wantSpanName: "QUERY /book/{title}",
+			wantMethod:   "QUERY",
 			wantRoute:    "/book/{title}",
 		},
 		{
@@ -450,9 +462,9 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 		{
 			name:       "lowercase",
 			methods:    []string{"get"},
-			wantMethod: http.MethodGet,
-			wantRoute:  "HTTP GET route not found",
-			wantSpan:   "GET HTTP GET route not found",
+			wantMethod: "_OTHER",
+			wantRoute:  "HTTP _OTHER route not found",
+			wantSpan:   "HTTP HTTP _OTHER route not found",
 		},
 		{
 			name: "non-standard",
@@ -518,6 +530,173 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 			assert.True(t, found, "http.server.request.duration not recorded")
 		})
 	}
+}
+
+func TestKnownHTTPMethodsEnvTelemetry(t *testing.T) {
+	tests := []struct {
+		name               string
+		envValue           string
+		wantFOOMethod      string
+		wantFOOSpanName    string
+		wantPOSTMethod     string
+		wantPOSTSpanName   string
+		wantUnmatchedRoute string
+	}{
+		{
+			name:               "replacement list",
+			envValue:           "GET,FOO",
+			wantFOOMethod:      "FOO",
+			wantFOOSpanName:    "FOO /book/{title}",
+			wantPOSTMethod:     "_OTHER",
+			wantPOSTSpanName:   "HTTP /book/{title}",
+			wantUnmatchedRoute: "HTTP GET route not found",
+		},
+		{
+			name:               "empty override",
+			envValue:           "",
+			wantFOOMethod:      "_OTHER",
+			wantFOOSpanName:    "HTTP /book/{title}",
+			wantPOSTMethod:     "_OTHER",
+			wantPOSTSpanName:   "HTTP /book/{title}",
+			wantUnmatchedRoute: "HTTP _OTHER route not found",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKnownHTTPMethodsEnvHelper$")
+			cmd.Env = append(os.Environ(),
+				"OTEL_MUX_KNOWN_METHODS_HELPER=1",
+				"OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS="+tc.envValue,
+			)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "helper output: %s", string(out))
+
+			var lastLine string
+			for line := range strings.SplitSeq(string(out), "\n") {
+				if json.Valid([]byte(line)) {
+					lastLine = line
+				}
+			}
+			require.NotEmpty(t, lastLine, "helper did not emit JSON: %s", string(out))
+
+			var got struct {
+				FOOSpanName    string   `json:"foo_span_name"`
+				FOOMethod      string   `json:"foo_method"`
+				POSTSpanName   string   `json:"post_span_name"`
+				POSTMethod     string   `json:"post_method"`
+				UnmatchedRoute string   `json:"unmatched_route"`
+				MetricMethods  []string `json:"metric_methods"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(lastLine), &got))
+
+			assert.Equal(t, tc.wantFOOSpanName, got.FOOSpanName)
+			assert.Equal(t, tc.wantFOOMethod, got.FOOMethod)
+			assert.Equal(t, tc.wantPOSTSpanName, got.POSTSpanName)
+			assert.Equal(t, tc.wantPOSTMethod, got.POSTMethod)
+			assert.Equal(t, tc.wantUnmatchedRoute, got.UnmatchedRoute)
+			assert.Contains(t, got.MetricMethods, tc.wantFOOMethod)
+			assert.Contains(t, got.MetricMethods, tc.wantPOSTMethod)
+		})
+	}
+}
+
+func TestKnownHTTPMethodsEnvHelper(t *testing.T) {
+	if os.Getenv("OTEL_MUX_KNOWN_METHODS_HELPER") != "1" {
+		return
+	}
+
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	router := mux.NewRouter()
+	router.Use(otelmux.Middleware("foobar",
+		otelmux.WithTracerProvider(tp),
+		otelmux.WithMeterProvider(mp),
+	))
+	router.HandleFunc("/book/{title}", ok)
+	router.Host("localhost").HandlerFunc(ok)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		host   string
+	}{
+		{method: "FOO", path: "/book/go", host: "example.com"},
+		{method: http.MethodPost, path: "/book/go", host: "example.com"},
+		{method: http.MethodGet, path: "/", host: "localhost"},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, "http://"+tc.host+tc.path, http.NoBody)
+		req.Host = tc.host
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	spans := sr.Ended()
+	require.Len(t, spans, 3)
+
+	methodAttr := func(s sdktrace.ReadOnlySpan) string {
+		for _, a := range s.Attributes() {
+			if a.Key == semconv.HTTPRequestMethodKey {
+				return a.Value.AsString()
+			}
+		}
+		return ""
+	}
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	var metricMethods []string
+	var unmatchedRoute string
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "http.server.request.duration" {
+				continue
+			}
+			hist, ok := m.Data.(metricdata.Histogram[float64])
+			if !ok {
+				continue
+			}
+			for _, dp := range hist.DataPoints {
+				var dpMethod, dpRoute string
+				for _, a := range dp.Attributes.ToSlice() {
+					switch a.Key {
+					case semconv.HTTPRequestMethodKey:
+						dpMethod = a.Value.AsString()
+					case semconv.HTTPRouteKey:
+						dpRoute = a.Value.AsString()
+					}
+				}
+				if dpMethod != "" {
+					metricMethods = append(metricMethods, dpMethod)
+				}
+				if strings.HasSuffix(dpRoute, "route not found") {
+					unmatchedRoute = dpRoute
+				}
+			}
+		}
+	}
+
+	payload := struct {
+		FOOSpanName    string   `json:"foo_span_name"`
+		FOOMethod      string   `json:"foo_method"`
+		POSTSpanName   string   `json:"post_span_name"`
+		POSTMethod     string   `json:"post_method"`
+		UnmatchedRoute string   `json:"unmatched_route"`
+		MetricMethods  []string `json:"metric_methods"`
+	}{
+		FOOSpanName:    spans[0].Name(),
+		FOOMethod:      methodAttr(spans[0]),
+		POSTSpanName:   spans[1].Name(),
+		POSTMethod:     methodAttr(spans[1]),
+		UnmatchedRoute: unmatchedRoute,
+		MetricMethods:  metricMethods,
+	}
+
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	_, _ = os.Stdout.Write(append(raw, '\n'))
 }
 
 func TestHandlerWithMetricAttributesFn(t *testing.T) {
