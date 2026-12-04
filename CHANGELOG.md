@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Add the `cloud.region` resource attribute on zonal GKE clusters, derived from `cloud.availability_zone`, in `go.opentelemetry.io/contrib/detectors/gcp`. (#10495)
 - Add `go.opentelemetry.io/contrib/detectors/heroku`, a new resource detector for Heroku dynos, ported from `processor/resourcedetectionprocessor/internal/heroku` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `heroku.app.id`, `heroku.release.commit`, `heroku.release.creation_timestamp`, `service.instance.id`, `service.name`, and `service.version`. (#10451)
 - Add `NormalizeKey` to `go.opentelemetry.io/contrib/propagators/envcar` so callers can derive canonical environment variable names for propagator fields. (#10357)
 - Add detection for Cloud Run instances and add the `cloud.resource_id` resource attribute for Cloud Run worker pools and Cloud Run instances in `go.opentelemetry.io/contrib/detectors/gcp`. (#10350)
@@ -68,6 +69,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Reduce heap allocations and latency during header extraction in `go.opentelemetry.io/contrib/propagators/jaeger`. (#10022)
 - `NewMetricProducer` in `go.opentelemetry.io/contrib/bridges/prometheus` returns the exported concrete type `*Producer` instead of `metric.Producer`. (#10043)
 - Reduce heap allocations and latency during context tagging in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#10007)
+- Change the default span name of `Transport` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` to the HTTP method (for example, `GET` instead of `HTTP GET`), or `HTTP` for non-standard methods. (#10332)
 - Reduce heap allocations and latency during context injection in `go.opentelemetry.io/contrib/propagators/aws/xray`. (#9938)
 - Reduce allocations during context injection in `go.opentelemetry.io/contrib/propagators/jaeger`. (#9918)
 - Support build tags to omit resource detectors in `go.opentelemetry.io/contrib/otelconf/x`. (#9818)
