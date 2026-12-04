@@ -127,7 +127,7 @@ var defaultKnownHTTPMethods = []string{
 
 func newMethodLookup() map[string]attribute.KeyValue {
 	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
-	if !configured {
+	if !configured || strings.TrimSpace(methods) == "" {
 		return methodLookupFromEnv(nil)
 	}
 
@@ -160,10 +160,16 @@ func handleErr(err error) {
 }
 
 func standardizeHTTPMethod(method string) string {
-	if _, ok := methodLookup[method]; ok {
-		return method
-	}
-	return "_OTHER"
+    if _, ok := methodLookup[method]; ok {
+        return method
+    }
+
+    method = strings.ToUpper(method)
+    if _, ok := methodLookup[method]; ok {
+        return method
+    }
+
+    return "_OTHER"
 }
 
 // StandardizeHTTPMethod returns method if it is a known HTTP method in the
@@ -175,10 +181,10 @@ func StandardizeHTTPMethod(method string) string {
 // SpanMethod returns method if it is a known HTTP method in the configured
 // lookup, or "HTTP" otherwise.
 func SpanMethod(method string) string {
-	if standardizeHTTPMethod(method) == "_OTHER" {
-		return "HTTP"
-	}
-	return method
+    if _, ok := methodLookup[method]; !ok {
+        return "HTTP"
+    }
+    return method
 }
 
 func httpMethodSpanName(method string) string {
