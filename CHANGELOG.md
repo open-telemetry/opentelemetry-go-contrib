@@ -54,7 +54,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- Make the `url.scheme` attribute opt-in for HTTP client metrics (`http.client.request.duration`, `http.client.request.body.size`, and `http.client.active_requests`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, enabled by listing `url.scheme` in the `OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN` environment variable, and retain `server.port` for default `http` (`80`) and `https` (`443`) ports on client metrics. (#10503)
+- Make the `url.scheme` attribute opt-in for HTTP client metrics (`http.client.request.duration`, `http.client.request.body.size`, and `http.client.active_requests`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, enabled by listing `url.scheme` in the `OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN` environment variable, and retain `server.port` for default `http` (`80`) and `https` (`443`) ports on client metrics. (#10367)
 - Make HTTP body-size metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` opt-in through `OTEL_GO_X_HTTP_METRICS_OPTIN`. (#10359)
 - Preserve default-on HTTP server body-size metrics in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10359)
 - Update active instrumentation, resource detectors, examples, and shared templates to Semantic Conventions v1.45.0, and align resource schema URLs with the OTel Go SDK.
