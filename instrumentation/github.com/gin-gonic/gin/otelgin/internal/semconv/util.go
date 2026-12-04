@@ -178,10 +178,11 @@ func StandardizeHTTPMethod(method string) string {
 	return standardizeHTTPMethod(method)
 }
 
-// SpanMethod returns method if it is a known HTTP method in the configured
+// SpanMethod returns the standardized method if it is known in the configured
 // lookup, or "HTTP" otherwise.
 func SpanMethod(method string) string {
-    if _, ok := methodLookup[method]; !ok {
+    method = standardizeHTTPMethod(method)
+    if method == "_OTHER" {
         return "HTTP"
     }
     return method
