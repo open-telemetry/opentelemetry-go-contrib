@@ -93,11 +93,7 @@ type traceware struct {
 
 // defaultSpanNameFunc returns the semconv based default span name.
 func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	method := semconv.StandardizeHTTPMethod(r.Method)
-	if method == "_OTHER" {
-		method = "HTTP"
-	}
-	return method + " " + routeName
+	return semconv.SpanMethod(r.Method) + " " + routeName
 }
 
 // ServeHTTP implements the http.Handler interface. It does the actual

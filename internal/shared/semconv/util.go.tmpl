@@ -134,6 +134,7 @@ func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
 
 	lookup := make(map[string]attribute.KeyValue, len(methods))
 	for _, method := range methods {
+		method = strings.TrimSpace(method)
 		if method == "" {
 			continue
 		}
@@ -170,6 +171,23 @@ func standardizeHTTPMethod(method string) string {
 // configured lookup, or "_OTHER" otherwise.
 func StandardizeHTTPMethod(method string) string {
 	return standardizeHTTPMethod(method)
+}
+
+// SpanMethod returns method if it is a known HTTP method, or "HTTP" otherwise.
+func SpanMethod(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
+}
+
+func httpMethodSpanName(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
 }
 
 func durationToSeconds(d time.Duration) float64 {
