@@ -332,7 +332,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
 	if includeProtocolName(protoName) {
-    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+    	attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attributes = append(attributes, semconv.NetworkProtocolVersion(protoVersion))
