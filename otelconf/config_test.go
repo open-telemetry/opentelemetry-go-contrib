@@ -709,6 +709,19 @@ func TestNewSDKWithEnvVar(t *testing.T) {
 		"OTEL_EXPERIMENTAL_CONFIG_FILE is no longer supported, use OTEL_CONFIG_FILE instead")
 }
 
+func TestNewSDKWithEnvVarDoesNotModifyOptions(t *testing.T) {
+	t.Setenv(envVarConfigFile, filepath.Join("testdata", "valid_empty.yaml"))
+
+	opts := make([]ConfigurationOption, 1, 2)
+	opts[0] = WithContext(t.Context())
+	full := opts[:2]
+
+	sdk, err := NewSDK(opts...)
+	require.NoError(t, err)
+	assert.Nil(t, full[1])
+	require.NoError(t, sdk.Shutdown(t.Context()))
+}
+
 func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfiguration {
 	material.CACertPath = filepath.ToSlash(material.CACertPath)
 	material.ClientCertPath = filepath.ToSlash(material.ClientCertPath)
