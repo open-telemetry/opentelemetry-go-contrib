@@ -67,6 +67,11 @@ var _ http.RoundTripper = &transport{}
 //
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns. This feature is experimental and may change.
+//
+// The default span name is the HTTP method for standard methods
+// (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, and TRACE),
+// or "HTTP" for other methods. This can be overridden with
+// [WithSpanNameFormatter].
 func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -78,11 +83,16 @@ func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 
 	defaultOpts := []Option{
 		WithSpanOptions(trace.WithSpanKind(trace.SpanKindClient)),
-		WithSpanNameFormatter(defaultTransportFormatter),
 	}
 
 	c := newConfig(append(defaultOpts, opts...)...)
 	t.applyConfig(c)
+
+	if t.spanNameFormatter == nil {
+		t.spanNameFormatter = func(_ string, r *http.Request) string {
+			return t.semconv.SpanName(r)
+		}
+	}
 
 	return &t
 }
@@ -100,10 +110,6 @@ func (t *transport) applyConfig(c *config) {
 	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
 	t.metricAttributesFn = c.MetricAttributesFn
-}
-
-func defaultTransportFormatter(_ string, r *http.Request) string {
-	return "HTTP " + r.Method
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
