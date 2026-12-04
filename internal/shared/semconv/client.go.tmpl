@@ -100,8 +100,8 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
-	if protoName != "" && protoName != "http" {
-		numOfAttributes++
+		if includeProtocolName(protoName) {
+    	numOfAttributes++
 	}
 	if protoVersion != "" {
 		numOfAttributes++
@@ -146,8 +146,8 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
 	}
 
-	if protoName != "" && protoName != "http" {
-		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+	if includeProtocolName(protoName) {
+    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
@@ -249,8 +249,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	// when it is "http": the spec only requires it when the name differs from
 	// the protocol implied by http.request.method.
 	protoName, protoVersion := netProtocol(resp.Proto)
-	if protoName != "" && protoName != "http" {
-		count++
+	if includeProtocolName(protoName) {
+    	count++
 	}
 	if protoVersion != "" {
 		count++
@@ -265,8 +265,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, errorType)
 	}
 
-	if protoName != "" && protoName != "http" {
-		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+	if includeProtocolName(protoName) {
+    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
@@ -331,8 +331,8 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
-	if protoName != "" && protoName != "http" {
-		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
+	if includeProtocolName(protoName) {
+    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attributes = append(attributes, semconv.NetworkProtocolVersion(protoVersion))

@@ -102,6 +102,13 @@ func netProtocol(proto string) (name, version string) {
 	return name, version
 }
 
+// includeProtocolName reports whether network.protocol.name should be
+// recorded. The semantic conventions default it to "http", so it is only
+// emitted for other protocols.
+func includeProtocolName(name string) bool {
+    return name != "" && name != "http"
+}
+
 var methodLookup = map[string]attribute.KeyValue{
 	http.MethodConnect: semconvNew.HTTPRequestMethodConnect,
 	http.MethodDelete:  semconvNew.HTTPRequestMethodDelete,
