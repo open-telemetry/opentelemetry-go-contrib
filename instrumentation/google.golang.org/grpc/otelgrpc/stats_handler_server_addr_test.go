@@ -158,6 +158,9 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 		semconv.RPCSystemNameGRPC,
 		semconv.RPCStatusCode("OK"),
 	}
+	withBase := func(extra ...attribute.KeyValue) []attribute.KeyValue {
+		return append(append([]attribute.KeyValue{}, baseAttrs...), extra...)
+	}
 
 	tests := []struct {
 		name           string
@@ -194,42 +197,42 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			name:           "server.address only",
 			envVal:         "server.address",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10")),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
 			name:           "server.port only",
 			envVal:         "server.port",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerPort(50051)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
 			name:           "server.address and server.port",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
 			name:           "whitespace around values",
 			envVal:         " server.address , server.port ",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
 			name:           "ipv6 address and port",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv6,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("::1"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerAddress("::1"), semconv.ServerPort(50051)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(50051)},
 		},
 		{
 			name:           "unix socket omits server.port",
 			envVal:         "server.address,server.port",
 			localAddr:      unixAddr,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("/tmp/grpc.sock")),
+			wantMetricAttr: withBase(semconv.ServerAddress("/tmp/grpc.sock")),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
 		},
 		{
@@ -243,26 +246,26 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			name:           "unix socket containing colon preserves full path and omits server.port",
 			envVal:         "server.address,server.port",
 			localAddr:      unixColonAddr,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("/tmp/grpc:50051")),
+			wantMetricAttr: withBase(semconv.ServerAddress("/tmp/grpc:50051")),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc:50051")},
 		},
 		{
 			name:           "zero port omits server.port on metrics",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpPortZero,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10")),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
 		},
 		{
 			name:           "negative port omits server.port on metrics",
 			envVal:         "server.address,server.port",
 			localAddr:      staticAddr("192.0.2.10:-1"),
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10")),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
 		},
 		{
 			name:           "empty host with valid port emits server.port only on metrics",
 			envVal:         "server.address,server.port",
 			localAddr:      staticAddr(":50051"),
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerPort(50051)),
 		},
 		{
 			name:           "empty local address string omits both on metrics",
@@ -281,21 +284,21 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
 			noopTracer:     true,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
 		},
 		{
 			name:           "preserves WithMetricAttributes and WithMetricAttributesFn when opted in",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
 			extraOpts:      customMetricOpts,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), staticAttr, dynamicAttr, semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(staticAttr, dynamicAttr, semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
 		},
 		{
 			name:           "preserves WithMetricAttributes and WithMetricAttributesFn when opted out",
 			envVal:         "",
 			localAddr:      tcpIPv4,
 			extraOpts:      customMetricOpts,
-			wantMetricAttr: append(append([]attribute.KeyValue{}, baseAttrs...), staticAttr, dynamicAttr),
+			wantMetricAttr: withBase(staticAttr, dynamicAttr),
 		},
 	}
 
@@ -337,8 +340,7 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			if sr != nil && len(tt.wantSpanAddr) > 0 {
 				spans := sr.Ended()
 				require.Len(t, spans, 1)
-				wantSpanAttrs := append(append([]attribute.KeyValue{}, baseAttrs...), tt.wantSpanAddr...)
-				assert.ElementsMatch(t, wantSpanAttrs, spans[0].Attributes())
+				assert.ElementsMatch(t, withBase(tt.wantSpanAddr...), spans[0].Attributes())
 			}
 		})
 	}
