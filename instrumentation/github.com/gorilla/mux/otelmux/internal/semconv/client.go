@@ -204,7 +204,6 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	if resp.StatusCode > 0 {
 		count++
 	}
-
 	if isErrorStatusCode(resp.StatusCode) {
 		count++
 	}
