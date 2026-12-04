@@ -46,6 +46,66 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster in AI zone",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "us-west4-ai2b",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-west4-ai2b"),
+				semconv.CloudRegion("us-west4"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with multi-part region",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "northamerica-northeast2-b",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("northamerica-northeast2-b"),
+				semconv.CloudRegion("northamerica-northeast2"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with malformed zone omits cloud.region",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "us-central1",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1"),
 				semconv.HostID("1472385723456792345"),
 			),
 		},
@@ -69,6 +129,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
 				semconv.HostID("1472385723456792345"),
 				semconv.HostType("e2-standard-4"),
 			),
@@ -93,6 +154,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
 				semconv.HostID("1472385723456792345"),
 				semconv.HostName("my-gke-node-1234"),
 			),
@@ -118,6 +180,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
 				semconv.HostID("1472385723456792345"),
 			),
 		},
@@ -790,8 +853,113 @@ func TestDetectGKEHostTypeContextCancellation(t *testing.T) {
 		semconv.CloudPlatformGCPKubernetesEngine,
 		semconv.K8SClusterName("my-cluster"),
 		semconv.CloudAvailabilityZone("us-central1-c"),
+		semconv.CloudRegion("us-central1"),
 		semconv.HostID("1472385723456792345"),
 	), res)
+}
+
+func TestRegionFromZone(t *testing.T) {
+	for _, tc := range []struct {
+		zone   string
+		region string
+		ok     bool
+	}{
+		{zone: "us-central1-c", region: "us-central1", ok: true},
+		{zone: "europe-west3-c", region: "europe-west3", ok: true},
+		{zone: "northamerica-northeast2-b", region: "northamerica-northeast2", ok: true},
+		{zone: "us-west4-ai2b", region: "us-west4", ok: true},
+		{zone: "", ok: false},
+		{zone: "us", ok: false},
+		{zone: "us-central1", ok: false},
+		{zone: "-a", ok: false},
+		{zone: "-central1-c", ok: false},
+		{zone: "us-central1-", ok: false},
+		{zone: "us--c", ok: false},
+		{zone: "us--central1-c", ok: false},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			region, ok := regionFromZone(tc.zone)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.region, region)
+		})
+	}
+}
+
+func TestDetectGKEClusterLocation(t *testing.T) {
+	for _, tc := range []struct {
+		desc             string
+		clusterLocation  string
+		expectedResource *resource.Resource
+	}{
+		{
+			desc:            "zonal GKE cluster",
+			clusterLocation: "us-central1-c",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "zonal GKE cluster in AI zone",
+			clusterLocation: "us-west4-ai2b",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-west4-ai2b"),
+				semconv.CloudRegion("us-west4"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "regional GKE cluster",
+			clusterLocation: "us-central1",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			metadataResp := map[string]string{
+				"/computeMetadata/v1/project/project-id":                   "my-project",
+				"/computeMetadata/v1/instance/id":                          "1472385723456792345",
+				"/computeMetadata/v1/instance/zone":                        "projects/1234567890/zones/europe-west1-b",
+				"/computeMetadata/v1/instance/attributes/cluster-name":     "my-cluster",
+				"/computeMetadata/v1/instance/attributes/cluster-location": tc.clusterLocation,
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				v, ok := metadataResp[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(v))
+			}))
+			defer srv.Close()
+
+			t.Setenv("BMS_PROJECT_ID", "")
+			t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+			res, err := NewDetector().Detect(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedResource, res)
+		})
+	}
 }
 
 func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
