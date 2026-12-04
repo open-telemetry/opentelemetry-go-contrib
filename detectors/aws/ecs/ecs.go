@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	ecsmetadata "github.com/brunoscheufler/aws-ecs-metadata-go"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,6 +29,12 @@ const (
 	metadataV4EnvVar  = "ECS_CONTAINER_METADATA_URI_V4"
 	containerIDLength = 64
 	defaultCgroupPath = "/proc/self/cgroup"
+
+	// dialTimeout bounds the TCP dial to the task metadata endpoint, matching
+	// the default of [http.DefaultTransport]. Without it a caller that passes
+	// a context with no deadline waits for the operating system to give up on
+	// an unreachable endpoint.
+	dialTimeout = 30 * time.Second
 )
 
 var (
@@ -71,9 +79,14 @@ func NewResourceDetector() resource.Detector {
 	// in environments where users set HTTP_PROXY/HTTPS_PROXY for outbound
 	// traffic. Keep-alive is disabled because the transport has no shutdown
 	// path: an idle connection would otherwise outlive the detector.
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext:       (&net.Dialer{Timeout: dialTimeout}).DialContext,
+	}
 	return &resourceDetector{
 		utils: ecsDetectorUtils{
-			client: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}},
+			client: &http.Client{Transport: transport},
 		},
 	}
 }
