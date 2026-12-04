@@ -564,7 +564,7 @@ func TestKnownHTTPMethodsEnvTelemetry(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKnownHTTPMethodsEnvHelper$") //nolint:gosec // G702: test binary invoking its own helper subtest
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKnownHTTPMethodsEnvHelper$")
 			cmd.Env = append(os.Environ(),
 				"OTEL_MUX_KNOWN_METHODS_HELPER=1",
 				"OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS="+tc.envValue,
