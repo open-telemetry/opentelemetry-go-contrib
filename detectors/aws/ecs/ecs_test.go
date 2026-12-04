@@ -372,6 +372,7 @@ func TestNewResourceDetectorDisablesProxy(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, transport.Proxy)
 	assert.True(t, transport.DisableKeepAlives)
+	assert.NotNil(t, transport.DialContext, "dial to the metadata endpoint must be bounded")
 }
 
 func TestLogsAttributesErrors(t *testing.T) {
