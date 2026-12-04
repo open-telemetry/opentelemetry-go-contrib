@@ -4,29 +4,216 @@
 package otelgrpc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 )
 
-func TestMetadataSupplier(t *testing.T) {
-	md := metadata.New(map[string]string{
-		"k1": "v1",
+// carrierFunc is a TextMapPropagator that calls itself with the carrier.
+type carrierFunc func(propagation.TextMapCarrier)
+
+func (f carrierFunc) Inject(_ context.Context, c propagation.TextMapCarrier) { f(c) }
+
+func (f carrierFunc) Extract(ctx context.Context, c propagation.TextMapCarrier) context.Context {
+	f(c)
+	return ctx
+}
+
+func (carrierFunc) Fields() []string { return nil }
+
+func TestIncomingSupplier(t *testing.T) {
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{
+		"k1":         {"v1", "v2"},
+		"Mixed-Case": {"v3"},
 	})
-	ms := metadataSupplier{md}
 
-	v1 := ms.Get("k1")
-	assert.Equal(t, "v1", v1)
+	extract(ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+		assert.Equal(t, "v1", c.Get("k1"))
+		assert.Equal(t, "v1", c.Get("K1"))
+		assert.Equal(t, "v3", c.Get("mixed-case"))
+		assert.Empty(t, c.Get("missing"))
+		assert.ElementsMatch(t, []string{"k1", "mixed-case"}, c.Keys())
 
-	ms.Set("k2", "v2")
+		c.Set("k2", "v2")
+		assert.Empty(t, c.Get("k2"))
+	}))
 
-	v1 = ms.Get("k1")
-	v2 := ms.Get("k2")
-	assert.Equal(t, "v1", v1)
-	assert.Equal(t, "v2", v2)
+	md, ok := metadata.FromIncomingContext(ctx)
+	require.True(t, ok)
+	assert.Equal(t, metadata.MD{"k1": {"v1", "v2"}, "mixed-case": {"v3"}}, md)
+}
 
-	wantKeys := []string{"k1", "k2"}
-	keys := ms.Keys()
-	assert.ElementsMatch(t, wantKeys, keys)
+func TestIncomingSupplierNoMetadata(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"missing": t.Context(),
+		"empty":   metadata.NewIncomingContext(t.Context(), metadata.MD{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			extract(ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+				assert.Empty(t, c.Get("k1"))
+				assert.Empty(t, c.Keys())
+			}))
+		})
+	}
+}
+
+func TestOutgoingSupplier(t *testing.T) {
+	ctx := t.Context()
+
+	tests := []struct {
+		name  string
+		ctx   context.Context
+		set   func(*testing.T, propagation.TextMapCarrier)
+		want  metadata.MD
+		empty bool
+	}{
+		{
+			name:  "nothing set",
+			ctx:   ctx,
+			set:   func(*testing.T, propagation.TextMapCarrier) {},
+			empty: true,
+		},
+		{
+			name: "missing metadata",
+			ctx:  ctx,
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				assert.Equal(t, "v1", c.Get("k1"))
+			},
+			want: metadata.MD{"k1": {"v1"}},
+		},
+		{
+			name: "existing metadata",
+			ctx:  metadata.AppendToOutgoingContext(ctx, "a", "1", "a", "2"),
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				assert.Equal(t, "1", c.Get("a"))
+				c.Set("k1", "v1")
+			},
+			want: metadata.MD{"a": {"1", "2"}, "k1": {"v1"}},
+		},
+		{
+			name: "existing key",
+			ctx: metadata.AppendToOutgoingContext(
+				metadata.NewOutgoingContext(ctx, metadata.Pairs("a", "1", "k1", "old")),
+				"k1", "older",
+			),
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				assert.Equal(t, "v1", c.Get("k1"))
+				c.Set("k2", "v2")
+			},
+			want: metadata.MD{"a": {"1"}, "k1": {"v1"}, "k2": {"v2"}},
+		},
+		{
+			name: "existing key after new key",
+			ctx:  metadata.AppendToOutgoingContext(ctx, "k1", "old"),
+			set: func(_ *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k2", "v2")
+				c.Set("k1", "v1")
+			},
+			want: metadata.MD{"k1": {"v1"}, "k2": {"v2"}},
+		},
+		{
+			name: "existing mixed-case key",
+			ctx:  metadata.NewOutgoingContext(ctx, metadata.MD{"K1": {"old"}}),
+			set: func(_ *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+			},
+			want: metadata.MD{"k1": {"v1"}},
+		},
+		{
+			name: "mixed-case key",
+			ctx:  ctx,
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("Mixed-Case", "v1")
+				assert.Equal(t, "v1", c.Get("MIXED-CASE"))
+			},
+			want: metadata.MD{"mixed-case": {"v1"}},
+		},
+		{
+			name: "same key set twice",
+			ctx:  ctx,
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				c.Set("K1", "v2")
+				assert.Equal(t, "v2", c.Get("k1"))
+			},
+			want: metadata.MD{"k1": {"v2"}},
+		},
+		{
+			name: "many keys",
+			ctx:  ctx,
+			set: func(_ *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				c.Set("k2", "v2")
+				c.Set("k3", "v3")
+			},
+			want: metadata.MD{"k1": {"v1"}, "k2": {"v2"}, "k3": {"v3"}},
+		},
+		{
+			name: "keys",
+			ctx:  metadata.AppendToOutgoingContext(ctx, "a", "1"),
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				assert.ElementsMatch(t, []string{"a", "k1"}, c.Keys())
+				c.Set("k1", "v2")
+				c.Set("k2", "v2")
+				assert.ElementsMatch(t, []string{"a", "k1", "k2"}, c.Keys())
+			},
+			want: metadata.MD{"a": {"1"}, "k1": {"v2"}, "k2": {"v2"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, hadMD := metadata.FromOutgoingContext(tt.ctx)
+
+			got := inject(tt.ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+				tt.set(t, c)
+			}))
+
+			md, ok := metadata.FromOutgoingContext(got)
+			if tt.empty {
+				assert.False(t, ok)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, tt.want, md)
+
+			// The parent context must not be modified.
+			after, _ := metadata.FromOutgoingContext(tt.ctx)
+			if hadMD {
+				assert.Equal(t, before, after)
+			} else {
+				assert.Nil(t, after)
+			}
+		})
+	}
+}
+
+func TestInjectExtractReplacesTraceparent(t *testing.T) {
+	prop := propagation.TraceContext{}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{0x01},
+		SpanID:     trace.SpanID{0x02},
+		TraceFlags: trace.FlagsSampled,
+	})
+
+	ctx := trace.ContextWithSpanContext(t.Context(), sc)
+	ctx = metadata.AppendToOutgoingContext(ctx,
+		"traceparent", "00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01",
+	)
+	ctx = inject(ctx, prop)
+
+	md, ok := metadata.FromOutgoingContext(ctx)
+	require.True(t, ok)
+	require.Len(t, md.Get("traceparent"), 1)
+
+	got := trace.SpanContextFromContext(extract(metadata.NewIncomingContext(t.Context(), md), prop))
+	assert.True(t, got.Equal(sc.WithRemote(true)), "got %v", got)
 }
