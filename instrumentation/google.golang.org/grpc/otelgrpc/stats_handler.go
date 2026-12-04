@@ -320,11 +320,12 @@ func (c *config) handleRPC(
 			if wantSpan || wantMetric {
 				addr, port, hasPort := parseServerNetAddr(rs.LocalAddr)
 				if wantSpan {
+					attrs := make([]attribute.KeyValue, 1, 2)
+					attrs[0] = semconv.ServerAddress(addr)
 					if hasPort {
-						span.SetAttributes(semconv.ServerAddress(addr), semconv.ServerPort(port))
-					} else {
-						span.SetAttributes(semconv.ServerAddress(addr))
+						attrs = append(attrs, semconv.ServerPort(port))
 					}
+					span.SetAttributes(attrs...)
 				}
 				if wantMetric {
 					if c.recordServerAddress && addr != "" {
