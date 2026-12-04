@@ -51,6 +51,13 @@ type summaryTableData struct {
 	LatencyBucketNames []string
 	Links              bool
 	Rows               []summaryTableRowData
+	// MaxSpanNames is the number of span names samples are stored for.
+	MaxSpanNames int64
+	// MaxSpanNamesReached is set when samples are stored for MaxSpanNames
+	// span names, and NotSampledSpans is the number of ended spans that were
+	// not sampled because of it.
+	MaxSpanNamesReached bool
+	NotSampledSpans     int64
 }
 
 type summaryTableRowData struct {
@@ -129,8 +136,12 @@ func (th *tracezHandler) getTraceTableData(spanName string, spanType, latencyBuc
 }
 
 func (th *tracezHandler) getSummaryTableData() summaryTableData {
+	reached, notSampled := th.sp.maxSpanNamesReached()
 	data := summaryTableData{
-		Links: true,
+		Links:               true,
+		MaxSpanNames:        th.sp.spanNameLimit(),
+		MaxSpanNamesReached: reached,
+		NotSampledSpans:     notSampled,
 	}
 	data.Header = []string{"Name", "active"}
 	// An implicit 0 lower bound latency bucket is always present.

@@ -40,3 +40,6 @@
 {{- end -}}
 </tr>
 {{end}}</table>
+{{if .MaxSpanNamesReached}}<p><b>Note:</b> samples of ended spans are stored for at most {{.MaxSpanNames}} span names, and that limit has been reached.
+{{if .NotSampledSpans}}{{.NotSampledSpans}} ended span(s) with other names were not sampled.{{else}}Ended spans with other names will not be sampled.{{end}}
+Such spans are listed above only while they are running. Raise the limit with zpages.WithMaxSpanNames if samples for more span names are needed.</p>{{end}}
