@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux/internal/request"
@@ -60,16 +60,19 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	)
 	return func(handler http.Handler) http.Handler {
 		return traceware{
-			service:            service,
-			tracer:             tracer,
-			propagators:        cfg.Propagators,
-			handler:            handler,
-			spanNameFormatter:  cfg.spanNameFormatter,
-			publicEndpoint:     cfg.PublicEndpoint,
-			publicEndpointFn:   cfg.PublicEndpointFn,
-			filters:            cfg.Filters,
-			meter:              meter,
-			semconv:            semconv.NewHTTPServer(meter),
+			service:           service,
+			tracer:            tracer,
+			propagators:       cfg.Propagators,
+			handler:           handler,
+			spanNameFormatter: cfg.spanNameFormatter,
+			publicEndpoint:    cfg.PublicEndpoint,
+			publicEndpointFn:  cfg.PublicEndpointFn,
+			filters:           cfg.Filters,
+			meter:             meter,
+			semconv: semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+				RecordRequestBodySize:  true,
+				RecordResponseBodySize: true,
+			}),
 			metricAttributesFn: cfg.MetricAttributesFn,
 		}
 	}
