@@ -147,7 +147,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	}
 
 	if includeProtocolName(protoName) {
-    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
@@ -250,7 +250,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	// the protocol implied by http.request.method.
 	protoName, protoVersion := netProtocol(resp.Proto)
 	if includeProtocolName(protoName) {
-    	count++
+		count++
 	}
 	if protoVersion != "" {
 		count++
@@ -266,7 +266,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	}
 
 	if includeProtocolName(protoName) {
-    	attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
@@ -332,7 +332,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
 	if includeProtocolName(protoName) {
-    	attributes = append(attributes, semconv.NetworkProtocolName(protoName))
+		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
 		attributes = append(attributes, semconv.NetworkProtocolVersion(protoVersion))
