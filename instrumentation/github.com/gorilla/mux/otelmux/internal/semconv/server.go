@@ -303,14 +303,6 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 	metricRecordOptionPool.Put(recordOpts)
 }
 
-func httpMethodSpanName(method string) string {
-	std := standardizeHTTPMethod(method)
-	if std == "_OTHER" {
-		return "HTTP"
-	}
-	return std
-}
-
 // SpanName returns the span name for an HTTP request following the
 // OpenTelemetry HTTP semantic conventions.
 // It returns "{method} {route}" when the request has a pattern,

@@ -182,14 +182,6 @@ func SpanMethod(method string) string {
 	return std
 }
 
-func httpMethodSpanName(method string) string {
-	std := standardizeHTTPMethod(method)
-	if std == "_OTHER" {
-		return "HTTP"
-	}
-	return std
-}
-
 func durationToSeconds(d time.Duration) float64 {
 	// Use floating point division here for higher precision (instead of Seconds method).
 	return float64(d) / float64(time.Second)
