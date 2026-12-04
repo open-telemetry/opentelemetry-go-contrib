@@ -25,8 +25,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/x"
 )
 
-const maxRequestTraceAttrs = 7
-
 type transport struct {
 	rt http.RoundTripper
 
@@ -45,8 +43,8 @@ type transport struct {
 }
 
 type spanStartOptionsBuffer struct {
-	attrs            [maxRequestTraceAttrs]attribute.KeyValue
-	attributeOptions [maxRequestTraceAttrs + 1]trace.SpanStartOption
+	attrs            [semconv.MaxRequestTraceAttrs]attribute.KeyValue
+	attributeOptions [semconv.MaxRequestTraceAttrs + 1]trace.SpanStartOption
 	options          []trace.SpanStartOption
 }
 
@@ -453,7 +451,7 @@ type wrappedBody struct {
 	read     atomic.Int64
 }
 
-var _ io.ReadWriteCloser = &wrappedBody{}
+var _ io.ReadWriteCloser = (*wrappedBody)(nil)
 
 func (wb *wrappedBody) Write(p []byte) (int, error) {
 	// This will not panic given the guard in newWrappedBody.
@@ -498,7 +496,8 @@ func (wb *wrappedBody) recordMetricsOnce() {
 
 func (wb *wrappedBody) Close() error {
 	// Finalize telemetry before delegating to the underlying Close, which
-	// may block (e.g. upgraded streams or custom RoundTripper bodies).
+	// may block (mirroring wrappedBody.Close). Otherwise a blocking close
+	// could suppress client metrics indefinitely.
 	wb.recordMetricsOnce()
 	if wb.body != nil {
 		return wb.body.Close()

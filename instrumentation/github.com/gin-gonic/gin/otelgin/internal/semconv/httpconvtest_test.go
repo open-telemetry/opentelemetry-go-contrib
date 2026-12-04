@@ -283,7 +283,6 @@ func TestNewTraceRequest_Client(t *testing.T) {
 		attribute.String("url.full", url),
 		attribute.String("server.address", "example.com"),
 		attribute.Int("server.port", 8888),
-		attribute.String("network.protocol.version", "1.1"),
 	}
 	client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 	assert.ElementsMatch(t, want, client.RequestTraceAttrs(req))
@@ -332,7 +331,6 @@ func TestClientRequest(t *testing.T) {
 		attribute.String("url.full", url),
 		attribute.String("server.address", "example.com"),
 		attribute.Int("server.port", 8888),
-		attribute.String("network.protocol.version", "1.1"),
 	}
 	got := semconv.HTTPClient{}.RequestTraceAttrs(req)
 	assert.ElementsMatch(t, want, got)

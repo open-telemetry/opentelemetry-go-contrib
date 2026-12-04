@@ -70,25 +70,26 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 	return codes.Unset, ""
 }
 
+// MaxRequestTraceAttrs is the maximum number of attributes that
+// AppendRequestTraceAttrs can append for a single request.
+const MaxRequestTraceAttrs = 5
+
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
 func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
-	return n.AppendRequestTraceAttrs(make([]attribute.KeyValue, 0, 7), req)
+	return n.AppendRequestTraceAttrs(make([]attribute.KeyValue, 0, MaxRequestTraceAttrs), req)
 }
 
 // AppendRequestTraceAttrs appends trace attributes for an HTTP request made by a client.
 func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *http.Request) []attribute.KeyValue {
 	/*
 		below attributes are returned:
-		- http.request.method
-		- http.request.method.original
-		- url.full
-		- server.address
-		- server.port
-		- network.protocol.name
-		- network.protocol.version
+			- http.request.method
+			- http.request.method.original
+			- url.full
+			- server.address
+			- server.port
 	*/
 	requestHost, eligiblePort := serverAddressPort(req)
-	protoName, protoVersion := netProtocol(req.Proto)
 
 	method, originalMethod := n.method(req.Method)
 	if originalMethod != (attribute.KeyValue{}) {
@@ -122,13 +123,6 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 	attrs = append(attrs, semconv.URLFull(u), semconv.ServerAddress(requestHost))
 	if eligiblePort > 0 {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
-	}
-
-	if protoName != "" && protoName != "http" {
-		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
-	}
-	if protoVersion != "" {
-		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
 	}
 
 	return attrs
