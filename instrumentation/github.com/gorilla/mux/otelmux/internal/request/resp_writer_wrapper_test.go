@@ -64,6 +64,11 @@ func TestRespWriterFlushWithError(t *testing.T) {
 	assert.ErrorIs(t, err, wantErr)
 	assert.ErrorIs(t, rw.Error(), wantErr)
 	assert.Equal(t, 1, flushCalls)
+
+	// A later successful flush returns nil but must not clear the recorded
+	// failure.
+	assert.NoError(t, rw.FlushWithError(func() error { return nil }))
+	assert.ErrorIs(t, rw.Error(), wantErr)
 	assert.Equal(t, http.StatusOK, rw.StatusCode())
 	assert.Equal(t, http.StatusOK, responseRecorder.Code)
 }
