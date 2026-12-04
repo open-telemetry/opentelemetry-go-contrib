@@ -560,6 +560,7 @@ func TestNewClientRecordMetrics(t *testing.T) {
 			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
 				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
 					RecordRequestBodySize: true,
+					RecordURLScheme:       true,
 				})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
@@ -567,6 +568,8 @@ func TestNewClientRecordMetrics(t *testing.T) {
 
 				require.Len(t, rm.ScopeMetrics[0].Metrics, 2)
 				metricdatatest.AssertEqual(t, expectedCurrentScopeMetric, rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
+
+				require.Contains(t, rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[int64]).DataPoints[0].Attributes.ToSlice(), attribute.String("url.scheme", "http"))
 			},
 		},
 	}

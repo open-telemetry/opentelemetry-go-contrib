@@ -31,15 +31,20 @@ type HTTPClient struct {
 	requestDuration       httpconv.ClientRequestDuration
 	activeRequests        httpconv.ClientActiveRequests
 	recordRequestBodySize bool
+	recordURLScheme       bool
 }
 
 // HTTPClientOptions configures optional HTTP client metric behavior.
 type HTTPClientOptions struct {
 	RecordRequestBodySize bool
+	RecordURLScheme       bool
 }
 
 func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
-	client := HTTPClient{recordRequestBodySize: opts.RecordRequestBodySize}
+	client := HTTPClient{
+		recordRequestBodySize: opts.RecordRequestBodySize,
+		recordURLScheme:       opts.RecordURLScheme,
+	}
 
 	if opts.RecordRequestBodySize {
 		var err error
@@ -289,14 +294,41 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 	return semconv.HTTPRequestMethodOther, orig
 }
 
-func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	// Three mandatory attributes are appended below:
-	// http.request.method, server.address, and url.scheme.
-	// Reserve one additional slot for the optional error.type attribute
-	// appended by MetricOptions.
-	num := 4
+func effectiveRequestHostPort(req *http.Request) (host string, port int) {
+	host, port = requestHostPort(req)
+	if port > 0 || req == nil {
+		return host, port
+	}
+	scheme := ""
+	if req.URL != nil {
+		scheme = req.URL.Scheme
+	}
+	switch scheme {
+	case "http":
+		return host, 80
+	case "https":
+		return host, 443
+	default:
+		if req.TLS != nil {
+			return host, 443
+		}
+	}
+	return host, port
+}
 
-	requestHost, port := serverAddressPort(req)
+func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
+	// Reserve space for method, address, and error.type appended by MetricOptions.
+	num := 3
+	if n.recordURLScheme {
+		num++
+	}
+	var requestHost string
+	var port int
+	if n.recordURLScheme {
+		requestHost, port = serverAddressPort(req)
+	} else {
+		requestHost, port = effectiveRequestHostPort(req)
+	}
 	if port > 0 {
 		num++
 	}
@@ -325,8 +357,10 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		attributes,
 		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
 		semconv.ServerAddress(requestHost),
-		n.scheme(req),
 	)
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req))
+	}
 
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))

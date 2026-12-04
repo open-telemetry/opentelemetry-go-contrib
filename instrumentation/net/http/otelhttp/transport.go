@@ -65,6 +65,12 @@ var _ http.RoundTripper = &transport{}
 //	http.client.active_requests    {request}  Number of active HTTP requests.
 //	http.client.request.body.size  {By}       Size of HTTP client request bodies.
 //
+// The following opt-in metric attributes are recorded when listed,
+// comma-separated, in the OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment
+// variable when NewTransport is called:
+//
+//	url.scheme                     {string}   Scheme of the HTTP request URL on client request/response metrics.
+//
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns. This feature is experimental and may change.
 //
@@ -106,6 +112,7 @@ func (t *transport) applyConfig(c *config) {
 	t.clientTrace = c.ClientTrace
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
 		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
+		RecordURLScheme:       x.OptInMetricAttributes.Enabled("url.scheme"),
 	})
 	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
@@ -113,7 +120,7 @@ func (t *transport) applyConfig(c *config) {
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
-// records the client metrics exactly once, after the request body reaches a
+// records the client metrics once, after the request body reaches a
 // final state.
 //
 // A single tracker is allocated per request with a body, replacing the
@@ -471,7 +478,8 @@ func (wb *wrappedBody) recordMetricsOnce() {
 
 func (wb *wrappedBody) Close() error {
 	// Finalize telemetry before delegating to the underlying Close, which
-	// may block (e.g. upgraded streams or custom RoundTripper bodies).
+	// may block (mirroring wrappedBody.Close). Otherwise a blocking close
+	// could suppress client metrics indefinitely.
 	wb.recordMetricsOnce()
 	if wb.body != nil {
 		return wb.body.Close()

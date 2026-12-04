@@ -13,6 +13,13 @@ It should only be used for features defined in the OpenTelemetry specification.
 export OTEL_GO_X_HTTP_METRICS_OPTIN=http.server.request.body.size,http.server.response.body.size
 ```
 
+- `http.client.active_requests`, produced by `Transport`. A request is counted
+  from the start of `RoundTrip` until the underlying `RoundTripper` returns.
+  It does not include `url.scheme`.
+- `url.scheme`, produced by `Transport` and included on client
+  request/response metrics (`http.client.request.duration` and, when
+  enabled, `http.client.request.body.size`).
+
 # Feature Gates
 
 The otelrestful package contains feature gates used to enable opt-in
