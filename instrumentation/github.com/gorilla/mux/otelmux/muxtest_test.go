@@ -173,7 +173,7 @@ func TestSDKIntegration(t *testing.T) {
 			method:       "post",
 			path:         "/book/foo",
 			reqFunc:      nil,
-			wantSpanName: "_OTHER /book/{title}",
+			wantSpanName: "HTTP /book/{title}",
 			wantMethod:   "_OTHER",
 			wantRoute:    "/book/{title}",
 		},
@@ -464,7 +464,7 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 			methods:    []string{"get"},
 			wantMethod: "_OTHER",
 			wantRoute:  "HTTP _OTHER route not found",
-			wantSpan:   "_OTHER HTTP _OTHER route not found",
+			wantSpan:   "HTTP HTTP _OTHER route not found",
 		},
 		{
 			name: "non-standard",
@@ -548,16 +548,16 @@ func TestKnownHTTPMethodsEnvTelemetry(t *testing.T) {
 			wantFOOMethod:      "FOO",
 			wantFOOSpanName:    "FOO /book/{title}",
 			wantPOSTMethod:     "_OTHER",
-			wantPOSTSpanName:   "_OTHER /book/{title}",
-			wantUnmatchedRoute: "HTTP _OTHER route not found",
+			wantPOSTSpanName:   "HTTP /book/{title}",
+			wantUnmatchedRoute: "HTTP GET route not found",
 		},
 		{
 			name:               "empty override",
 			envValue:           "",
 			wantFOOMethod:      "_OTHER",
-			wantFOOSpanName:    "_OTHER /book/{title}",
+			wantFOOSpanName:    "HTTP /book/{title}",
 			wantPOSTMethod:     "_OTHER",
-			wantPOSTSpanName:   "_OTHER /book/{title}",
+			wantPOSTSpanName:   "HTTP /book/{title}",
 			wantUnmatchedRoute: "HTTP _OTHER route not found",
 		},
 	}
@@ -572,9 +572,13 @@ func TestKnownHTTPMethodsEnvTelemetry(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, "helper output: %s", string(out))
 
-			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-			require.GreaterOrEqual(t, len(lines), 1)
-			lastLine := lines[len(lines)-1]
+			var lastLine string
+			for _, line := range strings.Split(string(out), "\n") {
+				if json.Valid([]byte(line)) {
+					lastLine = line
+				}
+			}
+			require.NotEmpty(t, lastLine, "helper did not emit JSON: %s", string(out))
 
 			var got struct {
 				FOOSpanName    string   `json:"foo_span_name"`
@@ -640,18 +644,11 @@ func TestKnownHTTPMethodsEnvHelper(t *testing.T) {
 		}
 		return ""
 	}
-	routeAttr := func(s sdktrace.ReadOnlySpan) string {
-		for _, a := range s.Attributes() {
-			if a.Key == semconv.HTTPRouteKey {
-				return a.Value.AsString()
-			}
-		}
-		return ""
-	}
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(t.Context(), &rm))
 	var metricMethods []string
+	var unmatchedRoute string
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			if m.Name != "http.server.request.duration" {
@@ -662,10 +659,20 @@ func TestKnownHTTPMethodsEnvHelper(t *testing.T) {
 				continue
 			}
 			for _, dp := range hist.DataPoints {
+				var dpMethod, dpRoute string
 				for _, a := range dp.Attributes.ToSlice() {
-					if a.Key == semconv.HTTPRequestMethodKey {
-						metricMethods = append(metricMethods, a.Value.AsString())
+					switch a.Key {
+					case semconv.HTTPRequestMethodKey:
+						dpMethod = a.Value.AsString()
+					case semconv.HTTPRouteKey:
+						dpRoute = a.Value.AsString()
 					}
+				}
+				if dpMethod != "" {
+					metricMethods = append(metricMethods, dpMethod)
+				}
+				if strings.HasSuffix(dpRoute, "route not found") {
+					unmatchedRoute = dpRoute
 				}
 			}
 		}
@@ -683,7 +690,7 @@ func TestKnownHTTPMethodsEnvHelper(t *testing.T) {
 		FOOMethod:      methodAttr(spans[0]),
 		POSTSpanName:   spans[1].Name(),
 		POSTMethod:     methodAttr(spans[1]),
-		UnmatchedRoute: routeAttr(spans[2]),
+		UnmatchedRoute: unmatchedRoute,
 		MetricMethods:  metricMethods,
 	}
 
