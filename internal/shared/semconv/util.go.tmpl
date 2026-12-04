@@ -160,16 +160,16 @@ func handleErr(err error) {
 }
 
 func standardizeHTTPMethod(method string) string {
-    if _, ok := methodLookup[method]; ok {
-        return method
-    }
+	if _, ok := methodLookup[method]; ok {
+		return method
+	}
 
-    method = strings.ToUpper(method)
-    if _, ok := methodLookup[method]; ok {
-        return method
-    }
+	method = strings.ToUpper(method)
+	if _, ok := methodLookup[method]; ok {
+		return method
+	}
 
-    return "_OTHER"
+	return "_OTHER"
 }
 
 // StandardizeHTTPMethod returns method if it is a known HTTP method in the
@@ -181,11 +181,11 @@ func StandardizeHTTPMethod(method string) string {
 // SpanMethod returns the standardized method if it is known in the configured
 // lookup, or "HTTP" otherwise.
 func SpanMethod(method string) string {
-    method = standardizeHTTPMethod(method)
-    if method == "_OTHER" {
-        return "HTTP"
-    }
-    return method
+	method = standardizeHTTPMethod(method)
+	if method == "_OTHER" {
+		return "HTTP"
+	}
+	return method
 }
 
 func httpMethodSpanName(method string) string {
