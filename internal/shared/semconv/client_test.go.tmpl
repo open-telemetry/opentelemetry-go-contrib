@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"testing"
 
@@ -121,6 +122,21 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 	require.NoError(t, err)
 	httpsExplicitPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com:443/path?query=test", http.NoBody)
 	require.NoError(t, err)
+	outOfRangePortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com"+":65536/path?query=test", http.NoBody)
+	require.NoError(t, err)
+	explicitPortZeroRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:0/path?query=test", http.NoBody)
+	require.NoError(t, err)
+	emptyTrailingPortRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com:/path?query=test", http.NoBody)
+	require.NoError(t, err)
+	hostlessRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https:///path?query=test", http.NoBody)
+	require.NoError(t, err)
+	malformedHostRequest := &http.Request{
+		Method: http.MethodGet,
+		Proto:  "HTTP/1.1",
+		URL:    &url.URL{Scheme: "https", Host: "[fe80::1::"},
+	}
+	unknownSchemeRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "custom://example.com/path?query=test", http.NoBody)
+	require.NoError(t, err)
 
 	tests := []struct {
 		name                 string
@@ -199,15 +215,16 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			},
 		},
 		{
-			name:            "url scheme opt-in",
+			name:            "url scheme opt-in preserves default server port",
 			req:             httpsRequest,
 			statusCode:      200,
 			recordURLScheme: true,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 7)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
+					attribute.Int("server.port", 443),
 					attribute.String("url.scheme", "https"),
 					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
@@ -243,6 +260,99 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:            "out-of-range port does not infer default port",
+			req:             outOfRangePortRequest,
+			statusCode:      0,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "example.com"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:            "explicit port zero does not infer default port",
+			req:             explicitPortZeroRequest,
+			statusCode:      0,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "example.com"),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:            "empty trailing port infers default port",
+			req:             emptyTrailingPortRequest,
+			statusCode:      200,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 6)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "example.com"),
+					attribute.Int("server.port", 443),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:            "hostless url does not infer default port",
+			req:             hostlessRequest,
+			statusCode:      0,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", ""),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:            "malformed hostport does not infer default port",
+			req:             malformedHostRequest,
+			statusCode:      0,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", ""),
+					attribute.String("network.protocol.name", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+				}, attrs)
+			},
+		},
+		{
+			name:            "unknown scheme omits server port",
+			req:             unknownSchemeRequest,
+			statusCode:      200,
+			recordURLScheme: false,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 5)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("server.address", "example.com"),
 					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
@@ -334,11 +444,12 @@ func TestHTTPClient_MetricOptions_ErrorStatusCode(t *testing.T) {
 
 func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 	tests := []struct {
-		name       string
-		method     string
-		url        string
-		additional []attribute.KeyValue
-		want       []attribute.KeyValue
+		name            string
+		method          string
+		url             string
+		recordURLScheme bool
+		additional      []attribute.KeyValue
+		want            []attribute.KeyValue
 	}{
 		{
 			name:   "default https port",
@@ -371,15 +482,42 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 			},
 		},
 		{
-			// Port 0 can't be dialed, so it falls back to the scheme default
-			// like a missing port.
+			// An explicit port 0 is invalid and must not be attributed to the
+			// scheme's default port.
 			name:   "explicit port zero",
 			method: http.MethodGet,
 			url:    "http://example.com:0/path",
 			want: []attribute.KeyValue{
 				attribute.String("http.request.method", "GET"),
 				attribute.String("server.address", "example.com"),
-				attribute.Int("server.port", 80),
+			},
+		},
+		{
+			name:   "out-of-range port",
+			method: http.MethodGet,
+			url:    "https://example.com" + ":65536/path",
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "example.com"),
+			},
+		},
+		{
+			name:   "empty trailing port",
+			method: http.MethodGet,
+			url:    "https://example.com:/path",
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 443),
+			},
+		},
+		{
+			name:   "hostless url",
+			method: http.MethodGet,
+			url:    "https:///path",
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", ""),
 			},
 		},
 		{
@@ -412,6 +550,18 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 			},
 		},
 		{
+			name:            "url scheme opt-in",
+			method:          http.MethodGet,
+			url:             "https://example.com/path?query=test",
+			recordURLScheme: true,
+			want: []attribute.KeyValue{
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 443),
+				attribute.String("url.scheme", "https"),
+			},
+		},
+		{
 			name:       "additional attributes",
 			method:     http.MethodGet,
 			url:        "http://example.com/path",
@@ -430,7 +580,8 @@ func TestHTTPClient_ActiveRequestsOption(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), tt.method, tt.url, http.NoBody)
 			require.NoError(t, err)
 
-			opt := HTTPClient{}.ActiveRequestsOption(req, tt.additional)
+			client := HTTPClient{recordURLScheme: tt.recordURLScheme}
+			opt := client.ActiveRequestsOption(req, tt.additional)
 			got := metric.NewAddConfig([]metric.AddOption{opt}).Attributes()
 			assert.ElementsMatch(t, tt.want, got.ToSlice())
 		})

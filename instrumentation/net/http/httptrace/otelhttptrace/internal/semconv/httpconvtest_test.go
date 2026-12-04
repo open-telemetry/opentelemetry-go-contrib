@@ -497,49 +497,59 @@ func TestClientResponse(t *testing.T) {
 }
 
 func TestNewClientRecordMetrics(t *testing.T) {
-	currAttrs := attribute.NewSet(
+	expectedScopeMetrics := func(attrs attribute.Set) metricdata.ScopeMetrics {
+		return metricdata.ScopeMetrics{
+			Scope: instrumentation.Scope{
+				Name: "test",
+			},
+			Metrics: []metricdata.Metrics{
+				{
+					Name:        "http.client.request.body.size",
+					Description: "Size of HTTP client request bodies.",
+					Unit:        "By",
+					Data: metricdata.Histogram[int64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[int64]{
+							{
+								Attributes: attrs,
+							},
+						},
+					},
+				},
+				{
+					Name:        "http.client.request.duration",
+					Description: "Duration of HTTP client requests.",
+					Unit:        "s",
+					Data: metricdata.Histogram[float64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[float64]{
+							{
+								Attributes: attrs,
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	defaultAttrs := attribute.NewSet(
 		attribute.String("http.request.method", "POST"),
 		attribute.Int64("http.response.status_code", 301),
 		attribute.String("network.protocol.name", "http"),
 		attribute.String("network.protocol.version", "1.1"),
 		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 80),
+	)
+	optInSchemeAttrs := attribute.NewSet(
+		attribute.String("http.request.method", "POST"),
+		attribute.Int64("http.response.status_code", 301),
+		attribute.String("network.protocol.name", "http"),
+		attribute.String("network.protocol.version", "1.1"),
+		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 80),
 		attribute.String("url.scheme", "http"),
 	)
-
-	// the HTTPClient version
-	expectedCurrentScopeMetric := metricdata.ScopeMetrics{
-		Scope: instrumentation.Scope{
-			Name: "test",
-		},
-		Metrics: []metricdata.Metrics{
-			{
-				Name:        "http.client.request.body.size",
-				Description: "Size of HTTP client request bodies.",
-				Unit:        "By",
-				Data: metricdata.Histogram[int64]{
-					Temporality: metricdata.CumulativeTemporality,
-					DataPoints: []metricdata.HistogramDataPoint[int64]{
-						{
-							Attributes: currAttrs,
-						},
-					},
-				},
-			},
-			{
-				Name:        "http.client.request.duration",
-				Description: "Duration of HTTP client requests.",
-				Unit:        "s",
-				Data: metricdata.Histogram[float64]{
-					Temporality: metricdata.CumulativeTemporality,
-					DataPoints: []metricdata.HistogramDataPoint[float64]{
-						{
-							Attributes: currAttrs,
-						},
-					},
-				},
-			},
-		},
-	}
 
 	tests := []struct {
 		name       string
@@ -560,6 +570,20 @@ func TestNewClientRecordMetrics(t *testing.T) {
 			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
 				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
 					RecordRequestBodySize: true,
+				})
+			},
+			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
+				require.Len(t, rm.ScopeMetrics, 1)
+
+				require.Len(t, rm.ScopeMetrics[0].Metrics, 2)
+				metricdatatest.AssertEqual(t, expectedScopeMetrics(defaultAttrs), rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
+			},
+		},
+		{
+			name: "With Meter and url.scheme opt-in",
+			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
+				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
+					RecordRequestBodySize: true,
 					RecordURLScheme:       true,
 				})
 			},
@@ -567,9 +591,7 @@ func TestNewClientRecordMetrics(t *testing.T) {
 				require.Len(t, rm.ScopeMetrics, 1)
 
 				require.Len(t, rm.ScopeMetrics[0].Metrics, 2)
-				metricdatatest.AssertEqual(t, expectedCurrentScopeMetric, rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
-
-				require.Contains(t, rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[int64]).DataPoints[0].Attributes.ToSlice(), attribute.String("url.scheme", "http"))
+				metricdatatest.AssertEqual(t, expectedScopeMetrics(optInSchemeAttrs), rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
 			},
 		},
 	}

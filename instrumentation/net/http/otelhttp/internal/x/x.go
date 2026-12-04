@@ -22,8 +22,12 @@ import (
 // "http.client.active_requests,http.client.request.body.size").
 var OptInMetrics = newListFeature("HTTP_METRICS_OPTIN")
 
-// OptInMetricAttributes defines which opt-in HTTP metric attributes are enabled
-// via OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN.
+// OptInMetricAttributes is an experimental feature flag that defines which
+// opt-in HTTP metric attributes should be recorded.
+//
+// To enable opt-in metric attributes set the
+// OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment variable to a
+// comma-separated list of attribute names (e.g. "url.scheme").
 var OptInMetricAttributes = newListFeature("HTTP_METRIC_ATTRIBUTES_OPTIN")
 
 // ListFeature is an experimental feature control flag that holds a

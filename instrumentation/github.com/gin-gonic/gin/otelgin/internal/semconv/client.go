@@ -294,41 +294,31 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 	return semconv.HTTPRequestMethodOther, orig
 }
 
+// effectiveRequestHostPort returns the server.address and server.port of req,
+// inferring the default port for http (80) and https (443) only when the
+// request has a parsed host and omits its port.
 func effectiveRequestHostPort(req *http.Request) (host string, port int) {
-	host, port = requestHostPort(req)
-	if port > 0 || req == nil {
-		return host, port
-	}
-	scheme := ""
-	if req.URL != nil {
-		scheme = req.URL.Scheme
-	}
-	switch scheme {
-	case "http":
-		return host, 80
-	case "https":
-		return host, 443
-	default:
-		if req.TLS != nil {
-			return host, 443
+	var hasPort bool
+	host, port, hasPort = requestHostPort(req)
+	if !hasPort && host != "" && req.URL != nil {
+		switch req.URL.Scheme {
+		case "http":
+			port = 80
+		case "https":
+			port = 443
 		}
 	}
 	return host, port
 }
 
 func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	// Reserve space for method, address, and error.type appended by MetricOptions.
+	// Reserve space for http.request.method, server.address, and the optional
+	// error.type attribute appended by MetricOptions.
 	num := 3
 	if n.recordURLScheme {
 		num++
 	}
-	var requestHost string
-	var port int
-	if n.recordURLScheme {
-		requestHost, port = serverAddressPort(req)
-	} else {
-		requestHost, port = effectiveRequestHostPort(req)
-	}
+	requestHost, port := effectiveRequestHostPort(req)
 	if port > 0 {
 		num++
 	}
@@ -461,21 +451,11 @@ func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts Metri
 // http.client.active_requests metric for req, with additionalAttributes. The
 // same option must be passed to both the increment and the decrement of a
 // request.
-func (HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
-	requestHost, port := requestHostPort(req)
-	if port <= 0 && req.URL != nil {
-		// server.port is required for this metric, and it has no url.scheme
-		// to tell http and https apart, so default ports are kept.
-		switch req.URL.Scheme {
-		case "http":
-			port = 80
-		case "https":
-			port = 443
-		}
-	}
+func (n HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
+	requestHost, port := effectiveRequestHostPort(req)
 	// The constant capacity keeps the slice off the heap when there are no
 	// additional attributes.
-	attributes := append(make([]attribute.KeyValue, 0, 3), additionalAttributes...)
+	attributes := append(make([]attribute.KeyValue, 0, 4), additionalAttributes...)
 	attributes = append(
 		attributes,
 		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
@@ -483,6 +463,9 @@ func (HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes [
 	)
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
+	}
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req))
 	}
 	return metric.WithAttributeSet(attribute.NewSet(attributes...))
 }
@@ -508,24 +491,26 @@ func (n HTTPClient) AddActiveRequests(ctx context.Context, incr int64, opt metri
 // serverAddressPort returns the server.address and server.port of req. The
 // port is -1 when it is unknown or the default port of the scheme.
 func serverAddressPort(req *http.Request) (host string, port int) {
-	host, port = requestHostPort(req)
+	host, port, _ = requestHostPort(req)
 	return host, requiredHTTPPort(req.URL != nil && req.URL.Scheme == "https", port)
 }
 
 // requestHostPort returns the host and port of req as written in its URL or
-// Host header. The port is -1 when it is not set.
-func requestHostPort(req *http.Request) (host string, port int) {
+// Host header, along with whether an explicit non-empty port was present. The
+// port is -1 when it is omitted or unparsable (and 0 when ":0" is explicitly
+// specified).
+func requestHostPort(req *http.Request) (host string, port int, hasPort bool) {
 	var urlHost string
 	if req.URL != nil {
 		urlHost = req.URL.Host
 	}
 	for _, hostport := range []string{urlHost, req.Header.Get("Host")} {
-		host, port = SplitHostPort(hostport)
-		if host != "" || port > 0 {
+		host, port, hasPort = splitHostPort(hostport)
+		if host != "" || port > 0 || hasPort {
 			break
 		}
 	}
-	return host, port
+	return host, port, hasPort
 }
 
 // TraceAttributes returns attributes for httptrace.
