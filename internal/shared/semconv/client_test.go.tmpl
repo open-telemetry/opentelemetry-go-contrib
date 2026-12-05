@@ -212,7 +212,7 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			additionalAttributes: []attribute.KeyValue{attribute.String("test", "test")},
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
 				require.Len(t, attrs, 6)
-				assert.ElementsMatch(t, []attribute.KeyValue {
+					assert.ElementsMatch(t, []attribute.KeyValue {
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 80),
