@@ -165,7 +165,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   The values usually hold credentials, such as the token in `Authorization=Bearer <token>`, and the error is commonly logged. (#10117)
 - Set `host.type` to only the machine type (e.g. `e2-medium`) instead of the full `projects/PROJECT_NUM/machineTypes/MACHINE_TYPE` metadata value in `go.opentelemetry.io/contrib/detectors/gcp`, following the semantic conventions. (#9696)
 - Do not let the `OTEL_EXPORTER_OTLP_ENDPOINT` and signal-specific endpoint environment variables override the scheme of an `http` or `https` OTLP HTTP exporter `endpoint` configured in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`.
-  A configured endpoint without a path keeps using the default signal path, instead of a path from these environment variables.
+  A configured endpoint without a path keeps using the default signal path, instead of a path from these environment variables. (#10515)
 
 ### Removed
 
