@@ -26,7 +26,8 @@ GET /rolldice
 - `player` *(optional)*: The name of the player rolling the dice (e.g., `/rolldice?player=Arun`).
 - `rolls` *(optional)*: A single integer from 1 through 1,000, written with ASCII decimal digits (e.g., `/rolldice?rolls=3`).
   Leading zeros are allowed. Omitting the parameter defaults to one roll.
-  Invalid input returns HTTP 400 with a JSON error message.
+  Invalid roll counts return HTTP 400 with a JSON error message.
+  The app ignores malformed optional query parameters.
 
 **Note:** The `/rolldice/{player}` path parameter has been removed. Use the `player` query parameter on `/rolldice` instead.
 

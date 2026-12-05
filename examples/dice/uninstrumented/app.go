@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -84,15 +85,14 @@ func methodNotAllowed(allow string) http.HandlerFunc {
 }
 
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	rolls, valid := parseRolls(query["rolls"])
-	if err != nil || !valid {
+	rolls, valid := parseRolls(r.URL.RawQuery)
+	if !valid {
 		writeClientError(w, http.StatusBadRequest, "Parameter rolls must be an integer from 1 to 1000")
 		return
 	}
 
 	results := rolldice(rolls)
-	player := query.Get("player")
+	player := r.URL.Query().Get("player")
 	if player == "" {
 		log.Printf("DEBUG: anonymous player rolled %v", results)
 	} else {
@@ -107,16 +107,32 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func parseRolls(values []string) (int, bool) {
-	switch len(values) {
-	case 0:
+// Inspect the raw pairs so a malformed rolls value cannot be mistaken for an omitted count.
+func parseRolls(rawQuery string) (int, bool) {
+	var rawRolls string
+	found := false
+	for param := range strings.SplitSeq(rawQuery, "&") {
+		rawKey, rawValue, _ := strings.Cut(param, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil || key != "rolls" {
+			continue
+		}
+		if found {
+			return 0, false
+		}
+		rawRolls = rawValue
+		found = true
+	}
+	if !found {
 		return 1, true
-	case 1:
-		rolls, err := strconv.ParseUint(values[0], 10, 16)
-		return int(rolls), err == nil && rolls >= 1 && rolls <= 1000
-	default:
+	}
+
+	value, err := url.QueryUnescape(rawRolls)
+	if err != nil {
 		return 0, false
 	}
+	rolls, err := strconv.ParseUint(value, 10, 16)
+	return int(rolls), err == nil && rolls >= 1 && rolls <= 1000
 }
 
 func handleFail(w http.ResponseWriter, _ *http.Request) {

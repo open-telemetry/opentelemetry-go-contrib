@@ -38,6 +38,9 @@ func TestRollDiceRejectsInvalidCounts(t *testing.T) {
 		{name: "over limit", query: "rolls=1001"},
 		{name: "overflow", query: "rolls=999999999999999999999999"},
 		{name: "repeated", query: "rolls=1&rolls=1"},
+		{name: "repeated with encoded key", query: "rolls=1&%72olls=2"},
+		{name: "repeated with malformed encoding", query: "rolls=1&rolls=%zz"},
+		{name: "malformed rolls with malformed player", query: "player=%zz&%72olls=%zz"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rolldice?"+test.query, nil)
@@ -61,8 +64,13 @@ func TestRollDiceAcceptsValidCounts(t *testing.T) {
 		count  int
 	}{
 		{name: "omitted", method: http.MethodGet, target: "/rolldice", count: 1},
+		{name: "omitted with malformed player", method: http.MethodGet, target: "/rolldice?player=%zz", count: 1},
 		{name: "single", method: http.MethodGet, target: "/rolldice?rolls=1", count: 1},
 		{name: "decoded digit and leading zeros", method: http.MethodGet, target: "/rolldice?rolls=00%31", count: 1},
+		{name: "encoded rolls key", method: http.MethodGet, target: "/rolldice?%72olls=2", count: 2},
+		{name: "malformed player", method: http.MethodGet, target: "/rolldice?rolls=2&player=A;B", count: 2},
+		{name: "malformed unrelated value", method: http.MethodGet, target: "/rolldice?unused=%zz&rolls=2", count: 2},
+		{name: "malformed unrelated key", method: http.MethodGet, target: "/rolldice?rolls=2&%zz=unused", count: 2},
 		{name: "multiple with POST", method: http.MethodPost, target: "/rolldice?rolls=3", count: 3},
 		{name: "upper limit", method: http.MethodGet, target: "/rolldice?rolls=1000", count: 1000},
 		{name: "many leading zeros", method: http.MethodGet, target: "/rolldice?rolls=" + strings.Repeat("0", 80) + "2", count: 2},
