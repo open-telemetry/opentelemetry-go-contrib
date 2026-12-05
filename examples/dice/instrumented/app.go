@@ -79,18 +79,31 @@ func newHTTPHandler() http.Handler {
 	// Register handlers.
 	mux.HandleFunc("GET /rolldice", handleRolldice)
 	mux.HandleFunc("POST /rolldice", handleRolldice)
+	mux.HandleFunc("/rolldice", methodNotAllowed("GET, HEAD, POST"))
 	mux.HandleFunc("GET /fail", handleFail)
+	mux.HandleFunc("/fail", methodNotAllowed("GET, HEAD"))
 
 	// Add HTTP instrumentation for the whole server.
-	handler := otelhttp.NewHandler(mux, "/")
+	handler := otelhttp.NewHandler(
+		otelhttp.RouteMiddleware(mux),
+		"/",
+		otelhttp.WithRouteTracking(),
+	)
 	return handler
+}
+
+func methodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", allow)
+		writeClientError(r.Context(), w, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
+	}
 }
 
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	rolls, valid := parseRolls(query["rolls"])
 	if err != nil || !valid {
-		writeBadRequest(r.Context(), w)
+		writeClientError(r.Context(), w, http.StatusBadRequest, "Parameter rolls must be an integer from 1 to 1000")
 		return
 	}
 
@@ -128,10 +141,9 @@ func handleFail(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusInternalServerError)
 }
 
-func writeBadRequest(ctx context.Context, w http.ResponseWriter) {
-	const message = "Parameter rolls must be an integer from 1 to 1000"
+func writeClientError(ctx context.Context, w http.ResponseWriter, status int, message string) {
 	logger.WarnContext(ctx, message)
-	writeJSON(ctx, w, http.StatusBadRequest, map[string]string{
+	writeJSON(ctx, w, status, map[string]string{
 		"status":  "error",
 		"message": message,
 	})

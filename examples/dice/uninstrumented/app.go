@@ -70,15 +70,24 @@ func newHTTPHandler() http.Handler {
 	// Register handlers.
 	mux.HandleFunc("GET /rolldice", handleRolldice)
 	mux.HandleFunc("POST /rolldice", handleRolldice)
+	mux.HandleFunc("/rolldice", methodNotAllowed("GET, HEAD, POST"))
 	mux.HandleFunc("GET /fail", handleFail)
+	mux.HandleFunc("/fail", methodNotAllowed("GET, HEAD"))
 	return mux
+}
+
+func methodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", allow)
+		writeClientError(w, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
+	}
 }
 
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	rolls, valid := parseRolls(query["rolls"])
 	if err != nil || !valid {
-		writeBadRequest(w)
+		writeClientError(w, http.StatusBadRequest, "Parameter rolls must be an integer from 1 to 1000")
 		return
 	}
 
@@ -116,10 +125,9 @@ func handleFail(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusInternalServerError)
 }
 
-func writeBadRequest(w http.ResponseWriter) {
-	const message = "Parameter rolls must be an integer from 1 to 1000"
+func writeClientError(w http.ResponseWriter, status int, message string) {
 	log.Printf("WARN: %s", message)
-	writeJSON(w, http.StatusBadRequest, map[string]string{
+	writeJSON(w, status, map[string]string{
 		"status":  "error",
 		"message": message,
 	})

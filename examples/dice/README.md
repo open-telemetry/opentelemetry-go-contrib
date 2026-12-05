@@ -31,7 +31,9 @@ GET /rolldice
 **Note:** The `/rolldice/{player}` path parameter has been removed. Use the `player` query parameter on `/rolldice` instead.
 
 Send `GET /fail` to simulate a server failure. It returns an empty HTTP 500 response and emits an error log.
-The instrumented version also records the failure on a dedicated span.
+The instrumented version also records the failure on a dedicated span and sets `http.route` to `/fail` on the server span.
+
+Unsupported methods on either endpoint return HTTP 405 with an `Allow` header and a JSON error message, which the app also logs at WARN level.
 
 ### Running the Uninstrumented Example
 

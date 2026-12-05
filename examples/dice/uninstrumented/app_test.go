@@ -4,7 +4,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,18 +39,59 @@ func TestRollDiceRejectsInvalidCounts(t *testing.T) {
 			if response.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
 			}
-			if got := response.Header().Get("Content-Type"); got != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", got)
-			}
-			var body map[string]string
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode error response: %v", err)
-			}
-			const wantMessage = "Parameter rolls must be an integer from 1 to 1000"
-			if body["status"] != "error" || body["message"] != wantMessage {
-				t.Errorf("body = %v, want error with message %q", body, wantMessage)
-			}
+			checkJSONError(t, response, "Parameter rolls must be an integer from 1 to 1000")
 		})
+	}
+}
+
+func TestMethodsNotAllowed(t *testing.T) {
+	var logs bytes.Buffer
+	oldOutput := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(oldOutput) })
+
+	handler := newHTTPHandler()
+	for _, test := range []struct {
+		method string
+		target string
+		allow  string
+	}{
+		{method: http.MethodPut, target: "/rolldice?rolls=2", allow: "GET, HEAD, POST"},
+		{method: http.MethodPost, target: "/fail", allow: "GET, HEAD"},
+	} {
+		t.Run(test.method+" "+test.target, func(t *testing.T) {
+			logs.Reset()
+			request := httptest.NewRequestWithContext(t.Context(), test.method, test.target, nil)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusMethodNotAllowed {
+				t.Errorf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+			}
+			if got := response.Header().Get("Allow"); got != test.allow {
+				t.Errorf("Allow = %q, want %q", got, test.allow)
+			}
+			message := http.StatusText(http.StatusMethodNotAllowed)
+			if !strings.Contains(logs.String(), "WARN: "+message) {
+				t.Errorf("logs = %q, want WARN with message %q", logs.String(), message)
+			}
+			checkJSONError(t, response, message)
+		})
+	}
+}
+
+func checkJSONError(t *testing.T, response *httptest.ResponseRecorder, wantMessage string) {
+	t.Helper()
+
+	if got := response.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if body["status"] != "error" || body["message"] != wantMessage {
+		t.Errorf("body = %v, want error with message %q", body, wantMessage)
 	}
 }
 
