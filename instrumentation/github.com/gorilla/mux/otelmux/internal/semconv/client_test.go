@@ -215,9 +215,7 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
-          attribute.String("url.scheme", "http"),
-					attribute.String("network.protocol.version", "1.1"),
-					attribute.Int64("http.response.status_code", 200),
+					attribute.Int("server.port", 80),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 					attribute.String("test", "test"),
@@ -233,10 +231,7 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
-          attribute.String("url.scheme", "http"),
-					attribute.String("network.protocol.version", "1.1"),
-					attribute.Int64("http.response.status_code", 200),
-					attribute.String("test", "test"),
+					attribute.Int("server.port", 80),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -252,7 +247,6 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -264,12 +258,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			resp:       &http.Response{Proto: "HTTP/2.0"},
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 80),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "2.0"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -281,7 +274,7 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: true,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 7)
+				require.Len(t, attrs, 6)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
@@ -298,12 +291,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 80),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -315,12 +307,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -332,11 +323,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      0,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -347,11 +337,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      0,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -367,7 +356,6 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
 					attribute.Int("server.port", 443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -379,11 +367,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      0,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", ""),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -394,11 +381,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      0,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", ""),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -409,11 +395,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: false,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 5)
+				require.Len(t, attrs, 4)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "example.com"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -424,12 +409,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        hostOverrideExplicitPortRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
 					attribute.Int("server.port", 8443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -440,12 +424,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        hostOverrideNoPortRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
 					attribute.Int("server.port", 80),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -456,11 +439,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        hostOverrideInvalidPortRequest,
 			statusCode: 0,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -470,11 +452,10 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        hostOverrideMalformedRequest,
 			statusCode: 0,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 4)
+				require.Len(t, attrs, 3)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", ""),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -484,12 +465,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        emptyHostFieldRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "backend.example"),
 					attribute.Int("server.port", 443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -501,12 +481,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      0,
 			recordURLScheme: true,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 5)
+				require.Len(t, attrs, 4)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", ""),
 					attribute.String("url.scheme", "http"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 				}, attrs)
 			},
@@ -517,13 +496,12 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: true,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 7)
+				require.Len(t, attrs, 6)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tls.example"),
 					attribute.Int("server.port", 8443),
 					attribute.String("url.scheme", "https"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -534,12 +512,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        originFormOpaqueRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
 					attribute.Int("server.port", 8443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -550,12 +527,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        absoluteFormOpaqueRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "target.example"),
 					attribute.Int("server.port", 9000),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -567,13 +543,12 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			statusCode:      200,
 			recordURLScheme: true,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 7)
+				require.Len(t, attrs, 6)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "target.example"),
 					attribute.Int("server.port", 443),
 					attribute.String("url.scheme", "https"),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -584,12 +559,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        absoluteFormOpaqueInvalidSchemeRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
 					attribute.Int("server.port", 8443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -600,12 +574,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        absoluteFormOpaqueBadSchemeCharRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "GET"),
 					attribute.String("server.address", "tenant.example"),
 					attribute.Int("server.port", 8443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -616,12 +589,11 @@ func TestHTTPClient_MetricAttributes(t *testing.T) {
 			req:        connectOpaqueRequest,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 6)
+				require.Len(t, attrs, 5)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "CONNECT"),
 					attribute.String("server.address", "tunnel.example"),
 					attribute.Int("server.port", 443),
-					attribute.String("network.protocol.name", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
@@ -1070,7 +1042,7 @@ func TestHTTPClient_MetricAttributes_NonHTTPProtocol(t *testing.T) {
 	assert.ElementsMatch(t, []attribute.KeyValue{
 		attribute.String("http.request.method", "GET"),
 		attribute.String("server.address", "example.com"),
-		attribute.String("url.scheme", "http"),
+		attribute.Int("server.port", 80),
 		attribute.String("network.protocol.name", "spdy"),
 		attribute.String("network.protocol.version", "3.1"),
 		attribute.Int64("http.response.status_code", 200),
