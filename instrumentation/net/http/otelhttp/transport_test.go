@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -320,6 +322,22 @@ func (s *span) assert(t *testing.T, ended bool, err error, c codes.Code, d strin
 
 	assert.Equal(t, c, s.statusCode, "status codes not equal")
 	assert.Equal(t, d, s.statusDesc, "status description not equal")
+}
+
+type recordingSampler struct {
+	attributes []attribute.KeyValue
+}
+
+func (s *recordingSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	s.attributes = append([]attribute.KeyValue(nil), p.Attributes...)
+
+	return sdktrace.SamplingResult{
+		Decision: sdktrace.RecordAndSample,
+	}
+}
+
+func (*recordingSampler) Description() string {
+	return "recordingSampler"
 }
 
 func TestWrappedBodyRead(t *testing.T) {
@@ -721,6 +739,112 @@ func TestTransportUsesFormatter(t *testing.T) {
 	if spanName != expectedName {
 		t.Fatalf("unexpected name: got %s, expected %s", spanName, expectedName)
 	}
+}
+
+func TestTransportRequestAttributesOverrideConfiguredSpanOptions(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSpanProcessor(spanRecorder),
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := http.Client{
+		Transport: NewTransport(
+			http.DefaultTransport,
+			WithTracerProvider(provider),
+			WithSpanOptions(trace.WithAttributes(
+				attribute.String("http.request.method", "POST"),
+			)),
+		),
+	}
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		server.URL,
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 1)
+
+	var method string
+	var found bool
+	for _, attr := range spans[0].Attributes() {
+		if attr.Key == "http.request.method" {
+			method, found = attr.Value.AsString(), true
+			break
+		}
+	}
+
+	require.True(t, found, "http.request.method must be present on the exported span")
+	assert.Equal(t, "GET", method)
+}
+
+func TestTransportRequestAttributesAvailableToSampler(t *testing.T) {
+	sampler := &recordingSampler{}
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sampler),
+	)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		ts.URL,
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	client := http.Client{
+		Transport: NewTransport(
+			http.DefaultTransport,
+			WithTracerProvider(provider),
+		),
+	}
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	attrs := make(map[string]attribute.Value, len(sampler.attributes))
+	for _, attr := range sampler.attributes {
+		attrs[string(attr.Key)] = attr.Value
+	}
+
+	method, ok := attrs["http.request.method"]
+	require.True(t, ok, "http.request.method must be available to the sampler")
+	assert.Equal(t, "GET", method.AsString())
+
+	serverAddress, ok := attrs["server.address"]
+	require.True(t, ok, "server.address must be available to the sampler")
+	assert.NotEmpty(t, serverAddress.AsString())
+
+	urlFull, ok := attrs["url.full"]
+	require.True(t, ok, "url.full must be available to the sampler")
+	assert.Equal(t, ts.URL, urlFull.AsString())
+
+	_, portStr, err := net.SplitHostPort(ts.Listener.Addr().String())
+	require.NoError(t, err)
+	wantPort, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	serverPort, ok := attrs["server.port"]
+	require.True(t, ok, "server.port must be available to the sampler")
+	assert.Equal(t, int64(wantPort), serverPort.AsInt64())
 }
 
 func TestTransportErrorStatus(t *testing.T) {
@@ -2667,4 +2791,176 @@ func assertMetricByName(t *testing.T, metrics []metricdata.Metrics, name string)
 
 	require.FailNow(t, "expected metric not found", "metric: %s", name)
 	return metricdata.Metrics{}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestTransportPooledBufferReuse(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSpanProcessor(spanRecorder),
+	)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	_, portStr, err := net.SplitHostPort(ts.Listener.Addr().String())
+	require.NoError(t, err)
+	wantPort, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	baseRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		clone := r.Clone(r.Context())
+		if clone.URL.Hostname() == "example.internal" {
+			tsURL, parseErr := url.Parse(ts.URL)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			clone.URL.Scheme = tsURL.Scheme
+			clone.URL.Host = tsURL.Host
+		}
+		return http.DefaultTransport.RoundTrip(clone)
+	})
+
+	tr := NewTransport(
+		baseRT,
+		WithTracerProvider(provider),
+	)
+	client := http.Client{Transport: tr}
+
+	type reqCase struct {
+		method      string
+		target      string
+		wantMethod  string
+		wantOrig    string
+		wantPort    int64
+		hasPort     bool
+		wantAddress string
+	}
+
+	cases := []reqCase{
+		{
+			method:      http.MethodGet,
+			target:      ts.URL + "/one",
+			wantMethod:  "GET",
+			wantPort:    int64(wantPort),
+			hasPort:     true,
+			wantAddress: "127.0.0.1",
+		},
+		{
+			method:      "CUSTOM",
+			target:      ts.URL + "/two",
+			wantMethod:  "_OTHER",
+			wantOrig:    "CUSTOM",
+			wantPort:    int64(wantPort),
+			hasPort:     true,
+			wantAddress: "127.0.0.1",
+		},
+		{
+			method:      http.MethodPost,
+			target:      (&url.URL{Scheme: "http", Host: "example.internal", Path: "/three"}).String(),
+			wantMethod:  "POST",
+			hasPort:     false,
+			wantAddress: "example.internal",
+		},
+		{
+			method:      "get",
+			target:      ts.URL + "/four?foo=bar",
+			wantMethod:  "GET",
+			wantOrig:    "get",
+			wantPort:    int64(wantPort),
+			hasPort:     true,
+			wantAddress: "127.0.0.1",
+		},
+	}
+
+	// Sequential pass with varying attribute counts (e.g. with/without
+	// http.request.method_original and with/without server.port).
+	for i := range 8 {
+		tc := cases[i%len(cases)]
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
+		require.NoError(t, err)
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	}
+
+	// Concurrent pass to exercise spanStartOptionsPool under -race.
+	var wg sync.WaitGroup
+	const goroutines = 8
+	const perGoroutine = 6
+	for g := range goroutines {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for j := range perGoroutine {
+				tc := cases[(g+j)%len(cases)]
+				req, err := http.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
+				if !assert.NoError(t, err) {
+					return
+				}
+
+				resp, err := client.Do(req)
+				if !assert.NoError(t, err) {
+					return
+				}
+				assert.NoError(t, resp.Body.Close())
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	spans := spanRecorder.Ended()
+	totalExpected := 8 + goroutines*perGoroutine
+	require.Len(t, spans, totalExpected)
+
+	for _, span := range spans {
+		attrs := make(map[string]attribute.Value, len(span.Attributes()))
+		for _, kv := range span.Attributes() {
+			attrs[string(kv.Key)] = kv.Value
+		}
+
+		urlFull, ok := attrs["url.full"]
+		require.True(t, ok, "url.full must be present")
+
+		var matched *reqCase
+		for i := range cases {
+			if strings.HasPrefix(urlFull.AsString(), cases[i].target) {
+				matched = &cases[i]
+				break
+			}
+		}
+		require.NotNil(t, matched, "unexpected url.full: %s", urlFull.AsString())
+
+		methodAttr, ok := attrs["http.request.method"]
+		require.True(t, ok, "http.request.method must be present")
+		assert.Equal(t, matched.wantMethod, methodAttr.AsString())
+
+		origAttr, hasOrig := attrs["http.request.method_original"]
+		if matched.wantOrig != "" {
+			require.True(t, hasOrig, "http.request.method_original must be present")
+			assert.Equal(t, matched.wantOrig, origAttr.AsString())
+		} else {
+			assert.False(t, hasOrig, "http.request.method_original must not leak from another request")
+		}
+
+		portAttr, hasPort := attrs["server.port"]
+		if matched.hasPort {
+			require.True(t, hasPort, "server.port must be present")
+			assert.Equal(t, matched.wantPort, portAttr.AsInt64())
+		} else {
+			assert.False(t, hasPort, "server.port must not leak from another request")
+		}
+
+		addrAttr, ok := attrs["server.address"]
+		require.True(t, ok, "server.address must be present")
+		assert.Equal(t, matched.wantAddress, addrAttr.AsString())
+	}
 }

@@ -1052,6 +1052,38 @@ func TestHTTPClientNewMethod(t *testing.T) {
 	}
 }
 
+func TestHTTPClient_RequestTraceAttrs(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com:8080/path?query=test",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+	assert.ElementsMatch(t, []attribute.KeyValue{
+		attribute.String("http.request.method", "GET"),
+		attribute.String("url.full", "http://example.com:8080/path?query=test"),
+		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 8080),
+	}, got)
+}
+
+func TestHTTPClient_MaxRequestTraceAttrs(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		"get",
+		"https://example.com:8443/path?query=test",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+	require.LessOrEqual(t, len(got), MaxRequestTraceAttrs)
+	assert.Len(t, got, MaxRequestTraceAttrs)
+}
+
 func TestHTTPClient_SpanName(t *testing.T) {
 	tests := []struct {
 		name     string

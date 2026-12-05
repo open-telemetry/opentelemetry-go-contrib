@@ -75,6 +75,10 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 	return codes.Unset, ""
 }
 
+// MaxRequestTraceAttrs is the maximum number of attributes that
+// AppendRequestTraceAttrs can append for a single request.
+const MaxRequestTraceAttrs = 5
+
 // SpanName returns the span name for an HTTP request made by a client
 // following the OpenTelemetry HTTP semantic conventions.
 func (HTTPClient) SpanName(req *http.Request) string {
@@ -83,45 +87,26 @@ func (HTTPClient) SpanName(req *http.Request) string {
 
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
 func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
+	return n.AppendRequestTraceAttrs(make([]attribute.KeyValue, 0, MaxRequestTraceAttrs), req)
+}
+
+// AppendRequestTraceAttrs appends trace attributes for an HTTP request made by a client.
+func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *http.Request) []attribute.KeyValue {
 	/*
-	 below attributes are returned:
-	 - http.request.method
-	 - http.request.method.original
-	 - url.full
-	 - server.address
-	 - server.port
-	 - network.protocol.name
-	 - network.protocol.version
+		below attributes are returned:
+			- http.request.method
+			- http.request.method.original
+			- url.full
+			- server.address
+			- server.port
 	*/
-	numOfAttributes := 3 // URL, server address, proto, and method.
-
 	requestHost, eligiblePort := serverAddressPort(req)
-	if eligiblePort > 0 {
-		numOfAttributes++
-	}
-	useragent := req.UserAgent()
-	if useragent != "" {
-		numOfAttributes++
-	}
-
-	protoName, protoVersion := netProtocol(req.Proto)
-	if protoName != "" && protoName != "http" {
-		numOfAttributes++
-	}
-	if protoVersion != "" {
-		numOfAttributes++
-	}
 
 	method, originalMethod := n.method(req.Method)
 	if originalMethod != (attribute.KeyValue{}) {
-		numOfAttributes++
-	}
-
-	attrs := make([]attribute.KeyValue, 0, numOfAttributes)
-
-	attrs = append(attrs, method)
-	if originalMethod != (attribute.KeyValue{}) {
-		attrs = append(attrs, originalMethod)
+		attrs = append(attrs, method, originalMethod)
+	} else {
+		attrs = append(attrs, method)
 	}
 
 	var u string
@@ -149,13 +134,6 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	attrs = append(attrs, semconv.URLFull(u), semconv.ServerAddress(requestHost))
 	if eligiblePort > 0 {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
-	}
-
-	if protoName != "" && protoName != "http" {
-		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
-	}
-	if protoVersion != "" {
-		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
 	}
 
 	return attrs
@@ -230,17 +208,16 @@ func redactQuery(rawQuery string) string {
 // ResponseTraceAttrs returns trace attributes for an HTTP response made by a client.
 func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	/*
-	 below attributes are returned:
-	 - http.response.status_code
-	 - error.type
-	 - network.protocol.name (only when it is not "http")
-	 - network.protocol.version
+		below attributes are returned:
+		- http.response.status_code
+		- error.type
+		- network.protocol.name (only when it is not "http")
+		- network.protocol.version
 	*/
 	var count int
 	if resp.StatusCode > 0 {
 		count++
 	}
-
 	errorType, hasErrorType := statusErrorType(resp.StatusCode)
 	if hasErrorType {
 		count++
