@@ -176,7 +176,7 @@ func (n HTTPServer) RequestTraceAttrs(server string, req *http.Request, opts Req
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
-	if includeProtocolName(protoName) {
+	if includeProtocolName(protoName, protoVersion) {
 		count++
 	}
 	if protoVersion != "" {
@@ -229,7 +229,7 @@ func (n HTTPServer) RequestTraceAttrs(server string, req *http.Request, opts Req
 		}
 	}
 
-	if includeProtocolName(protoName) {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -403,7 +403,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 		}
 	}
 	protoName, protoVersion := netProtocol(req.Proto)
-	if includeProtocolName(protoName) {
+	if includeProtocolName(protoName, protoVersion) {
 		num++
 	}
 	if protoVersion != "" {
@@ -431,7 +431,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 	if hostPort > 0 {
 		attributes = append(attributes, semconv.ServerPort(hostPort))
 	}
-	if includeProtocolName(protoName) {
+	if includeProtocolName(protoName, protoVersion) {
 		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
