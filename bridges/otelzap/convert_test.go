@@ -182,6 +182,16 @@ func TestConvertValue(t *testing.T) {
 			wantValue: attribute.SliceValue(attribute.Value{}),
 		},
 		{
+			name:      "error value receiver",
+			value:     observedError{calls: new(int)},
+			wantValue: attribute.StringValue("observed"),
+		},
+		{
+			name:      "error value receiver in slice",
+			value:     []error{observedError{calls: new(int)}},
+			wantValue: attribute.SliceValue(attribute.StringValue("observed")),
+		},
+		{
 			name:      "error-nested",
 			value:     fmt.Errorf("test error: %w", errors.New("nested error")),
 			wantValue: attribute.StringValue("test error: nested error"),

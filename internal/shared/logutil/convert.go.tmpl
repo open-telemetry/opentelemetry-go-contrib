@@ -151,6 +151,7 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 		val = val.Elem()
 	}
 
+	rv := val
 	v := val.Interface()
 	switch val := v.(type) {
 	case bool:
@@ -198,7 +199,7 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 	case []byte:
 		return attribute.ByteSliceValue(val), true
 	case error:
-		if rv := reflect.ValueOf(val); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		if rv.Kind() == reflect.Pointer && rv.IsNil() {
 			return attribute.Value{}, true
 		}
 		return attribute.StringValue(val.Error()), true
