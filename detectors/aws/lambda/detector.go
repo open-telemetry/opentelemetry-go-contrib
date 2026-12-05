@@ -6,8 +6,16 @@ package lambda
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -23,13 +31,18 @@ const (
 	lambdaLogGroupNameEnvVar    = "AWS_LAMBDA_LOG_GROUP_NAME"
 	lambdaLogStreamNameEnvVar   = "AWS_LAMBDA_LOG_STREAM_NAME"
 	lambdaMemoryLimitEnvVar     = "AWS_LAMBDA_FUNCTION_MEMORY_SIZE"
+	lambdaMetadataAPIEnvVar     = "AWS_LAMBDA_METADATA_API"
+	lambdaMetadataTokenEnvVar   = "AWS_LAMBDA_METADATA_TOKEN"
+	lambdaMetadataEndpoint      = "/2026-01-15/metadata/execution-environment"
+	lambdaMetadataTimeout       = time.Second
 	miB                         = 1 << 20
 )
 
 var empty = resource.Empty()
 
 type config struct {
-	filter attribute.Filter
+	filter                    attribute.Filter
+	availabilityZoneDetection bool
 }
 
 // Option configures a [ResourceDetector].
@@ -48,9 +61,17 @@ func WithAttributeFilter(filter attribute.Filter) Option {
 	return optionFunc(func(c *config) { c.filter = filter })
 }
 
+// WithAvailabilityZoneDetection enables or disables querying the Lambda
+// metadata API for the cloud.availability_zone resource attribute. It is
+// enabled by default.
+func WithAvailabilityZoneDetection(enabled bool) Option {
+	return optionFunc(func(c *config) { c.availabilityZoneDetection = enabled })
+}
+
 // ResourceDetector collects resource information from the AWS Lambda environment.
 type ResourceDetector struct {
-	cfg config
+	cfg            config
+	metadataClient *http.Client
 }
 
 // Compile-time interface assertion.
@@ -59,15 +80,21 @@ var _ resource.Detector = (*ResourceDetector)(nil)
 // NewResourceDetector returns a [resource.Detector] that detects resource
 // attributes on AWS Lambda.
 func NewResourceDetector(opts ...Option) *ResourceDetector {
-	var cfg config
+	cfg := config{availabilityZoneDetection: true}
 	for _, opt := range opts {
 		opt.apply(&cfg)
 	}
-	return &ResourceDetector{cfg: cfg}
+	return &ResourceDetector{
+		cfg: cfg,
+		metadataClient: &http.Client{
+			Timeout:   lambdaMetadataTimeout,
+			Transport: &http.Transport{Proxy: nil},
+		},
+	}
 }
 
 // Detect collects resource attributes available when running on lambda.
-func (d *ResourceDetector) Detect(context.Context) (*resource.Resource, error) {
+func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	// Lambda resources come from ENV
 	lambdaName := os.Getenv(lambdaFunctionNameEnvVar)
 	if lambdaName == "" {
@@ -78,6 +105,16 @@ func (d *ResourceDetector) Detect(context.Context) (*resource.Resource, error) {
 		semconv.CloudProviderAWS,
 		semconv.CloudPlatformAWSLambda,
 		semconv.FaaSName(lambdaName),
+	}
+
+	var metadataErr error
+	if d.cfg.availabilityZoneDetection {
+		availabilityZone, err := d.detectAvailabilityZone(ctx)
+		if err != nil {
+			metadataErr = err
+		} else if availabilityZone != "" {
+			attrs = append(attrs, semconv.CloudAvailabilityZone(availabilityZone))
+		}
 	}
 
 	if v, ok := os.LookupEnv(awsRegionEnvVar); ok {
@@ -109,5 +146,58 @@ func (d *ResourceDetector) Detect(context.Context) (*resource.Resource, error) {
 		attrs = filtered
 	}
 
-	return resource.NewWithAttributes(semconv.SchemaURL, attrs...), nil
+	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
+	return res, metadataErr
+}
+
+func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, error) {
+	apiAddress := os.Getenv(lambdaMetadataAPIEnvVar)
+	token := os.Getenv(lambdaMetadataTokenEnvVar)
+	if apiAddress == "" && token == "" {
+		return "", nil
+	}
+	if apiAddress == "" || token == "" {
+		return "", errors.New("Lambda metadata API address and token must both be set")
+	}
+
+	host, port, err := net.SplitHostPort(apiAddress)
+	if err != nil {
+		return "", fmt.Errorf("invalid Lambda metadata API address: %w", err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLinkLocalUnicast() {
+		return "", errors.New("Lambda metadata API address must be link-local")
+	}
+
+	endpoint := url.URL{
+		Scheme: "http",
+		Host:   net.JoinHostPort(host, port),
+		Path:   lambdaMetadataEndpoint,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("create Lambda metadata API request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := d.metadataClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("request Lambda metadata API: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Lambda metadata API returned %s", resp.Status)
+	}
+
+	var metadata struct {
+		AvailabilityZoneID string
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&metadata); err != nil {
+		return "", fmt.Errorf("decode Lambda metadata API response: %w", err)
+	}
+	if metadata.AvailabilityZoneID == "" {
+		return "", errors.New("Lambda metadata API response is missing AvailabilityZoneID")
+	}
+
+	return metadata.AvailabilityZoneID, nil
 }
