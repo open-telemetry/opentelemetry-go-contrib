@@ -33,12 +33,12 @@ func (s *handlerSpan) SetStatus(code codes.Code, description string) {
 
 func (s *handlerSpan) SetAttributes(kv ...attribute.KeyValue) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, a := range kv {
 		if a.Key == semconv.HTTPResponseStatusCodeKey {
 			s.httpCode = a.Value.AsInt64()
 		}
 	}
-	s.mu.Unlock()
 	s.Span.SetAttributes(kv...)
 }
 
