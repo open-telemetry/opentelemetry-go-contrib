@@ -45,6 +45,7 @@ Now your `TracerProvider` will have the following resource attributes and attach
 | `cloud.provider` | aws
 | `cloud.platform` | aws_lambda
 | `cloud.region` | us-east-1
+| `cloud.availability_zone` | use1-az1
 | `faas.name` | MyLambdaFunction
 | `faas.version` | $LATEST
 | `faas.instance` | 2021/06/28/[$LATEST]2f399eb14537447da05ab2a2e39309de
@@ -56,7 +57,10 @@ Now your `TracerProvider` will have the following resource attributes and attach
 `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` environment variable reports MiB, so a 128 MiB function reports
 `134217728`.
 
-Every attribute other than `cloud.provider`, `cloud.platform` and `faas.name` is only emitted when its environment variable is set.
+Optional environment attributes are only emitted when their environment
+variables are set. `cloud.availability_zone` is detected by default when the
+Lambda metadata API endpoint and token are available. To skip that API call,
+pass `lambdadetector.WithAvailabilityZoneDetection(false)`.
 
 To emit a subset of the attributes, pass a filter:
 

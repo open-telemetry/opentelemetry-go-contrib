@@ -4,7 +4,10 @@
 package lambda
 
 import (
+	"io"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,12 +19,7 @@ import (
 
 // successfully return resource when process is running on Amazon Lambda environment.
 func TestDetectSuccess(t *testing.T) {
-	t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
-	t.Setenv(awsRegionEnvVar, "us-texas-1")
-	t.Setenv(lambdaFunctionVersionEnvVar, "$LATEST")
-	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
-	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
-	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	setLambdaEnv(t)
 
 	attributes := []attribute.KeyValue{
 		semconv.CloudProviderAWS,
@@ -85,12 +83,7 @@ func TestDetectInvalidMemoryLimit(t *testing.T) {
 }
 
 func TestDetectWithAttributeFilter(t *testing.T) {
-	t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
-	t.Setenv(awsRegionEnvVar, "us-texas-1")
-	t.Setenv(lambdaFunctionVersionEnvVar, "$LATEST")
-	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
-	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
-	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	setLambdaEnv(t)
 
 	detector := NewResourceDetector(WithAttributeFilter(func(kv attribute.KeyValue) bool {
 		return kv.Key == semconv.FaaSNameKey
@@ -99,6 +92,108 @@ func TestDetectWithAttributeFilter(t *testing.T) {
 
 	assert.NoError(t, err, "Detector unexpectedly returned error")
 	assert.Equal(t, []attribute.KeyValue{semconv.FaaSName("testFunction")}, res.Attributes())
+}
+
+func TestDetectAvailabilityZone(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	var requestMade bool
+	detector.metadataClient = &http.Client{
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			requestMade = true
+			assert.Equal(t, http.MethodGet, req.Method)
+			assert.Equal(t, "169.254.100.1:9001", req.URL.Host)
+			assert.Equal(t, "/2026-01-15/metadata/execution-environment", req.URL.Path)
+			assert.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"AvailabilityZoneID":"use1-az1"}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	res, err := detector.Detect(t.Context())
+	require.NoError(t, err)
+	assert.True(t, requestMade)
+	assert.Contains(t, res.Attributes(), semconv.CloudAvailabilityZone("use1-az1"))
+}
+
+func TestDetectAvailabilityZoneDisabled(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector(WithAvailabilityZoneDetection(false))
+	var requestMade bool
+	detector.metadataClient = &http.Client{
+		Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			requestMade = true
+			return nil, nil
+		}),
+	}
+
+	res, err := detector.Detect(t.Context())
+	require.NoError(t, err)
+	assert.False(t, requestMade)
+	for _, kv := range res.Attributes() {
+		assert.NotEqual(t, semconv.CloudAvailabilityZoneKey, kv.Key)
+	}
+}
+
+func TestDetectAvailabilityZoneReturnsAPIError(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	detector.metadataClient = &http.Client{
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Status:     "401 Unauthorized",
+				Body:       io.NopCloser(strings.NewReader("")),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	res, err := detector.Detect(t.Context())
+	assert.ErrorContains(t, err, "Lambda metadata API returned 401 Unauthorized")
+	require.NotNil(t, res)
+	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
+}
+
+func TestDetectAvailabilityZoneRejectsNonLinkLocalAddress(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "203.0.113.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	var requestMade bool
+	detector.metadataClient = &http.Client{
+		Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			requestMade = true
+			return nil, nil
+		}),
+	}
+
+	res, err := detector.Detect(t.Context())
+	assert.ErrorContains(t, err, "Lambda metadata API address must be link-local")
+	assert.False(t, requestMade)
+	require.NotNil(t, res)
+	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 // setLambdaEnv puts the process in a Lambda-like environment so the detector
@@ -111,6 +206,8 @@ func setLambdaEnv(t *testing.T) {
 	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
 	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
 	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	t.Setenv(lambdaMetadataAPIEnvVar, "")
+	t.Setenv(lambdaMetadataTokenEnvVar, "")
 }
 
 // TestComposition_MergeWithDefault guards against schema URL drift between this
