@@ -50,6 +50,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add the opt-in `http.client.active_requests` metric to `Transport` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, enabled by listing it in the `OTEL_GO_X_HTTP_METRICS_OPTIN` environment variable. (#10069)
 - Add the `aws.ecs.task.id` resource attribute, parsed from the task ARN, to `go.opentelemetry.io/contrib/detectors/aws/ecs`, matching the `ecs` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#10087)
 - Add the `db.operation.name` attribute to DynamoDB spans in the default attribute builder of `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#8295)
+- Add `WithMaxSpanNames` to `go.opentelemetry.io/contrib/zpages` to configure how many distinct span names `SpanProcessor` stores samples of ended spans for. The default is 2000. (#10276)
 - Add `go.opentelemetry.io/contrib/detectors/upcloud`, a new resource detector for UpCloud Cloud Servers, ported from `processor/resourcedetectionprocessor/internal/upcloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.region`, `host.id`, and `host.name`. (#9498)
 
 ### Changed
@@ -101,6 +102,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `NewSDK` no longer modifies the backing array of the options passed to it when the configuration file environment variable is set in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`. (#10476)
 - Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
+- Store samples for at most 2000 distinct span names in `SpanProcessor` of `go.opentelemetry.io/contrib/zpages`, configurable with `WithMaxSpanNames`.
+  Span names derived from request data, such as the method of a gRPC call handled by a `grpc.UnknownServiceHandler`, previously grew memory without bound.
+  The tracez page reports when the limit is reached and how many ended spans were not sampled because of it. (#10276)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
 - Use the standardized SNS system value `aws.sns` instead of the custom value `aws_sns` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`.
   This corrects an existing mismatch with the semantic conventions; the standardized SNS value was already `aws.sns` before v1.45.0. (#10343)

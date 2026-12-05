@@ -635,3 +635,30 @@ func TestSpanRows_DoesNotMutateSpan(t *testing.T) {
 	assert.Equal(t, eventsBefore, roSpan.Events(), "span.Events() was mutated in-place")
 	assert.Equal(t, eventAttrsBefore, roSpan.Events()[0].Attributes, "event.Attributes was mutated in-place")
 }
+
+func TestTracezHandlerMaxSpanNamesReached(t *testing.T) {
+	sp := NewSpanProcessor(WithMaxSpanNames(1))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sp))
+	defer func() {
+		require.NoError(t, tp.Shutdown(t.Context()))
+	}()
+	handler := NewTracezHandler(sp)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tracez", http.NoBody))
+	assert.NotContains(t, w.Body.String(), "that limit has been reached")
+
+	tracer := tp.Tracer("test")
+	_, stored := tracer.Start(t.Context(), "stored-span")
+	stored.End()
+	_, notSampled := tracer.Start(t.Context(), "not-sampled-span")
+	notSampled.End()
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tracez", http.NoBody))
+	body := w.Body.String()
+	assert.Contains(t, body, "at most 1 span names, and that limit has been reached")
+	assert.Contains(t, body, "1 ended span(s) with other names were not sampled")
+	assert.Contains(t, body, "stored-span")
+	assert.NotContains(t, body, "not-sampled-span")
+}

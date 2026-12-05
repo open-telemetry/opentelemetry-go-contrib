@@ -53,10 +53,14 @@
 //   - Per-bucket limits: Each latency bucket and error bucket holds up to 10
 //     spans in a circular buffer (overwriting the oldest entry when full) and
 //     accepts at most one span per second based on span end time.
-//   - Distinct span names: The number of distinct span names retained in
-//     completed sample storage is not currently bounded, and span names are
-//     never evicted. Avoid unbounded or caller-controlled span names, as each
-//     distinct name allocates and retains its own set of buckets.
+//   - Distinct span names: Samples are retained for at most 2000 distinct span
+//     names by default, configurable with [WithMaxSpanNames], and span names
+//     are never evicted. Once the limit is reached, ended spans with any other
+//     name are not sampled, the tracez page reports that the limit was reached
+//     and how many spans it dropped, and those spans appear in the summary
+//     table only while they are running. Prefer low cardinality span names
+//     regardless, as each distinct name allocates and retains its own set of
+//     buckets until shutdown.
 //
 // # Shutdown Behavior
 //

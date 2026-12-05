@@ -41,6 +41,17 @@ type spanState struct {
 	// allows the name to be changed, and that will leak memory.
 	activeSpansStore sync.Map
 	spanSampleStores sync.Map
+
+	// admitMu serializes the admission of new span names into
+	// spanSampleStores so concurrent OnEnd calls with the same new name share
+	// a single entry instead of claiming one slot each.
+	admitMu sync.Mutex
+	// numSpanNames is the number of entries in spanSampleStores. It is only
+	// written while holding admitMu.
+	numSpanNames atomic.Int64
+	// notSampled is the number of ended spans that were not sampled because
+	// the span name limit was reached.
+	notSampled atomic.Int64
 }
 
 // stoppedState is a sentinel stored in SpanProcessor.state after Shutdown.
@@ -50,15 +61,33 @@ var stoppedState = new(spanState)
 //
 // It tracks all active spans, and stores samples of spans based on latency for non errored spans,
 // and samples for errored spans.
+//
+// Samples are stored for a limited number of distinct span names, 2000 by default. See
+// [WithMaxSpanNames] for the behavior once that limit is reached.
 type SpanProcessor struct {
 	state atomic.Pointer[spanState]
+
+	// maxSpanNames is the number of distinct span names samples are stored
+	// for. A value of zero or less, as in a zero-value SpanProcessor, means
+	// defaultMaxSpanNames.
+	maxSpanNames int64
 }
 
-// NewSpanProcessor returns a new SpanProcessor.
-func NewSpanProcessor() *SpanProcessor {
-	sp := &SpanProcessor{}
+// NewSpanProcessor returns a new SpanProcessor configured with opts.
+func NewSpanProcessor(opts ...SpanProcessorOption) *SpanProcessor {
+	cfg := newConfig(opts...)
+	sp := &SpanProcessor{maxSpanNames: cfg.maxSpanNames}
 	sp.state.Store(&spanState{})
 	return sp
+}
+
+// spanNameLimit returns the number of distinct span names samples are stored
+// for.
+func (ssm *SpanProcessor) spanNameLimit() int64 {
+	if ssm.maxSpanNames <= 0 {
+		return defaultMaxSpanNames
+	}
+	return ssm.maxSpanNames
 }
 
 // loadState returns the active spanState, initializing one lazily for a
@@ -116,9 +145,48 @@ func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 	name := span.Name()
 	value, ok := st.spanSampleStores.Load(name)
 	if !ok {
-		value, _ = st.spanSampleStores.LoadOrStore(name, newSampleStore(defaultBucketCapacity, defaultBucketCapacity))
+		value, ok = ssm.admit(st, name)
+		if !ok {
+			return
+		}
 	}
 	value.(*sampleStore).sampleSpan(span)
+}
+
+// admit returns the sampleStore of name, creating it if samples are stored for
+// fewer span names than the limit allows.
+//
+// It reports false, and counts the span as not sampled, if the limit has been
+// reached and name has no sampleStore. Rejecting takes no lock. Admission is
+// serialized and the store of name is looked up again while holding admitMu,
+// so concurrent calls with the same new name consume a single slot.
+func (ssm *SpanProcessor) admit(st *spanState, name string) (any, bool) {
+	// numSpanNames only grows, and is incremented after the store it counts,
+	// so once it reaches the limit nothing can be admitted again and the
+	// rejection needs no lock. name itself may have been admitted since OnEnd
+	// looked it up, so re-read it before rejecting.
+	if st.numSpanNames.Load() >= ssm.spanNameLimit() {
+		if value, ok := st.spanSampleStores.Load(name); ok {
+			return value, true
+		}
+		st.notSampled.Add(1)
+		return nil, false
+	}
+
+	st.admitMu.Lock()
+	defer st.admitMu.Unlock()
+
+	if value, ok := st.spanSampleStores.Load(name); ok {
+		return value, true
+	}
+	if st.numSpanNames.Load() >= ssm.spanNameLimit() {
+		st.notSampled.Add(1)
+		return nil, false
+	}
+	value := newSampleStore(defaultBucketCapacity, defaultBucketCapacity)
+	st.spanSampleStores.Store(name, value)
+	st.numSpanNames.Add(1)
+	return value, true
 }
 
 // Shutdown stops processing span lifecycle events and releases all stored
@@ -179,6 +247,17 @@ func (ssm *SpanProcessor) spansPerMethod() map[string]*perMethodSummary {
 		return true
 	})
 	return out
+}
+
+// maxSpanNamesReached reports whether samples are stored for the maximum
+// number of span names, together with the number of ended spans that were not
+// sampled because of it.
+func (ssm *SpanProcessor) maxSpanNamesReached() (bool, int64) {
+	st := ssm.currentState()
+	if st == nil {
+		return false, 0
+	}
+	return st.numSpanNames.Load() >= ssm.spanNameLimit(), st.notSampled.Load()
 }
 
 // activeSpans returns the active spans for the given name.
