@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
@@ -116,7 +117,7 @@ func newSDKWithDiagnosticWriter(output io.Writer, setLogger func(logr.Logger), o
 		if err != nil {
 			return noopSDK, err
 		}
-		opts = append(opts, opt)
+		opts = append(slices.Clip(opts), opt)
 	}
 	o := configOptions{
 		ctx: context.Background(),
@@ -217,6 +218,9 @@ func WithLoggerProviderOptions(opts ...sdklog.LoggerProviderOption) Configuratio
 
 // WithMeterProviderOptions appends metric.Options used for constructing the
 // MeterProvider. OpenTelemetryConfiguration takes precedence over these options.
+//
+// The options are only used when the configuration has a meter_provider. They
+// can be used to add readers that are built in code; see the example.
 func WithMeterProviderOptions(opts ...sdkmetric.Option) ConfigurationOption {
 	return configurationOptionFunc(func(c configOptions) configOptions {
 		c.meterProviderOptions = append(c.meterProviderOptions, opts...)
