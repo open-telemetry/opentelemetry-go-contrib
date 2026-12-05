@@ -1148,6 +1148,26 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 			wantHasRoute: false,
 		},
 		{
+			name: "CONNECT trailing-slash redirect with dot segment and escaped trailing slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/./a%2F",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
 			name: "CONNECT trailing-slash redirect with repeated slash omits concrete path from http.route",
 			handler: func() http.Handler {
 				mux := http.NewServeMux()
@@ -1194,6 +1214,22 @@ func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
 			},
 			method:       http.MethodConnect,
 			target:       "/rpc/1",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT exact match with escaped trailing slash preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%2F",
 			wantStatus:   http.StatusOK,
 			wantSpanName: "CONNECT /rpc/{id}",
 			wantRoute:    "/rpc/{id}",

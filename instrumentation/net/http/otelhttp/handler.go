@@ -369,24 +369,12 @@ func isConnectRedirectPattern(r *http.Request) bool {
 	// a method-less literal subtree pattern (such as "/a/b/") serving a
 	// non-canonical path (such as "/a/b/."); omitting http.route for that
 	// request is preferred over exporting a concrete path.
-	return r.Pattern == cleanPath(r.URL.Path)+"/"
-}
-
-// cleanPath returns the canonical path for p, eliminating . and .. elements.
-// It mirrors the unexported net/http function that http.ServeMux uses.
-func cleanPath(p string) string {
-	if p == "" {
-		return "/"
-	}
-	if p[0] != '/' {
-		p = "/" + p
-	}
-	np := path.Clean(p)
+	cleaned := path.Clean("/" + r.URL.Path)
 	// path.Clean removes the trailing slash except for root; put it back.
-	if p[len(p)-1] == '/' && np != "/" {
-		np += "/"
+	if strings.HasSuffix(r.URL.Path, "/") && cleaned != "/" {
+		cleaned += "/"
 	}
-	return np
+	return r.Pattern == cleaned+"/"
 }
 
 func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
