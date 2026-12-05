@@ -14,7 +14,7 @@ type config struct {
 }
 
 // newConfig returns a config configured with opts.
-func newConfig(opts ...Option) config {
+func newConfig(opts ...SpanProcessorOption) config {
 	cfg := config{maxSpanNames: defaultMaxSpanNames}
 	for _, opt := range opts {
 		cfg = opt.apply(cfg)
@@ -22,8 +22,8 @@ func newConfig(opts ...Option) config {
 	return cfg
 }
 
-// Option sets SpanProcessor option values.
-type Option interface {
+// SpanProcessorOption sets SpanProcessor option values.
+type SpanProcessorOption interface {
 	apply(config) config
 }
 
@@ -44,7 +44,7 @@ func (fn optionFunc) apply(cfg config) config {
 //
 // Values of zero or less are ignored. Raise the limit instead if samples for
 // more span names are needed.
-func WithMaxSpanNames(n int) Option {
+func WithMaxSpanNames(n int) SpanProcessorOption {
 	return optionFunc(func(cfg config) config {
 		if n > 0 {
 			cfg.maxSpanNames = int64(n)

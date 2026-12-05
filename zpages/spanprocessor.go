@@ -74,7 +74,7 @@ type SpanProcessor struct {
 }
 
 // NewSpanProcessor returns a new SpanProcessor configured with opts.
-func NewSpanProcessor(opts ...Option) *SpanProcessor {
+func NewSpanProcessor(opts ...SpanProcessorOption) *SpanProcessor {
 	cfg := newConfig(opts...)
 	sp := &SpanProcessor{maxSpanNames: cfg.maxSpanNames}
 	sp.state.Store(&spanState{})
@@ -157,10 +157,22 @@ func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 // fewer span names than the limit allows.
 //
 // It reports false, and counts the span as not sampled, if the limit has been
-// reached and name has no sampleStore. Admission is serialized and the store
-// of name is looked up again while holding admitMu, so concurrent calls with
-// the same new name consume a single slot.
+// reached and name has no sampleStore. Rejecting takes no lock. Admission is
+// serialized and the store of name is looked up again while holding admitMu,
+// so concurrent calls with the same new name consume a single slot.
 func (ssm *SpanProcessor) admit(st *spanState, name string) (any, bool) {
+	// numSpanNames only grows, and is incremented after the store it counts,
+	// so once it reaches the limit nothing can be admitted again and the
+	// rejection needs no lock. name itself may have been admitted since OnEnd
+	// looked it up, so re-read it before rejecting.
+	if st.numSpanNames.Load() >= ssm.spanNameLimit() {
+		if value, ok := st.spanSampleStores.Load(name); ok {
+			return value, true
+		}
+		st.notSampled.Add(1)
+		return nil, false
+	}
+
 	st.admitMu.Lock()
 	defer st.admitMu.Unlock()
 
