@@ -1663,3 +1663,35 @@ func (*grpcMetricCollector) Export(
 ) (*v1.ExportMetricsServiceResponse, error) {
 	return &v1.ExportMetricsServiceResponse{}, nil
 }
+
+func Test_otlpHTTPMetricExporterIgnoresEndpointEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantPath string
+	}{
+		{name: "with path", path: "/custom/metrics", wantPath: "/custom/metrics"},
+		{name: "without path", wantPath: "/v1/metrics"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var configured, env pathRecorder
+			httpsURL, caFile := startTLSServer(t, &configured)
+			httpSrv := httptest.NewServer(&env)
+			defer httpSrv.Close()
+			t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", httpSrv.URL+"/env/metrics")
+
+			exporter, err := otlpHTTPMetricExporter(t.Context(), &OTLPHttpMetricExporter{
+				Endpoint: new(httpsURL + tt.path),
+				Tls:      &HttpTls{CaFile: new(caFile)},
+			})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+			require.NoError(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{}))
+
+			assert.Equal(t, []string{tt.wantPath}, configured.Paths())
+			assert.Empty(t, env.Paths())
+		})
+	}
+}
