@@ -99,6 +99,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Bound `SpanProcessor` in `go.opentelemetry.io/contrib/zpages` to retain at most 2000 active spans (evicting the oldest per shard when full) and samples for at most 2000 unique span names to prevent unbounded memory growth.
+  Admitted span names are retained until `SpanProcessor.Shutdown`; once 2000 unique names are tracked, ended spans with unseen names are not sampled.
 - Honor `WithoutHeaders()` and header redaction options for 1xx response events in `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`.
 - `NewSDK` no longer modifies the backing array of the options passed to it when the configuration file environment variable is set in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`. (#10476)
 - Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
