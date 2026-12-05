@@ -56,8 +56,8 @@ func (w *BodyWrapper) updateReadData(n int64, err error) {
 	if err == nil {
 		return
 	}
-	// Keep the first failure: draining the body later returns io.EOF, which
-	// must not overwrite it.
+	// Keep the last non-EOF error: draining the body later returns io.EOF,
+	// which is clean completion and must not overwrite a recorded failure.
 	if err == io.EOF && w.err != nil {
 		return
 	}
