@@ -5,6 +5,7 @@ package otelgrpc
 
 import (
 	"context"
+	"net"
 	"strconv"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/internal"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/internal/x"
 )
 
 type gRPCContextKey struct{}
@@ -44,11 +46,22 @@ type serverHandler struct {
 }
 
 // NewServerHandler creates a stats.Handler for a gRPC server.
+//
+// The following opt-in attributes are recorded on the rpc.server.call.duration
+// metric when listed, comma-separated, in the OTEL_GO_X_RPC_METRICS_OPTIN
+// environment variable when NewServerHandler is called:
+//
+//	server.address  Local server address from stats.InHeader.LocalAddr.
+//	server.port     Local server port from stats.InHeader.LocalAddr.
+//
+// This feature is experimental and may change.
 func NewServerHandler(opts ...Option) stats.Handler {
 	c := newConfig(opts)
 	if c.SpanKind == trace.SpanKindUnspecified {
 		c.SpanKind = trace.SpanKindServer
 	}
+	c.recordServerAddress = x.OptInMetrics.Enabled(string(semconv.ServerAddressKey))
+	c.recordServerPort = x.OptInMetrics.Enabled(string(semconv.ServerPortKey))
 
 	h := &serverHandler{config: c}
 
@@ -303,10 +316,27 @@ func (c *config) handleRPC(
 	case *stats.InPayload:
 	case *stats.InHeader:
 		if !rs.Client && rs.LocalAddr != nil {
-			if span.IsRecording() {
-				span.SetAttributes(serverAddrAttrs(rs.LocalAddr.String())...)
+			wantSpan := span.IsRecording()
+			wantMetric := gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx)
+			if wantSpan || wantMetric {
+				addr, port, hasPort := parseServerNetAddr(rs.LocalAddr)
+				if wantSpan {
+					attrs := make([]attribute.KeyValue, 1, 2)
+					attrs[0] = semconv.ServerAddress(addr)
+					if hasPort {
+						attrs = append(attrs, semconv.ServerPort(port))
+					}
+					span.SetAttributes(attrs...)
+				}
+				if wantMetric {
+					if c.recordServerAddress && addr != "" {
+						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
+					}
+					if c.recordServerPort && hasPort && port > 0 {
+						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
+					}
+				}
 			}
-			// TODO: add server.address and server.port to metrics once the API supports opt-in attributes.
 		}
 	case *stats.OutPayload:
 	case *stats.OutTrailer:
@@ -375,6 +405,18 @@ func (c *config) handleRPC(
 
 	default:
 		return
+	}
+}
+
+// parseServerNetAddr extracts server address and numeric port from a net.Addr.
+// Unix domain socket addresses are returned verbatim without a port so socket
+// paths containing colons are not split as host:port pairs.
+func parseServerNetAddr(a net.Addr) (addr string, port int, hasPort bool) {
+	switch a.Network() {
+	case "unix", "unixgram", "unixpacket":
+		return a.String(), 0, false
+	default:
+		return parseServerAddr(a.String())
 	}
 }
 

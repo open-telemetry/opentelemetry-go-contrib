@@ -256,3 +256,51 @@ func BenchmarkHandleRPC_TagAndEnd(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkServerHandler_HandleRPC_InHeader measures server TagRPC, InHeader,
+// and End across default-off and opted-in server.address/server.port modes.
+func BenchmarkServerHandler_HandleRPC_InHeader(b *testing.B) {
+	tagInfo := &stats.RPCTagInfo{FullMethodName: "/package.service/method"}
+	inHeader := &stats.InHeader{
+		LocalAddr: &net.TCPAddr{
+			IP:   net.IPv4(127, 0, 0, 1),
+			Port: 50051,
+		},
+	}
+	end := &stats.End{EndTime: time.Now()}
+
+	for _, bc := range []struct {
+		name   string
+		envVal string
+		noOp   bool
+	}{
+		{name: "Default", envVal: ""},
+		{name: "ServerAddrPort", envVal: "server.address,server.port"},
+		{name: "ServerAddrPort_NoOp", envVal: "server.address,server.port", noOp: true},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", bc.envVal)
+
+			var opts []Option
+			if bc.noOp {
+				opts = []Option{
+					WithTracerProvider(tracenoop.NewTracerProvider()),
+					WithMeterProvider(metricnoop.NewMeterProvider()),
+				}
+			} else {
+				opts = []Option{
+					WithTracerProvider(trace.NewTracerProvider(trace.WithSampler(trace.AlwaysSample()))),
+					WithMeterProvider(metric.NewMeterProvider(metric.WithReader(metric.NewManualReader()))),
+				}
+			}
+			handler := NewServerHandler(opts...)
+
+			b.ReportAllocs()
+			for b.Loop() {
+				ctx := handler.TagRPC(b.Context(), tagInfo)
+				handler.HandleRPC(ctx, inHeader)
+				handler.HandleRPC(ctx, end)
+			}
+		})
+	}
+}
