@@ -70,6 +70,12 @@ func convertValue(v any) attribute.Value {
 	case []byte:
 		return attribute.ByteSliceValue(val)
 	case error:
+		// A typed nil pointer error converts to an empty value because its
+		// Error method may dereference nil. The check is not in a helper to keep
+		// an extra non-inlineable call off this path.
+		if rv := reflect.ValueOf(val); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return attribute.Value{}
+		}
 		return attribute.StringValue(val.Error())
 	case attribute.Value:
 		return val
@@ -192,6 +198,9 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 	case []byte:
 		return attribute.ByteSliceValue(val), true
 	case error:
+		if rv := reflect.ValueOf(val); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return attribute.Value{}, true
+		}
 		return attribute.StringValue(val.Error()), true
 	case attribute.Value:
 		return val, true
