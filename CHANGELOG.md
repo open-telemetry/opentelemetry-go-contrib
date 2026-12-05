@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Add the `cloud.region` resource attribute on zonal GKE clusters, derived from `cloud.availability_zone`, in `go.opentelemetry.io/contrib/detectors/gcp`. (#10495)
 - Add `go.opentelemetry.io/contrib/detectors/heroku`, a new resource detector for Heroku dynos, ported from `processor/resourcedetectionprocessor/internal/heroku` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `heroku.app.id`, `heroku.release.commit`, `heroku.release.creation_timestamp`, `service.instance.id`, `service.name`, and `service.version`. (#10451)
 - Add `NormalizeKey` to `go.opentelemetry.io/contrib/propagators/envcar` so callers can derive canonical environment variable names for propagator fields. (#10357)
 - Add detection for Cloud Run instances and add the `cloud.resource_id` resource attribute for Cloud Run worker pools and Cloud Run instances in `go.opentelemetry.io/contrib/detectors/gcp`. (#10350)
@@ -53,6 +54,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Make the `url.scheme` attribute opt-in for HTTP client metrics (`http.client.request.duration`, `http.client.request.body.size`, and `http.client.active_requests`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, enabled by listing `url.scheme` in the `OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN` environment variable, and retain `server.port` for default `http` (`80`) and `https` (`443`) ports on client metrics. (#10367)
 - Make HTTP body-size metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` opt-in through `OTEL_GO_X_HTTP_METRICS_OPTIN`. (#10359)
 - Preserve default-on HTTP server body-size metrics in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10359)
 - Update active instrumentation, resource detectors, examples, and shared templates to Semantic Conventions v1.45.0, and align resource schema URLs with the OTel Go SDK.
@@ -160,6 +162,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Set `error.type` on the server span and on the request-duration, request-body-size, and response-body-size metrics in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` when a request fails.
   A detected cause also sets span status to `Error`, even for non-5xx responses. (#9754)
 - Accept any 2xx status for the instance identity token request in `go.opentelemetry.io/contrib/detectors/ibmcloud/vpc`. The IMDS Identity API returns 201 Created for the token PUT, which the detector previously rejected, silently returning an empty resource on real IBM Cloud VPC instances. (#9671)
+- Do not include header values in the error returned for an invalid `headers_list` in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`.
+  The values usually hold credentials, such as the token in `Authorization=Bearer <token>`, and the error is commonly logged. (#10117)
 - Set `host.type` to only the machine type (e.g. `e2-medium`) instead of the full `projects/PROJECT_NUM/machineTypes/MACHINE_TYPE` metadata value in `go.opentelemetry.io/contrib/detectors/gcp`, following the semantic conventions. (#9696)
 
 ### Removed
