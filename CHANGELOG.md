@@ -16,7 +16,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
 
-## [1.48.0/2.7.0/0.73.0/0.39.0/0.28.0/0.21.1/0.17.1/0.20.0] - 2026-12-04
+## [1.48.0/2.7.0/0.73.0/0.39.0/0.28.0/0.21.1/0.17.1/0.20.0] - 2026-12-05
 
 This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/open-telemetry/opentelemetry-go/releases/tag/v1.48.0).
 
@@ -115,12 +115,17 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Fixed
 
+- ⚠️ **Breaking Change:** Omit `http.route` when no route template is available in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`.
+  For these requests, the default span name uses the HTTP method or `HTTP` for unrecognized methods, and `WithSpanNameFormatter` receives an empty route.
 - ⚠️ **Breaking Change:** Change the SNS system value from `aws_sns` to the standardized `aws.sns` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#10343)
 - ⚠️ **Breaking Change:** Treat `with_resource_constant_labels: {}` as an empty set of resource attributes to add as Prometheus metric labels in `go.opentelemetry.io/contrib/otelconf/x`, `go.opentelemetry.io/contrib/otelconf/v0.3.0`, and `go.opentelemetry.io/contrib/otelconf/v0.2.0`.
   To keep selected labels, list their resource attributes under `included`. (#10238)
 - ⚠️ **Breaking Change:** Set the `server.address` and `server.port` metric attributes from the configured server name in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, and `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`.
   This bounds metric cardinality when clients send different `Host` headers.
   Use `WithServerName` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` to keep reporting them. (#9930)
+- Bound `SpanProcessor` in `go.opentelemetry.io/contrib/zpages` to retain at most 2000 active spans (evicting the oldest per shard when full) and samples for at most 2000 unique span names to prevent unbounded memory growth.
+  Admitted span names are retained until `SpanProcessor.Shutdown`; once 2000 unique names are tracked, ended spans with unseen names are not sampled.
+- Honor `WithoutHeaders()` and header redaction options for 1xx response events in `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`.
 - `NewSDK` no longer modifies the backing array of the options passed to it when the configuration file environment variable is set in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`. (#10476)
 - Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
@@ -160,7 +165,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Preserve explicit Unix epoch timestamps (`TimestampMs = 0`) instead of replacing them with the current time in `go.opentelemetry.io/contrib/bridges/prometheus`. (#9837)
 - Keep an existing query and fragment when the Jaeger remote sampler sets the `service` parameter in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#9886)
 - Support bare IPv4 host-and-port endpoints (e.g., 127.0.0.1:4317) for OTLP gRPC exporters in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`. (#9936)
-- Use `_OTHER` instead of the raw request method in the `HTTP <method> route not found` fallback used as the `http.route` metric attribute and span name for routes without a path template in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, so client-chosen methods cannot create unbounded metric series. (#9939)
 - Remove the inbound `th` tracestate value when a rate limiting strategy makes the sampling decision in `go.opentelemetry.io/contrib/samplers/jaegerremote`, since the decision is not probabilistic. (#9847)
 - Replace inherited debug state when extracting a valid header in `go.opentelemetry.io/contrib/propagators/jaeger`. (#9898)
 - `go.opentelemetry.io/contrib/detectors/aws/lambda` no longer reports `cloud.region`, `faas.version`, and `faas.instance` as empty strings when their environment variables are unset; the attributes are omitted instead. (#9606)
@@ -175,6 +179,9 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Set `error.type` on the server span and on the request-duration, request-body-size, and response-body-size metrics in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` when a request fails.
   A detected cause also sets span status to `Error`, even for non-5xx responses. (#9754)
 - Accept any 2xx status for the instance identity token request in `go.opentelemetry.io/contrib/detectors/ibmcloud/vpc`. The IMDS Identity API returns 201 Created for the token PUT, which the detector previously rejected, silently returning an empty resource on real IBM Cloud VPC instances. (#9671)
+- Limit HTTP response body to 4 MiB in `go.opentelemetry.io/contrib/samplers/jaegerremote` to mitigate excessive memory usage caused by a misconfigured or malicious sampling server.
+- Do not include header values in the error returned for an invalid `headers_list` in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`.
+  The values usually hold credentials, such as the token in `Authorization=Bearer <token>`, and the error is commonly logged. (#10117)
 - Set `host.type` to only the machine type (e.g. `e2-medium`) instead of the full `projects/PROJECT_NUM/machineTypes/MACHINE_TYPE` metadata value in `go.opentelemetry.io/contrib/detectors/gcp`, following the semantic conventions. (#9696)
 
 ### Removed
