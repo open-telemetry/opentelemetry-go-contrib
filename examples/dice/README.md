@@ -24,7 +24,7 @@ GET /rolldice
 #### Query Parameters
 
 - `player` *(optional)*: The name of the player rolling the dice (e.g., `/rolldice?player=Arun`).
-- `rolls` *(optional)*: The number of times to roll the dice (e.g., `/rolldice?rolls=3`).
+- `rolls` *(optional)*: An integer from 1 to 1000, defaulting to 1 (e.g., `/rolldice?rolls=3`). Invalid counts return HTTP 400 with a JSON error message.
 
 **Note:** The `/rolldice/{player}` path parameter has been removed. Use the `player` query parameter on `/rolldice` instead.
 

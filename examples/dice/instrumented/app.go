@@ -96,22 +96,13 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	// Check if rolls is a number.
 	rolls, err := strconv.Atoi(rollsParam)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		msg := "Parameter rolls must be a positive integer"
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "error",
-			"message": msg,
-		})
-		logger.WarnContext(r.Context(), msg)
+		writeBadRequest(r.Context(), w, "Parameter rolls must be a positive integer")
 		return
 	}
 
 	results, err := rollDice(r.Context(), rolls)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		logger.ErrorContext(r.Context(), err.Error())
+		writeBadRequest(r.Context(), w, err.Error())
 		return
 	}
 
@@ -122,15 +113,22 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	}
 	logger.InfoContext(r.Context(), "Some player rolled a dice.", "method", r.Method, "path", r.URL.Path, "status", http.StatusOK)
 
-	w.Header().Set("Content-Type", "application/json")
 	if len(results) == 1 {
-		writeJSON(r.Context(), w, results[0])
+		writeJSON(r.Context(), w, http.StatusOK, results[0])
 	} else {
-		writeJSON(r.Context(), w, results)
+		writeJSON(r.Context(), w, http.StatusOK, results)
 	}
 }
 
-func writeJSON(ctx context.Context, w http.ResponseWriter, v any) {
+func writeBadRequest(ctx context.Context, w http.ResponseWriter, message string) {
+	logger.WarnContext(ctx, message)
+	writeJSON(ctx, w, http.StatusBadRequest, map[string]string{
+		"status":  "error",
+		"message": message,
+	})
+}
+
+func writeJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -139,6 +137,6 @@ func writeJSON(ctx context.Context, w http.ResponseWriter, v any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }

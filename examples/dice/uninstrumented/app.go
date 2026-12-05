@@ -84,22 +84,13 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	// Check if rolls is a number.
 	rolls, err := strconv.Atoi(rollsParam)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		msg := "Parameter rolls must be a positive integer"
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "error",
-			"message": msg,
-		})
-		log.Printf("WARN: %s", msg)
+		writeBadRequest(w, "Parameter rolls must be a positive integer")
 		return
 	}
 
 	results, err := rolldice(rolls)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		log.Printf("ERROR: %v", err)
+		writeBadRequest(w, err.Error())
 		return
 	}
 
@@ -111,13 +102,21 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	log.Printf("INFO: %s %s -> 200 OK", strconv.Quote(r.Method), strconv.Quote(r.URL.String()))
 
 	if len(results) == 1 {
-		writeJSON(w, results[0])
+		writeJSON(w, http.StatusOK, results[0])
 	} else {
-		writeJSON(w, results)
+		writeJSON(w, http.StatusOK, results)
 	}
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func writeBadRequest(w http.ResponseWriter, message string) {
+	log.Printf("WARN: %s", message)
+	writeJSON(w, http.StatusBadRequest, map[string]string{
+		"status":  "error",
+		"message": message,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -126,6 +125,6 @@ func writeJSON(w http.ResponseWriter, v any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
