@@ -8,11 +8,13 @@ import (
 	"math/rand/v2"
 )
 
+var errTooManyRolls = errors.New("rolls parameter exceeds maximum allowed value")
+
 func rolldice(rolls int) ([]int, error) {
 	const maxRolls = 1000 // Arbitrary limit to prevent Slice memory allocation with excessive size value.
 
 	if rolls > maxRolls {
-		return nil, errors.New("rolls parameter exceeds maximum allowed value")
+		return nil, errTooManyRolls
 	}
 
 	if rolls <= 0 {

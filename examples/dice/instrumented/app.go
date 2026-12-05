@@ -85,11 +85,11 @@ func newHTTPHandler() http.Handler {
 
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	// Parse query parameters.
-	rollsParam := r.URL.Query().Get("rolls")
-	player := r.URL.Query().Get("player")
+	query := r.URL.Query()
+	rollsParam := query.Get("rolls")
+	player := query.Get("player")
 
-	// Default rolls = 1 if not defined.
-	if rollsParam == "" {
+	if !query.Has("rolls") {
 		rollsParam = "1"
 	}
 
@@ -102,7 +102,13 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 
 	results, err := rollDice(r.Context(), rolls)
 	if err != nil {
-		writeBadRequest(r.Context(), w, err.Error())
+		if errors.Is(err, errTooManyRolls) {
+			writeBadRequest(r.Context(), w, err.Error())
+		} else {
+			// The reference application uses a 500 response to demonstrate failure telemetry.
+			w.WriteHeader(http.StatusInternalServerError)
+			logger.ErrorContext(r.Context(), err.Error())
+		}
 		return
 	}
 

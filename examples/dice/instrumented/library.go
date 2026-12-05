@@ -18,6 +18,8 @@ import (
 const name = "go.opentelemetry.io/contrib/examples/dice"
 
 var (
+	errTooManyRolls = errors.New("rolls parameter exceeds maximum allowed value")
+
 	tracer = otel.Tracer(name)
 	meter  = otel.Meter(name)
 
@@ -76,10 +78,9 @@ func rollDice(ctx context.Context, rolls int) ([]int, error) {
 	span.SetAttributes(rollsAttr)
 
 	if rolls > maxRolls {
-		err := errors.New("rolls parameter exceeds maximum allowed value")
-		span.RecordError(err) //nolint:forbidigo // RecordError is used here to demonstrate error recording in spans as required by the specification.
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
+		span.RecordError(errTooManyRolls) //nolint:forbidigo // RecordError is used here to demonstrate error recording in spans as required by the specification.
+		span.SetStatus(codes.Error, errTooManyRolls.Error())
+		return nil, errTooManyRolls
 	}
 
 	if rolls <= 0 {
