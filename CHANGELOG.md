@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Add a Go Reference badge to the README for `go.opentelemetry.io/contrib/detectors/gcp`. (#10513)
 - Add the `cloud.region` resource attribute on zonal GKE clusters, derived from `cloud.availability_zone`, in `go.opentelemetry.io/contrib/detectors/gcp`. (#10495)
 - Add `go.opentelemetry.io/contrib/detectors/heroku`, a new resource detector for Heroku dynos, ported from `processor/resourcedetectionprocessor/internal/heroku` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `heroku.app.id`, `heroku.release.commit`, `heroku.release.creation_timestamp`, `service.instance.id`, `service.name`, and `service.version`. (#10451)
 - Add `NormalizeKey` to `go.opentelemetry.io/contrib/propagators/envcar` so callers can derive canonical environment variable names for propagator fields. (#10357)
