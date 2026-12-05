@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1160,4 +1162,71 @@ func (*grpcTraceCollector) Export(
 	_ *v1.ExportTraceServiceRequest,
 ) (*v1.ExportTraceServiceResponse, error) {
 	return &v1.ExportTraceServiceResponse{}, nil
+}
+
+func Test_otlpHTTPSpanExporterIgnoresEndpointEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantPath string
+	}{
+		{name: "with path", path: "/custom/traces", wantPath: "/custom/traces"},
+		{name: "without path", wantPath: "/v1/traces"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var configured, env pathRecorder
+			httpsURL, caFile := startTLSServer(t, &configured)
+			httpSrv := httptest.NewServer(&env)
+			defer httpSrv.Close()
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", httpSrv.URL+"/env/traces")
+
+			exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLPHttpExporter{
+				Endpoint: new(httpsURL + tt.path),
+				Tls:      &HttpTls{CaFile: new(caFile)},
+			})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+			require.NoError(t, exporter.ExportSpans(t.Context(), tracetest.SpanStubs{{Name: "span"}}.Snapshots()))
+
+			assert.Equal(t, []string{tt.wantPath}, configured.Paths())
+			assert.Empty(t, env.Paths())
+		})
+	}
+}
+
+// pathRecorder is an http.Handler that records the path of every request.
+type pathRecorder struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (r *pathRecorder) ServeHTTP(_ http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paths = append(r.paths, req.URL.Path)
+}
+
+func (r *pathRecorder) Paths() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.paths)
+}
+
+// startTLSServer starts an HTTPS server handling requests with h. It returns
+// the server URL and the file of the CA that signed the server certificate.
+func startTLSServer(t *testing.T, h http.Handler) (serverURL, caFile string) {
+	t.Helper()
+
+	material := testtls.Write(t)
+	cert, err := tls.LoadX509KeyPair(material.ServerCertPath, material.ServerKeyPath)
+	require.NoError(t, err)
+
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	return srv.URL, material.CACertPath
 }
