@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -76,7 +77,9 @@ func newHTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 
 	// Register handlers.
-	mux.Handle("/rolldice", http.HandlerFunc(handleRolldice))
+	mux.HandleFunc("GET /rolldice", handleRolldice)
+	mux.HandleFunc("POST /rolldice", handleRolldice)
+	mux.HandleFunc("GET /fail", handleFail)
 
 	// Add HTTP instrumentation for the whole server.
 	handler := otelhttp.NewHandler(mux, "/")
@@ -84,34 +87,15 @@ func newHTTPHandler() http.Handler {
 }
 
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
-	// Parse query parameters.
-	query := r.URL.Query()
-	rollsParam := query.Get("rolls")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	rolls, valid := parseRolls(query["rolls"])
+	if err != nil || !valid {
+		writeBadRequest(r.Context(), w)
+		return
+	}
+
+	results := rollDice(r.Context(), rolls)
 	player := query.Get("player")
-
-	if !query.Has("rolls") {
-		rollsParam = "1"
-	}
-
-	// Check if rolls is a number.
-	rolls, err := strconv.Atoi(rollsParam)
-	if err != nil {
-		writeBadRequest(r.Context(), w, "Parameter rolls must be a positive integer")
-		return
-	}
-
-	results, err := rollDice(r.Context(), rolls)
-	if err != nil {
-		if errors.Is(err, errTooManyRolls) {
-			writeBadRequest(r.Context(), w, err.Error())
-		} else {
-			// The reference application uses a 500 response to demonstrate failure telemetry.
-			w.WriteHeader(http.StatusInternalServerError)
-			logger.ErrorContext(r.Context(), err.Error())
-		}
-		return
-	}
-
 	if player == "" {
 		logger.DebugContext(r.Context(), "anonymous player rolled", "results", results)
 	} else {
@@ -126,7 +110,26 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeBadRequest(ctx context.Context, w http.ResponseWriter, message string) {
+func parseRolls(values []string) (int, bool) {
+	switch len(values) {
+	case 0:
+		return 1, true
+	case 1:
+		rolls, err := strconv.ParseUint(values[0], 10, 16)
+		return int(rolls), err == nil && rolls >= 1 && rolls <= 1000
+	default:
+		return 0, false
+	}
+}
+
+func handleFail(w http.ResponseWriter, r *http.Request) {
+	err := simulateFailure(r.Context())
+	logger.ErrorContext(r.Context(), err.Error(), "method", r.Method, "path", r.URL.Path, "status", http.StatusInternalServerError)
+	w.WriteHeader(http.StatusInternalServerError)
+}
+
+func writeBadRequest(ctx context.Context, w http.ResponseWriter) {
+	const message = "Parameter rolls must be an integer from 1 to 1000"
 	logger.WarnContext(ctx, message)
 	writeJSON(ctx, w, http.StatusBadRequest, map[string]string{
 		"status":  "error",

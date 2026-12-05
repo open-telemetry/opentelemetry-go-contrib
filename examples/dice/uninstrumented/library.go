@@ -8,28 +8,16 @@ import (
 	"math/rand/v2"
 )
 
-var errTooManyRolls = errors.New("rolls parameter exceeds maximum allowed value")
-
-func rolldice(rolls int) ([]int, error) {
-	const maxRolls = 1000 // Arbitrary limit to prevent Slice memory allocation with excessive size value.
-
-	if rolls > maxRolls {
-		return nil, errTooManyRolls
-	}
-
-	if rolls <= 0 {
-		return nil, errors.New("rolls must be positive")
-	}
-
-	if rolls == 1 {
-		return []int{rollOnce()}, nil
-	}
-
+func rolldice(rolls int) []int {
 	results := make([]int, rolls)
 	for i := range rolls {
 		results[i] = rollOnce()
 	}
-	return results, nil
+	return results
+}
+
+func simulateFailure() error {
+	return errors.New("simulated server failure")
 }
 
 // rollOnce returns a random number between 1 and 6.

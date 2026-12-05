@@ -7,36 +7,35 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func TestHandleRolldiceInvalidRolls(t *testing.T) {
+func TestRollDiceRejectsInvalidCounts(t *testing.T) {
+	handler := newHTTPHandler()
 	for _, test := range []struct {
-		name    string
-		rolls   string
-		status  int
-		message string
+		name  string
+		query string
 	}{
-		{name: "malformed", rolls: "invalid", status: http.StatusBadRequest, message: "Parameter rolls must be a positive integer"},
-		{name: "empty", rolls: "", status: http.StatusBadRequest, message: "Parameter rolls must be a positive integer"},
-		{name: "zero", rolls: "0", status: http.StatusInternalServerError},
-		{name: "negative", rolls: "-1", status: http.StatusInternalServerError},
-		{name: "over limit", rolls: "1001", status: http.StatusBadRequest, message: "rolls parameter exceeds maximum allowed value"},
+		{name: "malformed", query: "rolls=invalid"},
+		{name: "malformed encoding", query: "rolls=%zz"},
+		{name: "empty", query: "rolls="},
+		{name: "zero", query: "rolls=0"},
+		{name: "negative", query: "rolls=-1"},
+		{name: "explicit plus", query: "rolls=%2B1"},
+		{name: "fraction", query: "rolls=1.5"},
+		{name: "non-ASCII digit", query: "rolls=%D9%A1"},
+		{name: "over limit", query: "rolls=1001"},
+		{name: "overflow", query: "rolls=999999999999999999999999"},
+		{name: "repeated", query: "rolls=1&rolls=1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rolldice?rolls="+test.rolls, nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rolldice?"+test.query, nil)
 			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
 
-			handleRolldice(response, request)
-
-			if response.Code != test.status {
-				t.Fatalf("status = %d, want %d", response.Code, test.status)
-			}
-			if test.message == "" {
-				if response.Body.Len() != 0 {
-					t.Errorf("body = %q, want an empty response", response.Body.String())
-				}
-				return
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
 			}
 			if got := response.Header().Get("Content-Type"); got != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", got)
@@ -45,9 +44,71 @@ func TestHandleRolldiceInvalidRolls(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if body["status"] != "error" || body["message"] != test.message {
-				t.Errorf("body = %v, want error with message %q", body, test.message)
+			const wantMessage = "Parameter rolls must be an integer from 1 to 1000"
+			if body["status"] != "error" || body["message"] != wantMessage {
+				t.Errorf("body = %v, want error with message %q", body, wantMessage)
 			}
 		})
+	}
+}
+
+func TestRollDiceAcceptsValidCounts(t *testing.T) {
+	handler := newHTTPHandler()
+	for _, test := range []struct {
+		name   string
+		method string
+		target string
+		count  int
+	}{
+		{name: "omitted", method: http.MethodGet, target: "/rolldice", count: 1},
+		{name: "single", method: http.MethodGet, target: "/rolldice?rolls=1", count: 1},
+		{name: "decoded digit and leading zeros", method: http.MethodGet, target: "/rolldice?rolls=00%31", count: 1},
+		{name: "multiple with POST", method: http.MethodPost, target: "/rolldice?rolls=3", count: 3},
+		{name: "upper limit", method: http.MethodGet, target: "/rolldice?rolls=1000", count: 1000},
+		{name: "many leading zeros", method: http.MethodGet, target: "/rolldice?rolls=" + strings.Repeat("0", 80) + "2", count: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequestWithContext(t.Context(), test.method, test.target, nil)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+			}
+			if got := response.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type = %q, want application/json", got)
+			}
+
+			results := make([]int, 1)
+			if test.count == 1 {
+				if err := json.Unmarshal(response.Body.Bytes(), &results[0]); err != nil {
+					t.Fatalf("decode single roll: %v", err)
+				}
+			} else if err := json.Unmarshal(response.Body.Bytes(), &results); err != nil {
+				t.Fatalf("decode multiple rolls: %v", err)
+			}
+			if len(results) != test.count {
+				t.Fatalf("got %d rolls, want %d", len(results), test.count)
+			}
+			for _, roll := range results {
+				if roll < 1 || roll > 6 {
+					t.Errorf("roll %d is outside 1 through 6", roll)
+				}
+			}
+		})
+	}
+}
+
+func TestSimulatedFailure(t *testing.T) {
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/fail", nil)
+	response := httptest.NewRecorder()
+
+	newHTTPHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	if response.Body.Len() != 0 {
+		t.Errorf("body = %q, want an empty response", response.Body.String())
 	}
 }

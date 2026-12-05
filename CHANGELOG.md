@@ -10,8 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- Return HTTP 400 with a JSON error message for empty roll counts and counts above the limit in `go.opentelemetry.io/contrib/examples/dice/instrumented` and `go.opentelemetry.io/contrib/examples/dice/uninstrumented`.
-  Omit command-line arguments from the instrumented example's resource attributes. (#10519)
+- Validate roll counts and add a separate `GET /fail` endpoint to demonstrate HTTP 500 in `go.opentelemetry.io/contrib/examples/dice/instrumented` and `go.opentelemetry.io/contrib/examples/dice/uninstrumented`.
+  Exclude command-line arguments from the instrumented example's resource attributes. (#10519)
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
 

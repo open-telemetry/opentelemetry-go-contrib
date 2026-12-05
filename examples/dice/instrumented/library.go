@@ -18,8 +18,6 @@ import (
 const name = "go.opentelemetry.io/contrib/examples/dice"
 
 var (
-	errTooManyRolls = errors.New("rolls parameter exceeds maximum allowed value")
-
 	tracer = otel.Tracer(name)
 	meter  = otel.Meter(name)
 
@@ -68,27 +66,12 @@ func init() {
 	}
 }
 
-func rollDice(ctx context.Context, rolls int) ([]int, error) {
-	const maxRolls = 1000 // Arbitrary limit to prevent Slice memory allocation with excessive size value.
-
+func rollDice(ctx context.Context, rolls int) []int {
 	ctx, span := tracer.Start(ctx, "rollDice")
 	defer span.End()
 
 	rollsAttr := attribute.Int("rolls", rolls)
 	span.SetAttributes(rollsAttr)
-
-	if rolls > maxRolls {
-		span.RecordError(errTooManyRolls) //nolint:forbidigo // RecordError is used here to demonstrate error recording in spans as required by the specification.
-		span.SetStatus(codes.Error, errTooManyRolls.Error())
-		return nil, errTooManyRolls
-	}
-
-	if rolls <= 0 {
-		err := errors.New("rolls must be positive")
-		span.RecordError(err) //nolint:forbidigo // RecordError is used here to demonstrate error recording in spans as required by the specification.
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
-	}
 
 	results := make([]int, rolls)
 	for i := range results {
@@ -98,7 +81,17 @@ func rollDice(ctx context.Context, rolls int) ([]int, error) {
 
 	rollCnt.Add(ctx, int64(rolls), metric.WithAttributes(rollsAttr))
 	lastRolls.Store(int64(rolls))
-	return results, nil
+	return results
+}
+
+func simulateFailure(ctx context.Context) error {
+	_, span := tracer.Start(ctx, "simulateFailure")
+	defer span.End()
+
+	err := errors.New("simulated server failure")
+	span.RecordError(err) //nolint:forbidigo // Demonstrate error recording for the reference application.
+	span.SetStatus(codes.Error, err.Error())
+	return err
 }
 
 // rollOnce returns a random number between 1 and 6.
