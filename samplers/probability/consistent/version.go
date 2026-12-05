@@ -5,4 +5,4 @@ package consistent
 
 // Version is the current release version of the consistent probability
 // sampler.
-const Version = "0.38.0"
+const Version = "0.39.0"
