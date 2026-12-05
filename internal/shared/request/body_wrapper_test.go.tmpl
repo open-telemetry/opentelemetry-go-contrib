@@ -63,6 +63,32 @@ func TestBodyWrapperWithErrors(t *testing.T) {
 	require.Equal(t, errorWrapper{}, bw.Error())
 }
 
+type errorThenEOFReader struct {
+	calls int
+}
+
+func (r *errorThenEOFReader) Read([]byte) (int, error) {
+	r.calls++
+	if r.calls == 1 {
+		return 0, errFirstCall
+	}
+
+	return 0, io.EOF
+}
+
+func TestBodyWrapperKeepsErrorBeforeEOF(t *testing.T) {
+	bw := NewBodyWrapper(io.NopCloser(&errorThenEOFReader{}), func(int64) {})
+
+	_, err := bw.Read(make([]byte, 1))
+	require.ErrorIs(t, err, errFirstCall)
+
+	// Draining the body again returns io.EOF, which must not replace the
+	// failure recorded earlier.
+	_, err = bw.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.EOF)
+	assert.ErrorIs(t, bw.Error(), errFirstCall)
+}
+
 func TestConcurrentBodyWrapper(t *testing.T) {
 	bw := NewBodyWrapper(io.NopCloser(strings.NewReader("hello world")), func(int64) {})
 
