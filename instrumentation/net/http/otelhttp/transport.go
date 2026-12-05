@@ -502,8 +502,8 @@ func (wb *wrappedBody) recordMetricsOnce() {
 
 func (wb *wrappedBody) Close() error {
 	// Finalize telemetry before delegating to the underlying Close, which
-	// may block (mirroring wrappedBody.Close). Otherwise a blocking close
-	// could suppress client metrics indefinitely.
+	// may block (e.g. upgraded streams or custom RoundTripper bodies).
+	// Otherwise a blocking close could suppress client metrics indefinitely.
 	wb.recordMetricsOnce()
 	if wb.body != nil {
 		return wb.body.Close()
