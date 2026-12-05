@@ -87,8 +87,8 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 	return &ResourceDetector{
 		cfg: cfg,
 		metadataClient: &http.Client{
-			Timeout:   lambdaMetadataTimeout,
-			Transport: &http.Transport{Proxy: nil},
+			Timeout:       lambdaMetadataTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, 			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
 		},
 	}
 }
@@ -147,7 +147,7 @@ func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, erro
 	}
 
 	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
-	return res, metadataErr
+	if metadataErr != nil { 		return res, fmt.Errorf("%w: %w", resource.ErrPartialResource, metadataErr) 	} 	return res, nil
 }
 
 func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, error) {
