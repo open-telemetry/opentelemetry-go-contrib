@@ -24,9 +24,17 @@ GET /rolldice
 #### Query Parameters
 
 - `player` *(optional)*: The name of the player rolling the dice (e.g., `/rolldice?player=Arun`).
-- `rolls` *(optional)*: The number of times to roll the dice (e.g., `/rolldice?rolls=3`).
+- `rolls` *(optional)*: A single integer from 1 through 1,000, written with ASCII decimal digits (e.g., `/rolldice?rolls=3`).
+  Leading zeros are allowed. Omitting the parameter defaults to one roll.
+  Invalid roll counts return HTTP 400 with a JSON error message.
+  The app ignores malformed optional query parameters.
 
 **Note:** The `/rolldice/{player}` path parameter has been removed. Use the `player` query parameter on `/rolldice` instead.
+
+Send `GET /fail` to simulate a server failure. It returns an empty HTTP 500 response and emits an error log.
+The instrumented version also records the failure on a dedicated span and sets `http.route` to `/fail` on the server span.
+
+Unsupported methods on either endpoint return HTTP 405 with an `Allow` header and a JSON error message, which the app also logs at WARN level.
 
 ### Running the Uninstrumented Example
 

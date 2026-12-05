@@ -46,15 +46,7 @@ func setupOTelSDK(ctx context.Context) (func(context.Context) error, error) {
 		err = errors.Join(inErr, shutdown(ctx))
 	}
 
-	res, resErr := resource.New(
-		ctx,
-		resource.WithFromEnv(), // Parses OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES.
-		resource.WithProcess(),
-		resource.WithHost(),
-		resource.WithTelemetrySDK(),
-		resource.WithOS(),
-		resource.WithContainer(),
-	)
+	res, resErr := newResource(ctx)
 	if resErr != nil {
 		handleErr(resErr)
 		return shutdown, resErr
@@ -92,6 +84,25 @@ func setupOTelSDK(ctx context.Context) (func(context.Context) error, error) {
 	otel.SetLoggerProvider(loggerProvider)
 
 	return shutdown, err
+}
+
+func newResource(ctx context.Context) (*resource.Resource, error) {
+	return resource.New(
+		ctx,
+		resource.WithFromEnv(), // Parses OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES.
+		// Select process detectors explicitly because command-line arguments can contain secrets.
+		resource.WithProcessPID(),
+		resource.WithProcessExecutableName(),
+		resource.WithProcessExecutablePath(),
+		resource.WithProcessOwner(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithProcessRuntimeDescription(),
+		resource.WithHost(),
+		resource.WithTelemetrySDK(),
+		resource.WithOS(),
+		resource.WithContainer(),
+	)
 }
 
 func newPropagator() propagation.TextMapPropagator {
