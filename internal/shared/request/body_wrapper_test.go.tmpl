@@ -114,6 +114,12 @@ func TestBodyWrapperErrorRetention(t *testing.T) {
 			wantFirstErr: errFirstCall,
 			wantErrIs:    errSecondCall,
 		},
+		{
+			name:         "retains_non_eof_after_nil_read",
+			errs:         []error{errFirstCall, nil},
+			wantFirstErr: errFirstCall,
+			wantErrIs:    errFirstCall,
+		},
 	}
 
 	for _, tt := range tests {
@@ -128,11 +134,16 @@ func TestBodyWrapperErrorRetention(t *testing.T) {
 			}
 			require.ErrorIs(t, bw.Error(), tt.wantFirstErr)
 
-			_, err = io.ReadAll(bw)
-			if tt.errs[1] == io.EOF { //nolint:errorlint // Check literal io.EOF expectation.
+			if tt.errs[1] == nil {
+				_, err = bw.Read(make([]byte, 1))
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, tt.wantErrIs)
+				_, err = io.ReadAll(bw)
+				if tt.errs[1] == io.EOF { //nolint:errorlint // Check literal io.EOF expectation.
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, tt.wantErrIs)
+				}
 			}
 			assert.ErrorIs(t, bw.Error(), tt.wantErrIs)
 			if tt.wantErrText != "" {
