@@ -17,7 +17,10 @@ import (
 )
 
 func ExampleNewClientOptions() {
-	_, _ = grpc.NewClient("localhost", otelgrpc.NewClientOptions()...)
+	opts := append(otelgrpc.NewClientOptions(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	_, _ = grpc.NewClient("localhost", opts...)
 }
 
 // ExampleNewClientOptions_withInterceptors demonstrates combining the
