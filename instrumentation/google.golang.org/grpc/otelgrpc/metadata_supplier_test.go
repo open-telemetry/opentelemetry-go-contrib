@@ -82,8 +82,18 @@ func TestOutgoingSupplier(t *testing.T) {
 			name: "missing metadata",
 			ctx:  ctx,
 			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				assert.Empty(t, c.Get("k1"))
 				c.Set("k1", "v1")
 				assert.Equal(t, "v1", c.Get("k1"))
+			},
+			want: metadata.MD{"k1": {"v1"}},
+		},
+		{
+			name: "missing metadata keys",
+			ctx:  ctx,
+			set: func(t *testing.T, c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+				assert.ElementsMatch(t, []string{"k1"}, c.Keys())
 			},
 			want: metadata.MD{"k1": {"v1"}},
 		},
@@ -105,6 +115,7 @@ func TestOutgoingSupplier(t *testing.T) {
 			set: func(t *testing.T, c propagation.TextMapCarrier) {
 				c.Set("k1", "v1")
 				assert.Equal(t, "v1", c.Get("k1"))
+				assert.Empty(t, c.Get("missing"))
 				c.Set("k2", "v2")
 			},
 			want: metadata.MD{"a": {"1"}, "k1": {"v1"}, "k2": {"v2"}},
