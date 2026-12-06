@@ -4,7 +4,6 @@
 package otellambda
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -55,7 +54,7 @@ func (s *orderedSpan) SetAttributes(kv ...attribute.KeyValue) {
 // matches the value the underlying span ends up with when SetAttributes is
 // called concurrently with different codes.
 func TestHandlerSpanConcurrentSetAttributes(t *testing.T) {
-	_, noopSpan := noop.NewTracerProvider().Tracer("test").Start(context.Background(), "invoke")
+	_, noopSpan := noop.NewTracerProvider().Tracer("test").Start(t.Context(), "invoke")
 	inner := &orderedSpan{Span: noopSpan, slowCode: 400, forward: make(chan struct{})}
 	hs := &handlerSpan{Span: inner}
 
