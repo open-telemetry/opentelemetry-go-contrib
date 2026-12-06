@@ -28,6 +28,12 @@ type outgoingSupplier struct {
 	md metadata.MD
 }
 
+func newOutgoingSupplier(ctx context.Context) *outgoingSupplier {
+	s := &outgoingSupplier{ctx: ctx}
+	s.kv = s.buf[:0]
+	return s
+}
+
 // assert that the suppliers implement the TextMapCarrier interface.
 var (
 	_ propagation.TextMapCarrier = incomingSupplier{}
@@ -121,8 +127,7 @@ func mdKeys(md metadata.MD) []string {
 }
 
 func inject(ctx context.Context, propagators propagation.TextMapPropagator) context.Context {
-	s := &outgoingSupplier{ctx: ctx}
-	s.kv = s.buf[:0]
+	s := newOutgoingSupplier(ctx)
 	propagators.Inject(ctx, s)
 	switch {
 	case s.md != nil:
