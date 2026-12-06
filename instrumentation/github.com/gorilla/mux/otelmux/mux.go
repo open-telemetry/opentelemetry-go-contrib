@@ -4,7 +4,6 @@
 package otelmux
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -93,7 +92,21 @@ type traceware struct {
 
 // defaultSpanNameFunc returns the semconv based default span name.
 func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	return semconv.SpanMethod(r.Method) + " " + routeName
+	method := normalizeMethod(r.Method, "HTTP")
+	if routeName == "" {
+		return method
+	}
+	return method + " " + routeName
+}
+
+// normalizeMethod returns the upper-cased m if it is a known HTTP method,
+// otherwise fallback. Upper-casing matches how http.request.method is recorded.
+func normalizeMethod(m, fallback string) string {
+	m = strings.ToUpper(m)
+	if _, ok := validMethods[m]; !ok {
+		return fallback
+	}
+	return m
 }
 
 // ServeHTTP implements the http.Handler interface. It does the actual
@@ -123,7 +136,6 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	routeStr := extractRoute(r)
-
 	if routeStr == "" {
 		// routeStr is recorded as http.route on metrics, so it must not
 		// carry the raw, client-controlled method.

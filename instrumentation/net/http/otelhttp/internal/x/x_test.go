@@ -31,3 +31,25 @@ func TestOptInMetrics(t *testing.T) {
 		})
 	}
 }
+
+func TestOptInMetricAttributes(t *testing.T) {
+	const key = "OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN"
+	require.Equal(t, key, OptInMetricAttributes.Key())
+
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "listed", value: "url.scheme", want: true},
+		{name: "spaces", value: " other , url.scheme ", want: true},
+		{name: "unlisted", value: "other", want: false},
+		{name: "prefix", value: "url", want: false},
+		{name: "empty", value: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(key, tc.value)
+			assert.Equal(t, tc.want, OptInMetricAttributes.Enabled("url.scheme"))
+		})
+	}
+}
