@@ -92,7 +92,6 @@ func (t *transport) applyConfig(c *config) {
 	t.clientTrace = c.ClientTrace
 	t.semconv = semconv.NewHTTPClient(c.Meter)
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
-	t.metricAttributesFn = c.MetricAttributesFn
 }
 
 func defaultTransportFormatter(_ string, r *http.Request) string {
@@ -294,14 +293,9 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	span.SetAttributes(t.semconv.RequestTraceAttrs(r)...)
 	t.propagators.Inject(ctx, propagation.HeaderCarrier(r.Header))
 
-	// WithMetricAttributesFn runs once per request. It runs before RoundTrip
-	// only when active requests need it; otherwise it runs after, so it can
-	// read data set during the request and stays out of the duration.
-	var metricAttrs []attribute.KeyValue
 	res, err := func() (*http.Response, error) {
 		if t.recordActiveRequests {
-			metricAttrs = t.metricAttributesFromRequest(r)
-			opt := t.semconv.ActiveRequestsOption(r, append(labeler.Get(), metricAttrs...))
+			opt := t.semconv.ActiveRequestsOption(r, labeler.Get())
 			t.semconv.AddActiveRequests(ctx, 1, opt)
 			defer t.semconv.AddActiveRequests(ctx, -1, opt)
 		}
@@ -312,9 +306,6 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	requestDuration := time.Since(requestStartTime)
-	if !t.recordActiveRequests {
-		metricAttrs = t.metricAttributesFromRequest(r)
-	}
 	statusCode := 0
 	if err == nil {
 		statusCode = res.StatusCode
@@ -324,7 +315,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		Resp:                 res,
 		StatusCode:           statusCode,
 		Err:                  err,
-		AdditionalAttributes: append(labeler.Get(), metricAttrs...),
+		AdditionalAttributes: labeler.Get(),
 	})
 
 	if tracker != nil {
@@ -370,14 +361,6 @@ func ensureResponseBody(rt http.RoundTripper, r *http.Request, res *http.Respons
 		res.Body = http.NoBody
 		return res, nil
 	}
-}
-
-func (t *transport) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
-	var attributeForRequest []attribute.KeyValue
-	if t.metricAttributesFn != nil {
-		attributeForRequest = t.metricAttributesFn(r)
-	}
-	return attributeForRequest
 }
 
 // newWrappedBody returns a new and appropriately scoped *wrappedBody as an

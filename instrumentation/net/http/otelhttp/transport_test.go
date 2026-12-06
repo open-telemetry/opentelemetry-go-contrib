@@ -1645,18 +1645,17 @@ func TestTransportActiveRequests(t *testing.T) {
 
 		attrs := attribute.NewSet(append(attrs.ToSlice(),
 			attribute.String("labeler", "before"),
-			attribute.String("fn", "value"),
 		)...)
 
 		tr := NewTransport(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			assertActiveRequests(t, reader, attrs, 1)
+
 			// Labels added during RoundTrip must not change the decrement.
 			labeler, _ := ClientLabelerFromContext(r.Context())
 			labeler.Add(attribute.String("labeler", "during"))
+
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
-		}), WithMeterProvider(meterProvider), WithMetricAttributesFn(func(*http.Request) []attribute.KeyValue {
-			return []attribute.KeyValue{attribute.String("fn", "value")}
-		}))
+		}), WithMeterProvider(meterProvider))
 
 		labeler := &Labeler{}
 		labeler.Add(attribute.String("labeler", "before"))
@@ -1668,42 +1667,6 @@ func TestTransportActiveRequests(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
 
-		assertActiveRequests(t, reader, attrs, 0)
-	})
-
-	t.Run("metric attributes function called once", func(t *testing.T) {
-		reader := sdkmetric.NewManualReader()
-		meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-
-		// With the opt-in, the callback runs before the base RoundTrip and
-		// before the increment, since it supplies the increment's attributes.
-		var calls int
-		var rtCalled, rtCalledBeforeFn bool
-		tr := NewTransport(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			rtCalled = true
-			assertActiveRequests(t, reader, attrs, 1)
-			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
-		}), WithMeterProvider(meterProvider), WithMetricAttributesFn(func(*http.Request) []attribute.KeyValue {
-			calls++
-			rtCalledBeforeFn = rtCalled
-			var rm metricdata.ResourceMetrics
-			require.NoError(t, reader.Collect(t.Context(), &rm))
-			for _, sm := range rm.ScopeMetrics {
-				for _, m := range sm.Metrics {
-					assert.NotEqual(t, "http.client.active_requests", m.Name)
-				}
-			}
-			return nil
-		}))
-
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:8080/path", http.NoBody)
-		require.NoError(t, err)
-
-		resp, err := tr.RoundTrip(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		assert.Equal(t, 1, calls)
-		assert.False(t, rtCalledBeforeFn, "metric attributes function ran after the base RoundTrip")
 		assertActiveRequests(t, reader, attrs, 0)
 	})
 }
@@ -1721,23 +1684,15 @@ func TestTransportActiveRequestsDisabled(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	// Without the opt-in, the callback runs after the base RoundTrip so it
-	// can read data filled in during the request.
-	var calls int
-	var servedBeforeFn bool
-	tr := NewTransport(http.DefaultTransport, WithMeterProvider(meterProvider), WithMetricAttributesFn(func(*http.Request) []attribute.KeyValue {
-		calls++
-		servedBeforeFn = served.Load()
-		return nil
-	}))
+	tr := NewTransport(http.DefaultTransport, WithMeterProvider(meterProvider))
+
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
 
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	assert.Equal(t, 1, calls)
-	assert.True(t, servedBeforeFn, "metric attributes function ran before the base RoundTrip")
+	assert.True(t, served.Load(), "request was not served")
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(t.Context(), &rm))

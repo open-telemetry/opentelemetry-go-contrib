@@ -929,7 +929,7 @@ func TestHandlerMetricsIgnoreRequestHost(t *testing.T) {
 	assert.True(t, found, "http.server.request.duration not recorded")
 }
 
-func TestHandlerMetricAttributesFnSeesRoutedRequest(t *testing.T) {
+func TestHandlerReceivesRoutedRequest(t *testing.T) {
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 
 	var gotPattern, gotID string
@@ -941,30 +941,28 @@ func TestHandlerMetricAttributesFnSeesRoutedRequest(t *testing.T) {
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
 
 	mux := http.NewServeMux()
-	mux.Handle("/foo/{id}", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("/foo/{id}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPattern = r.Pattern
+		gotID = r.PathValue("id")
+		spanValid = trace.SpanFromContext(r.Context()).SpanContext().IsValid()
 		w.WriteHeader(http.StatusOK)
 	}))
+
 	h := NewHandler(
 		mux,
 		"test_handler",
 		WithMeterProvider(meterProvider),
 		WithTracerProvider(tracerProvider),
-		WithMetricAttributesFn(func(r *http.Request) []attribute.KeyValue {
-			gotPattern = r.Pattern
-			gotID = r.PathValue("id")
-			spanValid = trace.SpanFromContext(r.Context()).SpanContext().IsValid()
-			return nil
-		}),
 	)
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/foo/123", http.NoBody)
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, r)
-	require.Equal(t, http.StatusOK, rr.Result().StatusCode)
 
-	assert.Equal(t, "/foo/{id}", gotPattern, "MetricAttributesFn should see the routed pattern")
-	assert.Equal(t, "123", gotID, "MetricAttributesFn should see the routed path value")
-	assert.True(t, spanValid, "MetricAttributesFn should see a request carrying a valid span context")
+	require.Equal(t, http.StatusOK, rr.Result().StatusCode)
+	assert.Equal(t, "/foo/{id}", gotPattern, "handler should receive the routed pattern")
+	assert.Equal(t, "123", gotID, "handler should receive the routed path value")
+	assert.True(t, spanValid, "handler should receive a request carrying a valid span context")
 }
 
 func TestMessageEventAttributes(t *testing.T) {

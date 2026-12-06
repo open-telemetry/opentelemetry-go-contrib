@@ -22,16 +22,15 @@ type middleware struct {
 	operation string
 	server    string
 
-	tracer             trace.Tracer
-	propagators        propagation.TextMapPropagator
-	spanStartOptions   []trace.SpanStartOption
-	readEvent          bool
-	writeEvent         bool
-	routeTracking      bool
-	filters            []Filter
-	spanNameFormatter  func(string, *http.Request) string
-	publicEndpointFn   func(*http.Request) bool
-	metricAttributesFn func(*http.Request) []attribute.KeyValue
+	tracer            trace.Tracer
+	propagators       propagation.TextMapPropagator
+	spanStartOptions  []trace.SpanStartOption
+	readEvent         bool
+	writeEvent        bool
+	routeTracking     bool
+	filters           []Filter
+	spanNameFormatter func(string, *http.Request) string
+	publicEndpointFn  func(*http.Request) bool
 
 	semconv semconv.HTTPServer
 }
@@ -242,7 +241,7 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 			Req:                  rCtx,
 			StatusCode:           statusCode,
 			Route:                capturedRoute,
-			AdditionalAttributes: append(labeler.Get(), h.metricAttributesFromRequest(rCtx)...),
+			AdditionalAttributes: labeler.Get(),
 		},
 		MetricData: semconv.MetricData{
 			RequestSize:     bytesRead,
