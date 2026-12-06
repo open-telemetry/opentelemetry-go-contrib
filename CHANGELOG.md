@@ -13,6 +13,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
 
+### Removed
+
+- Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `autoprop` and `otelconf`. (#10521)
+
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
 
@@ -186,7 +190,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Removed
 
-- Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `autoprop` and `otelconf`.
 - Remove the deprecated runtime metrics and the `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` environment variable in `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10060)
 - Remove support for the `rpc/old` and `rpc/dup` values of `OTEL_SEMCONV_STABILITY_OPT_IN` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#9908)
 - Remove the exported `Transport` type from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
