@@ -213,18 +213,22 @@ func (j *LogRecordExporter) UnmarshalYAML(node *yaml.Node) error {
 
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (j *TextMapPropagator) UnmarshalYAML(node *yaml.Node) error {
-	if hasYAMLMapKey(node, "ottrace") {
+	var keys map[string]any
+	if err := node.Decode(&keys); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if _, exists := keys["ottrace"]; exists {
 		return errors.Join(
 			newErrUnmarshal(j),
-			fmt.Errorf("ottrace propagator is no longer supported"),
+			errors.New("ottrace propagator is no longer supported"),
 		)
 	}
-
 	type Plain TextMapPropagator
 	var plain Plain
 	if err := node.Decode(&plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
+
 	// b3 can be nil, must check and set here
 	if hasYAMLMapKey(node, "b3") && plain.B3 == nil {
 		plain.B3 = B3Propagator{}
