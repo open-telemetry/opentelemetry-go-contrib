@@ -564,14 +564,16 @@ func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
 
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(b, &keys); err != nil {
+	var removed struct {
+		Ottrace json.RawMessage `json:"ottrace"`
+	}
+	if err := json.Unmarshal(b, &removed); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
-	if _, ok := keys["ottrace"]; ok {
+	if removed.Ottrace != nil {
 		return errors.Join(
 			newErrUnmarshal(j),
-			fmt.Errorf("ottrace propagator is no longer supported"),
+			errors.New("ottrace propagator is no longer supported"),
 		)
 	}
 
