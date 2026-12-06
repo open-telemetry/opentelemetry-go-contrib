@@ -34,8 +34,9 @@ type transport struct {
 	spanNameFormatter func(string, *http.Request) string
 	clientTrace       func(context.Context) *httptrace.ClientTrace
 
-	semconv              semconv.HTTPClient
-	recordActiveRequests bool
+	semconv               semconv.HTTPClient
+	recordActiveRequests  bool
+	recordRequestBodySize bool
 }
 
 var _ http.RoundTripper = &transport{}
@@ -59,10 +60,25 @@ var _ http.RoundTripper = &transport{}
 // the OTEL_GO_X_HTTP_METRICS_OPTIN environment variable when NewTransport is
 // called:
 //
-//	http.client.active_requests  {request}  Number of active HTTP requests.
+//	http.client.active_requests    {request}  Number of active HTTP requests.
+//	http.client.request.body.size  {By}       Size of HTTP client request bodies.
 //
 // A request is counted from the start of RoundTrip until the base
-// [http.RoundTripper] returns. This feature is experimental and may change.
+// [http.RoundTripper] returns.
+//
+// The following opt-in metric attributes are recorded when listed,
+// comma-separated, in the OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment
+// variable when NewTransport is called:
+//
+//	url.scheme  Scheme of the HTTP request URL on http.client.request.duration,
+//	            http.client.request.body.size, and http.client.active_requests.
+//
+// These opt-in features are experimental and may change.
+//
+// The default span name is the HTTP method for standard methods
+// (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, and TRACE),
+// or "HTTP" for other methods. This can be overridden with
+// [WithSpanNameFormatter].
 func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -74,11 +90,16 @@ func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 
 	defaultOpts := []Option{
 		WithSpanOptions(trace.WithSpanKind(trace.SpanKindClient)),
-		WithSpanNameFormatter(defaultTransportFormatter),
 	}
 
 	c := newConfig(append(defaultOpts, opts...)...)
 	t.applyConfig(c)
+
+	if t.spanNameFormatter == nil {
+		t.spanNameFormatter = func(_ string, r *http.Request) string {
+			return t.semconv.SpanName(r)
+		}
+	}
 
 	return &t
 }
@@ -90,12 +111,12 @@ func (t *transport) applyConfig(c *config) {
 	t.filters = c.Filters
 	t.spanNameFormatter = c.SpanNameFormatter
 	t.clientTrace = c.ClientTrace
-	t.semconv = semconv.NewHTTPClient(c.Meter)
+	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
+		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
+		RecordURLScheme:       x.OptInMetricAttributes.Enabled("url.scheme"),
+	})
+	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
-}
-
-func defaultTransportFormatter(_ string, r *http.Request) string {
-	return "HTTP " + r.Method
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
@@ -281,12 +302,13 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	r = r.Clone(ctx) // According to RoundTripper spec, we shouldn't modify the origin request.
 
-	// Track the request body lifecycle so metrics report the final read
-	// size even when the transport keeps reading the body after RoundTrip
-	// returns. Bodyless requests allocate no tracker and record
+	// Track the request body lifecycle when request body size recording is
+	// enabled, so metrics report the final read size even when the transport
+	// keeps reading the body after RoundTrip returns. Bodyless requests and
+	// requests without body size recording allocate no tracker and record
 	// synchronously below.
 	var tracker *requestTracker
-	if r.Body != nil && r.Body != http.NoBody {
+	if t.recordRequestBodySize && r.Body != nil && r.Body != http.NoBody {
 		tracker = newRequestTracker(t, r)
 	}
 

@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/request"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/semconv"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/x"
 )
 
 // middleware is an http middleware which wraps the next handler in a span.
@@ -80,7 +81,10 @@ func (h *middleware) configure(c *config) {
 	h.spanNameFormatter = c.SpanNameFormatter
 	h.publicEndpointFn = c.PublicEndpointFn
 	h.server = c.ServerName
-	h.semconv = semconv.NewHTTPServer(c.Meter)
+	h.semconv = semconv.NewHTTPServer(c.Meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
+		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
+	})
 }
 
 // serveHTTP sets up tracing and calls the given next http.Handler with the span
@@ -127,18 +131,24 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 	ctx, span := tracer.Start(ctx, h.spanNameFormatter(h.operation, r), opts...)
 	defer span.End()
 
-	readRecordFunc := func(int64) {}
-	if h.readEvent {
-		readRecordFunc = func(int64) {
-			span.AddEvent("read")
-		}
-	}
-
+	// Track request body reads for the http.request.body.size span attribute
+	// and optional read events. This is independent of request body size
+	// metric opt-in.
 	// if request body is nil or NoBody, we don't want to mutate the body as it
 	// will affect the identity of it in an unforeseeable way because we assert
 	// ReadCloser fulfills a certain interface and it is indeed nil or NoBody.
-	bw := request.NewBodyWrapper(r.Body, readRecordFunc)
+	var bw *request.BodyWrapper
+
 	if r.Body != nil && r.Body != http.NoBody {
+		readRecordFunc := func(int64) {}
+		if h.readEvent {
+			readRecordFunc = func(int64) {
+				span.AddEvent("read")
+			}
+		}
+
+		bw = request.NewBodyWrapper(r.Body, readRecordFunc)
+
 		origReq := r
 		prevBody := r.Body
 		r.Body = bw
@@ -225,11 +235,18 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 	statusCode := rww.StatusCode()
 	bytesWritten := rww.BytesWritten()
 	span.SetStatus(h.semconv.Status(statusCode))
-	bytesRead := bw.BytesRead()
+	var bytesRead int64
+	var readError error
+
+	if bw != nil {
+		bytesRead = bw.BytesRead()
+		readError = bw.Error()
+	}
+
 	span.SetAttributes(h.semconv.ResponseTraceAttrs(semconv.ResponseTelemetry{
 		StatusCode: statusCode,
 		ReadBytes:  bytesRead,
-		ReadError:  bw.Error(),
+		ReadError:  readError,
 		WriteBytes: bytesWritten,
 		WriteError: rww.Error(),
 	})...)

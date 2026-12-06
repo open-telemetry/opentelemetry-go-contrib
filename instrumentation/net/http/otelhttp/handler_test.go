@@ -4,11 +4,13 @@
 package otelhttp
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,6 +138,7 @@ func TestHandlerResponseControllerFlushErrorOnly(t *testing.T) {
 }
 
 func TestHandlerBasics(t *testing.T) {
+	enableBodySizeMetrics(t)
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 	rr := httptest.NewRecorder()
 
@@ -211,6 +214,7 @@ func (w readerFromResponseRecorder) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func TestHandlerResponseBodySizeReadFrom(t *testing.T) {
+	enableBodySizeMetrics(t)
 	body := "test"
 	bodysize := int64(len(body))
 
@@ -788,6 +792,7 @@ func TestSpanStatus(t *testing.T) {
 }
 
 func TestHandlerWithLabeler(t *testing.T) {
+	enableBodySizeMetrics(t)
 	const (
 		serverRequestSize  = "http.server.request.body.size"
 		serverResponseSize = "http.server.response.body.size"
@@ -844,6 +849,7 @@ func TestHandlerWithLabeler(t *testing.T) {
 }
 
 func TestHandlerServeMuxRouteMetric(t *testing.T) {
+	enableBodySizeMetrics(t)
 	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 
 	reader := sdkmetric.NewManualReader()
@@ -1020,19 +1026,20 @@ func TestMessageEventAttributes(t *testing.T) {
 func BenchmarkHandlerServeHTTP(b *testing.B) {
 	tp := sdktrace.NewTracerProvider()
 	mp := sdkmetric.NewMeterProvider()
-
-	r, err := http.NewRequestWithContext(b.Context(), http.MethodGet, "http://localhost/", http.NoBody)
-	require.NoError(b, err)
+	payload := []byte("payload")
 
 	for _, bb := range []struct {
 		name    string
 		handler http.Handler
+		method  string
+		body    []byte
 	}{
 		{
 			name: "without the otelhttp handler",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprint(w, "Hello World")
 			}),
+			method: http.MethodGet,
 		},
 		{
 			name: "with the otelhttp handler",
@@ -1044,15 +1051,222 @@ func BenchmarkHandlerServeHTTP(b *testing.B) {
 				WithTracerProvider(tp),
 				WithMeterProvider(mp),
 			),
+			method: http.MethodGet,
+		},
+		{
+			name: "no body default",
+			handler: NewHandler(
+				http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}),
+				"test_handler",
+				WithTracerProvider(tp),
+				WithMeterProvider(mp),
+			),
+			method: http.MethodGet,
+		},
+		{
+			name: "no body with read events",
+			handler: NewHandler(
+				http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}),
+				"test_handler",
+				WithTracerProvider(tp),
+				WithMeterProvider(mp),
+				WithMessageEvents(ReadEvents),
+			),
+			method: http.MethodGet,
+		},
+		{
+			name: "with body and read events",
+			handler: NewHandler(
+				http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+				}),
+				"test_handler",
+				WithTracerProvider(tp),
+				WithMeterProvider(mp),
+				WithMessageEvents(ReadEvents),
+			),
+			method: http.MethodPost,
+			body:   payload,
 		},
 	} {
 		b.Run(bb.name, func(b *testing.B) {
 			rr := httptest.NewRecorder()
+			var reader *bytes.Reader
+			var reqBody io.Reader = http.NoBody
+			if bb.body != nil {
+				reader = bytes.NewReader(bb.body)
+				reqBody = reader
+			}
+
+			r, err := http.NewRequestWithContext(b.Context(), bb.method, "http://localhost/", reqBody)
+			require.NoError(b, err)
 
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
+				rr.Body.Reset()
+				if reader != nil {
+					reader.Reset(bb.body)
+				}
 				bb.handler.ServeHTTP(rr, r)
+			}
+		})
+	}
+}
+
+func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
+	tests := []struct {
+		name             string
+		option           string
+		wantRequestSize  bool
+		wantResponseSize bool
+	}{
+		{
+			name: "disabled by default",
+		},
+		{
+			name:            "request body size only",
+			option:          "http.server.request.body.size",
+			wantRequestSize: true,
+		},
+		{
+			name:             "response body size only",
+			option:           "http.server.response.body.size",
+			wantResponseSize: true,
+		},
+		{
+			name:             "both request and response body size",
+			option:           "http.server.request.body.size,http.server.response.body.size",
+			wantRequestSize:  true,
+			wantResponseSize: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.option)
+
+			reader := sdkmetric.NewManualReader()
+			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			handler := NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, err := io.Copy(io.Discard, r.Body)
+				if err != nil {
+					t.Errorf("failed to read request body: %v", err)
+					return
+				}
+
+				_, err = io.WriteString(w, "response")
+				if err != nil {
+					t.Errorf("failed to write response: %v", err)
+				}
+			}), "test", WithMeterProvider(provider))
+
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				"/",
+				strings.NewReader("request"),
+			)
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+
+			assertMetricPresence(t, rm, "http.server.request.body.size", tt.wantRequestSize)
+			assertMetricPresence(t, rm, "http.server.response.body.size", tt.wantResponseSize)
+			assertMetricPresence(t, rm, "http.server.request.duration", true)
+		})
+	}
+}
+
+func assertMetricPresence(t *testing.T, rm metricdata.ResourceMetrics, name string, want bool) {
+	t.Helper()
+
+	found := slices.ContainsFunc(rm.ScopeMetrics, func(sm metricdata.ScopeMetrics) bool {
+		return slices.ContainsFunc(sm.Metrics, func(m metricdata.Metrics) bool { return m.Name == name })
+	})
+
+	assert.Equal(t, want, found, "unexpected presence of metric %q", name)
+}
+
+func enableBodySizeMetrics(t testing.TB) {
+	t.Helper()
+	t.Setenv(
+		"OTEL_GO_X_HTTP_METRICS_OPTIN",
+		"http.server.request.body.size,http.server.response.body.size,http.client.request.body.size",
+	)
+}
+
+// TestReadEvents_BodyPresent verifies that a read event and the request body
+// size attribute are recorded when a Read() operation is executed on a valid body.
+func TestReadEvents_BodyPresent(t *testing.T) {
+	payload := []byte("payload")
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+
+	handler := NewHandler(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			buf := make([]byte, 16)
+			n, err := r.Body.Read(buf)
+			assert.NoError(t, err)
+			assert.Equal(t, len(payload), n)
+			assert.Equal(t, payload, buf[:n])
+			w.WriteHeader(http.StatusOK)
+		}),
+		"test_handler",
+		WithTracerProvider(tp),
+		WithMessageEvents(ReadEvents),
+	)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	spans := exp.GetSpans()
+	require.Len(t, spans, 1)
+
+	var readEvents int
+	for _, event := range spans[0].Events {
+		if event.Name == "read" {
+			readEvents++
+		}
+	}
+	assert.Equal(t, 1, readEvents, "expected exactly one read event for a single read call")
+	assert.Contains(t, spans[0].Attributes, attribute.Int("http.request.body.size", len(payload)))
+}
+
+func TestReadEvents_NoBody(t *testing.T) {
+	tests := []struct {
+		name string
+		body io.ReadCloser
+	}{
+		{name: "http.NoBody", body: http.NoBody},
+		{name: "nil body", body: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := tracetest.NewInMemoryExporter()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+
+			handler := NewHandler(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}),
+				"test_handler",
+				WithTracerProvider(tp),
+				WithMessageEvents(ReadEvents),
+			)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			req.Body = tc.body
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			spans := exp.GetSpans()
+			require.Len(t, spans, 1)
+
+			for _, event := range spans[0].Events {
+				assert.NotEqual(t, "read", event.Name, "expected no read events for body-less request")
 			}
 		})
 	}
