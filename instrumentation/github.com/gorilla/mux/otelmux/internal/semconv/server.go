@@ -42,6 +42,7 @@ type HTTPServer struct {
 	requestDurationHistogram  httpconv.ServerRequestDuration
 	recordRequestSize         bool
 	recordResponseSize        bool
+	methodLookup              map[string]attribute.KeyValue
 }
 
 // HTTPServerOptions configures optional HTTP server metric behavior.
@@ -54,6 +55,7 @@ func NewHTTPServer(meter metric.Meter, opts HTTPServerOptions) HTTPServer {
 	server := HTTPServer{
 		recordRequestSize:  opts.RecordRequestBodySize,
 		recordResponseSize: opts.RecordResponseBodySize,
+		methodLookup:       newMethodLookup(),
 	}
 
 	var err error
@@ -307,8 +309,11 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 // OpenTelemetry HTTP semantic conventions.
 // It returns "{method} {route}" when the request has a pattern,
 // or just "{method}" when no route is available.
-func (HTTPServer) SpanName(r *http.Request) string {
-	method := httpMethodSpanName(r.Method)
+func (n HTTPServer) SpanName(r *http.Request) string {
+	method := r.Method
+	if standardizeHTTPMethodWithLookup(method, n.methodLookup) == "_OTHER" {
+		method = "HTTP"
+	}
 
 	route := httpRoute(r.Pattern)
 	if route != "" {
@@ -317,12 +322,32 @@ func (HTTPServer) SpanName(r *http.Request) string {
 	return method
 }
 
-func (HTTPServer) method(method string) (attribute.KeyValue, attribute.KeyValue) {
+// StandardizeHTTPMethod returns the standardized HTTP method using this
+// server's configured method lookup.
+func (n HTTPServer) StandardizeHTTPMethod(method string) string {
+	return standardizeHTTPMethodWithLookup(method, n.methodLookup)
+}
+
+// SpanMethod returns the HTTP method for span naming using this server's
+// configured method lookup. Unknown methods are represented as "HTTP".
+func (n HTTPServer) SpanMethod(method string) string {
+	if n.StandardizeHTTPMethod(method) == "_OTHER" {
+		return "HTTP"
+	}
+	return method
+}
+
+func (n HTTPServer) method(method string) (attribute.KeyValue, attribute.KeyValue) {
 	if method == "" {
 		return semconv.HTTPRequestMethodOther, attribute.KeyValue{}
 	}
 
-	if attr, ok := methodLookup[method]; ok {
+	lookup := n.methodLookup
+	if lookup == nil {
+		lookup = methodLookup
+	}
+
+	if attr, ok := lookup[method]; ok {
 		return attr, attribute.KeyValue{}
 	}
 
@@ -418,7 +443,9 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 
 	attributes := slices.Grow(additionalAttributes, num)
 	attributes = append(attributes,
-		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		semconv.HTTPRequestMethodKey.String(
+			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+		),
 		n.scheme(req.TLS != nil))
 
 	if host != "" {

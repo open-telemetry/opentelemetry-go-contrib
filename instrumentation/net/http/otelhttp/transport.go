@@ -77,10 +77,15 @@ var _ http.RoundTripper = &transport{}
 //
 // These opt-in features are experimental and may change.
 //
-// The default span name is the HTTP method for standard methods
-// (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, and TRACE),
-// or "HTTP" for other methods. This can be overridden with
-// [WithSpanNameFormatter].
+// The default span name is the HTTP method for known methods
+// (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, TRACE, and QUERY),
+// or "HTTP" for other methods. The known methods can be configured using the
+// OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS environment variable, which accepts
+// a comma-separated, case-sensitive list that replaces the default methods.
+// The environment variable is read when NewTransport is called.
+// Methods not included in the configured list are treated as unknown and
+// recorded as "_OTHER" in the HTTP method attribute.
+// The span name can be overridden with [WithSpanNameFormatter].
 func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

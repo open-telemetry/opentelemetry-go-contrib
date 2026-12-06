@@ -316,6 +316,9 @@ func TestSpanName(t *testing.T) {
 		{"INVALID", "/user/:id", "/user/1", nil, "HTTP /user/:id"},
 		// Test for custom span name formatter
 		{http.MethodGet, "/user/:id", "/user/1", func(c *gin.Context) string { return c.Request.URL.Path }, "/user/1"},
+		// Test methods outside the original standard method list.
+		{"QUERY", "/user/:id", "/user/1", nil, "QUERY /user/:id"},
+		{"get", "/user/:id", "/user/1", nil, "HTTP"},
 	}
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("method: %s, route: %s, requestPath: %s", tc.method, tc.route, tc.requestPath), func(t *testing.T) {
@@ -323,9 +326,21 @@ func TestSpanName(t *testing.T) {
 
 			router := gin.New()
 			router.Use(otelgin.Middleware("foobar", otelgin.WithTracerProvider(provider), otelgin.WithSpanNameFormatter(tc.spanNameFormatter)))
-			router.Handle(tc.method, tc.route, func(*gin.Context) {})
+			if tc.method == "get" {
+				router.GET(tc.route, func(*gin.Context) {})
+			} else {
+				router.Handle(tc.method, tc.route, func(*gin.Context) {})
+			}
 
-			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), tc.method, tc.requestPath, http.NoBody))
+			router.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequestWithContext(
+					t.Context(),
+					tc.method,
+					tc.requestPath,
+					http.NoBody,
+				),
+			)
 
 			require.Len(t, sr.Ended(), 1, "should emit a span")
 			assert.Equal(t, tc.wantSpanName, sr.Ended()[0].Name(), "span name not correct")

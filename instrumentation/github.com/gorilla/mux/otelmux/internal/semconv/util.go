@@ -128,15 +128,6 @@ var defaultKnownHTTPMethods = []string{
 	"QUERY",
 }
 
-func newMethodLookup() map[string]attribute.KeyValue {
-	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
-	if !configured {
-		return methodLookupFromEnv(nil)
-	}
-
-	return methodLookupFromEnv(strings.Split(methods, ","))
-}
-
 func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
 	if methods == nil {
 		methods = defaultKnownHTTPMethods
@@ -154,15 +145,19 @@ func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
 	return lookup
 }
 
-var methodLookup = newMethodLookup()
+var defaultMethodLookup = methodLookupFromEnv(defaultKnownHTTPMethods)
 
-func httpMethodSpanName(method string) string {
-	method = strings.ToUpper(method)
-	if _, ok := methodLookup[method]; !ok {
-		return "HTTP"
+func newMethodLookup() map[string]attribute.KeyValue {
+	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
+	if !configured {
+		return defaultMethodLookup
 	}
-	return method
+
+	return methodLookupFromEnv(strings.Split(methods, ","))
 }
+
+// Retained for package-level helpers and zero-value HTTPClient/HTTPServer instances.
+var methodLookup = defaultMethodLookup
 
 func handleErr(err error) {
 	if err != nil {
@@ -171,7 +166,18 @@ func handleErr(err error) {
 }
 
 func standardizeHTTPMethod(method string) string {
-	if _, ok := methodLookup[method]; ok {
+	return standardizeHTTPMethodWithLookup(method, methodLookup)
+}
+
+func standardizeHTTPMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) string {
+	if lookup == nil {
+		lookup = methodLookup
+	}
+
+	if _, ok := lookup[method]; ok {
 		return method
 	}
 	return "_OTHER"
@@ -185,6 +191,15 @@ func StandardizeHTTPMethod(method string) string {
 
 // SpanMethod returns method if it is a known HTTP method, or "HTTP" otherwise.
 func SpanMethod(method string) string {
+	std := standardizeHTTPMethod(method)
+	if std == "_OTHER" {
+		return "HTTP"
+	}
+	return std
+}
+
+func httpMethodSpanName(method string) string {
+	method = strings.ToUpper(method)
 	std := standardizeHTTPMethod(method)
 	if std == "_OTHER" {
 		return "HTTP"

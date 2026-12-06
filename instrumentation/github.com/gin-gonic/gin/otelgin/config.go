@@ -7,10 +7,9 @@ package otelgin
 
 import (
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin/internal/semconv"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
@@ -31,16 +30,7 @@ type config struct {
 
 // defaultSpanNameFormatter is the default span name formatter.
 var defaultSpanNameFormatter SpanNameFormatter = func(c *gin.Context) string {
-	method := strings.ToUpper(c.Request.Method)
-	if !slices.Contains([]string{
-		http.MethodGet, http.MethodHead,
-		http.MethodPost, http.MethodPut,
-		http.MethodPatch, http.MethodDelete,
-		http.MethodConnect, http.MethodOptions,
-		http.MethodTrace,
-	}, method) {
-		method = "HTTP"
-	}
+	method := semconv.SpanMethod(c.Request.Method)
 
 	if path := c.FullPath(); path != "" {
 		return method + " " + path

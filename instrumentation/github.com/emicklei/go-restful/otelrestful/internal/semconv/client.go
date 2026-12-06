@@ -32,6 +32,7 @@ type HTTPClient struct {
 	activeRequests        httpconv.ClientActiveRequests
 	recordRequestBodySize bool
 	recordURLScheme       bool
+	methodLookup          map[string]attribute.KeyValue
 }
 
 // HTTPClientOptions configures optional HTTP client metric behavior.
@@ -44,6 +45,7 @@ func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
 	client := HTTPClient{
 		recordRequestBodySize: opts.RecordRequestBodySize,
 		recordURLScheme:       opts.RecordURLScheme,
+		methodLookup:          newMethodLookup(),
 	}
 
 	if opts.RecordRequestBodySize {
@@ -77,8 +79,12 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 
 // SpanName returns the span name for an HTTP request made by a client
 // following the OpenTelemetry HTTP semantic conventions.
-func (HTTPClient) SpanName(req *http.Request) string {
-	return httpMethodSpanName(req.Method)
+func (n HTTPClient) SpanName(req *http.Request) string {
+	method := strings.ToUpper(req.Method)
+	if standardizeHTTPMethodWithLookup(method, n.methodLookup) == "_OTHER" {
+		return "HTTP"
+	}
+	return method
 }
 
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
@@ -279,12 +285,17 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	return attrs
 }
 
-func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue) {
+func (n HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue) {
 	if method == "" {
 		return semconv.HTTPRequestMethodOther, attribute.KeyValue{}
 	}
 
-	if attr, ok := methodLookup[method]; ok {
+	lookup := n.methodLookup
+	if lookup == nil {
+		lookup = methodLookup
+	}
+
+	if attr, ok := lookup[method]; ok {
 		return attr, attribute.KeyValue{}
 	}
 
@@ -343,7 +354,9 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 	attributes := slices.Grow(additionalAttributes, num)
 	attributes = append(
 		attributes,
-		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		semconv.HTTPRequestMethodKey.String(
+			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+		),
 		semconv.ServerAddress(requestHost),
 	)
 	if n.recordURLScheme {
@@ -451,12 +464,15 @@ func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts Metri
 // request.
 func (n HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
 	requestHost, port, scheme := effectiveRequestHostPort(req)
+
 	// The constant capacity keeps the slice off the heap when there are no
 	// additional attributes.
 	attributes := append(make([]attribute.KeyValue, 0, 4), additionalAttributes...)
 	attributes = append(
 		attributes,
-		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		semconv.HTTPRequestMethodKey.String(
+			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+		),
 		semconv.ServerAddress(requestHost),
 	)
 	if port > 0 {
