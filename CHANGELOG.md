@@ -12,6 +12,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
+- Set the span status to `Error` and the `error.type` attribute when the handler returns an error in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-lambda-go/otellambda`, unless the application already set the span status or recorded an HTTP response status code below 500. (#10355)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
@@ -130,7 +131,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Release active and completed span state and ignore subsequent `OnStart` and `OnEnd` calls on `SpanProcessor.Shutdown` in `go.opentelemetry.io/contrib/zpages`. (#10416)
 - Use relative query links in the tracez summary table of `go.opentelemetry.io/contrib/zpages` so links work when the handler is mounted on custom paths. (#10414)
 - Bound Azure VM metadata requests to ten seconds and reject responses over 1 MiB in `go.opentelemetry.io/contrib/detectors/azure/azurevm`. (#10299)
-- Set the span status to `Error` and the `error.type` attribute when the handler returns an error in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-lambda-go/otellambda`, unless the application already set the span status or recorded an HTTP response status code below 500. (#10355)
 - Fix response body size accounting for copies through `ReadFrom` in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`. (#10317)
 - Trim whitespace around every semicolon-separated part of the `X-Amzn-Trace-Id` header in `go.opentelemetry.io/contrib/propagators/aws/xray`, so a space before a non-final field such as `Parent` no longer drops the trace context. (#10336)
 - Send the `Metadata` header as `true` instead of `True` in `go.opentelemetry.io/contrib/detectors/azure/azurevm`, as the Azure Instance Metadata Service rejects requests with `True`. (#10264)
