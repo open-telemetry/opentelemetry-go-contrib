@@ -21,8 +21,6 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
-	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
-	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go/logging"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -34,9 +32,7 @@ var (
 	newIMDSClient     = func(cfg aws.Config, optFns ...func(*imds.Options)) client {
 		return imds.NewFromConfig(cfg, optFns...)
 	}
-	newTagsClient = func(cfg aws.Config, optFns ...func(*awsec2.Options)) awsec2.DescribeTagsAPIClient {
-		return awsec2.NewFromConfig(cfg, optFns...)
-	}
+	newTagsClient = newTagsClientFromConfig
 )
 
 const tagAttributePrefix = "ec2.tag."
@@ -55,7 +51,7 @@ type resourceDetector struct {
 	c  client
 	// tc is the EC2 API client used to describe instance tags. It is only
 	// created when tags are requested through WithDescribeTags.
-	tc awsec2.DescribeTagsAPIClient
+	tc describeTagsAPI
 }
 
 // compile time assertion that imds.Client implements client.
@@ -217,33 +213,34 @@ func (detector *resourceDetector) describeTags(ctx context.Context, region, inst
 	}
 
 	var attrs []attribute.KeyValue
-	pages := awsec2.NewDescribeTagsPaginator(tc, &awsec2.DescribeTagsInput{
-		Filters: []ec2types.Filter{
-			{Name: aws.String("resource-id"), Values: []string{instanceID}},
-			{Name: aws.String("resource-type"), Values: []string{string(ec2types.ResourceTypeInstance)}},
-		},
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	var token string
+	for {
+		page, err := tc.DescribeTags(ctx, instanceID, token)
 		if err != nil {
 			return attrs, err
 		}
-		for _, tag := range page.Tags {
-			if tag.Key == nil || tag.Value == nil {
+		for _, t := range page.Tags {
+			if t.Key == nil || t.Value == nil {
 				continue
 			}
-			key := *tag.Key
+			key := *t.Key
 			if slices.ContainsFunc(detector.cfg.describeTagPatterns, func(re *regexp.Regexp) bool {
 				return re != nil && re.MatchString(key)
 			}) {
-				attrs = append(attrs, attribute.String(tagAttributePrefix+key, *tag.Value))
+				attrs = append(attrs, attribute.String(tagAttributePrefix+key, *t.Value))
 			}
 		}
+		if page.NextToken == "" {
+			return attrs, nil
+		}
+		if page.NextToken == token {
+			return attrs, errors.New("next token did not change")
+		}
+		token = page.NextToken
 	}
-	return attrs, nil
 }
 
-func (detector *resourceDetector) getTagsClient(ctx context.Context, region string) (awsec2.DescribeTagsAPIClient, error) {
+func (detector *resourceDetector) getTagsClient(ctx context.Context, region string) (describeTagsAPI, error) {
 	detector.mu.Lock()
 	defer detector.mu.Unlock()
 	if detector.tc != nil {
@@ -257,9 +254,7 @@ func (detector *resourceDetector) getTagsClient(ctx context.Context, region stri
 	if err != nil {
 		return nil, err
 	}
-	detector.tc = newTagsClient(cfg, func(o *awsec2.Options) {
-		o.Region = region
-	})
+	detector.tc = newTagsClient(cfg, region)
 	return detector.tc, nil
 }
 
@@ -290,6 +285,12 @@ func loadConfig(ctx context.Context, c config, extra ...func(*awsconfig.LoadOpti
 	}
 
 	var optFns []func(*awsconfig.LoadOptions) error
+	if c.maxAttempts != nil {
+		// Clients that copy the retry limit from the config, as the STS client
+		// of an assume-role profile does, would otherwise take it from
+		// AWS_MAX_ATTEMPTS or the shared config instead of the option.
+		optFns = append(optFns, awsconfig.WithRetryMaxAttempts(*c.maxAttempts))
+	}
 	if c.logger != nil {
 		optFns = append(optFns, awsconfig.WithLogger(c.logger))
 	}
