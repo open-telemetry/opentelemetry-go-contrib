@@ -146,6 +146,34 @@ func TestPropagator(t *testing.T) {
 			wantErr: true,
 			errMsg:  "unknown propagator",
 		},
+		{
+			name: "unsupported ottrace additional property",
+			cfg: &Propagator{
+				Composite: []TextMapPropagator{
+					{
+						AdditionalProperties: map[string]any{
+							"ottrace": map[string]any{},
+						},
+					},
+				},
+			},
+			wantErr: true,
+			errMsg:  "ottrace propagator is no longer supported",
+		},
+		{
+			name: "unsupported ottrace additional property with null value",
+			cfg: &Propagator{
+				Composite: []TextMapPropagator{
+					{
+						AdditionalProperties: map[string]any{
+							"ottrace": nil,
+						},
+					},
+				},
+			},
+			wantErr: true,
+			errMsg:  "ottrace propagator is no longer supported",
+		},
 	}
 
 	for _, tt := range tests {
