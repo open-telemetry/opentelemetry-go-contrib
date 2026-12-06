@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"cloud.google.com/go/compute/metadata"
 	"go.opentelemetry.io/otel/attribute"
@@ -269,6 +270,9 @@ func (r *resourceBuilder) addZoneOrRegion(ctx context.Context, detect func(conte
 		switch locType {
 		case internal.Zone:
 			r.attrs = append(r.attrs, semconv.CloudAvailabilityZone(v))
+			if region, ok := regionFromZone(v); ok {
+				r.attrs = append(r.attrs, semconv.CloudRegion(region))
+			}
 		case internal.Region:
 			r.attrs = append(r.attrs, semconv.CloudRegion(v))
 		default:
@@ -277,6 +281,24 @@ func (r *resourceBuilder) addZoneOrRegion(ctx context.Context, detect func(conte
 	} else {
 		r.errs = append(r.errs, err)
 	}
+}
+
+// regionFromZone derives the GCP region from a zone name (for example,
+// "us-central1-c" -> "us-central1" or "us-west4-ai2b" -> "us-west4")
+// by stripping the trailing "-<zone>" suffix.
+func regionFromZone(zone string) (string, bool) {
+	idx := strings.LastIndexByte(zone, '-')
+	if idx <= 0 || idx == len(zone)-1 {
+		return "", false
+	}
+	region := zone[:idx]
+	if !strings.ContainsRune(region, '-') ||
+		strings.HasPrefix(region, "-") ||
+		strings.HasSuffix(region, "-") ||
+		strings.Contains(region, "--") {
+		return "", false
+	}
+	return region, true
 }
 
 func (r *resourceBuilder) addManagedInstanceGroup(ctx context.Context, detect func(context.Context) (internal.ManagedInstanceGroup, error)) {

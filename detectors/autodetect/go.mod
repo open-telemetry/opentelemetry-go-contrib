@@ -4,35 +4,35 @@ go 1.26.0
 
 require (
 	github.com/stretchr/testify v1.12.1
-	go.opentelemetry.io/contrib/detectors/akamai v0.19.0
-	go.opentelemetry.io/contrib/detectors/alibaba/ecs v0.19.0
-	go.opentelemetry.io/contrib/detectors/aws/ec2/v2 v2.6.0
-	go.opentelemetry.io/contrib/detectors/aws/ecs v1.47.0
-	go.opentelemetry.io/contrib/detectors/aws/eks v1.47.0
-	go.opentelemetry.io/contrib/detectors/aws/elasticbeanstalk v0.19.0
-	go.opentelemetry.io/contrib/detectors/aws/lambda v0.72.0
-	go.opentelemetry.io/contrib/detectors/azure/azureaks v0.19.0
-	go.opentelemetry.io/contrib/detectors/azure/azurecontainerapps v0.19.0
-	go.opentelemetry.io/contrib/detectors/azure/azurevm v0.19.0
-	go.opentelemetry.io/contrib/detectors/consul v0.19.0
-	go.opentelemetry.io/contrib/detectors/digitalocean v0.19.0
-	go.opentelemetry.io/contrib/detectors/docker v0.19.0
-	go.opentelemetry.io/contrib/detectors/dynatrace v0.19.0
-	go.opentelemetry.io/contrib/detectors/gcp v1.47.0
-	go.opentelemetry.io/contrib/detectors/heroku v0.19.0
-	go.opentelemetry.io/contrib/detectors/hetzner v0.19.0
-	go.opentelemetry.io/contrib/detectors/ibmcloud/classic v0.19.0
-	go.opentelemetry.io/contrib/detectors/ibmcloud/vpc v0.19.0
-	go.opentelemetry.io/contrib/detectors/k8sapi v0.19.0
-	go.opentelemetry.io/contrib/detectors/kubeadm v0.19.0
-	go.opentelemetry.io/contrib/detectors/openshift v0.19.0
-	go.opentelemetry.io/contrib/detectors/openstack/nova v0.19.0
-	go.opentelemetry.io/contrib/detectors/scaleway v0.19.0
-	go.opentelemetry.io/contrib/detectors/tencent/cvm v0.19.0
-	go.opentelemetry.io/contrib/detectors/upcloud v0.19.0
-	go.opentelemetry.io/contrib/detectors/vultr v0.19.0
-	go.opentelemetry.io/otel v1.47.1-0.20261202151517-d97797f79768
-	go.opentelemetry.io/otel/sdk v1.47.1-0.20261119094326-34915e1fc1ec
+	go.opentelemetry.io/contrib/detectors/akamai v0.20.0
+	go.opentelemetry.io/contrib/detectors/alibaba/ecs v0.20.0
+	go.opentelemetry.io/contrib/detectors/aws/ec2/v2 v2.7.0
+	go.opentelemetry.io/contrib/detectors/aws/ecs v1.48.0
+	go.opentelemetry.io/contrib/detectors/aws/eks v1.48.0
+	go.opentelemetry.io/contrib/detectors/aws/elasticbeanstalk v0.20.0
+	go.opentelemetry.io/contrib/detectors/aws/lambda v0.73.0
+	go.opentelemetry.io/contrib/detectors/azure/azureaks v0.20.0
+	go.opentelemetry.io/contrib/detectors/azure/azurecontainerapps v0.20.0
+	go.opentelemetry.io/contrib/detectors/azure/azurevm v0.20.0
+	go.opentelemetry.io/contrib/detectors/consul v0.20.0
+	go.opentelemetry.io/contrib/detectors/digitalocean v0.20.0
+	go.opentelemetry.io/contrib/detectors/docker v0.20.0
+	go.opentelemetry.io/contrib/detectors/dynatrace v0.20.0
+	go.opentelemetry.io/contrib/detectors/gcp v1.48.0
+	go.opentelemetry.io/contrib/detectors/heroku v0.20.0
+	go.opentelemetry.io/contrib/detectors/hetzner v0.20.0
+	go.opentelemetry.io/contrib/detectors/ibmcloud/classic v0.20.0
+	go.opentelemetry.io/contrib/detectors/ibmcloud/vpc v0.20.0
+	go.opentelemetry.io/contrib/detectors/k8sapi v0.20.0
+	go.opentelemetry.io/contrib/detectors/kubeadm v0.20.0
+	go.opentelemetry.io/contrib/detectors/openshift v0.20.0
+	go.opentelemetry.io/contrib/detectors/openstack/nova v0.20.0
+	go.opentelemetry.io/contrib/detectors/scaleway v0.20.0
+	go.opentelemetry.io/contrib/detectors/tencent/cvm v0.20.0
+	go.opentelemetry.io/contrib/detectors/upcloud v0.20.0
+	go.opentelemetry.io/contrib/detectors/vultr v0.20.0
+	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
 )
 
 require (
@@ -117,13 +117,13 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
-	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
-	go.opentelemetry.io/otel/log v1.47.1-0.20261119094326-34915e1fc1ec // indirect
-	go.opentelemetry.io/otel/metric v1.47.1-0.20261119094326-34915e1fc1ec // indirect
-	go.opentelemetry.io/otel/trace v1.47.1-0.20261119094326-34915e1fc1ec // indirect
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 // indirect
+	go.opentelemetry.io/otel/log v1.48.0 // indirect
+	go.opentelemetry.io/otel/metric v1.48.0 // indirect
+	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
+	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
@@ -138,7 +138,7 @@ require (
 	k8s.io/client-go v0.37.3 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098 // indirect
-	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab // indirect
+	k8s.io/utils v0.0.0-20261203222508-229abab9d2c4 // indirect
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
