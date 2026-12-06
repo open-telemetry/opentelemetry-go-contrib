@@ -4,4 +4,4 @@
 package opencensus
 
 // Version is the current release version of the OpenCensus propagator.
-const Version = "0.72.0"
+const Version = "0.73.0"
