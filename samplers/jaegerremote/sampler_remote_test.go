@@ -724,6 +724,50 @@ func TestHTTPSamplingStrategyFetcherPreservesQuery(t *testing.T) {
 	}
 }
 
+func TestDefaultSamplingStrategyFetcher_ResponseBodySizeLimit(t *testing.T) {
+	// Override the limit to 1 byte so any multi-byte response body exceeds it.
+	orig := maxResponseBodySize
+	maxResponseBodySize = 1
+	t.Cleanup(func() { maxResponseBodySize = orig })
+
+	// largeBody is larger than the 1-byte limit.
+	largeBody := []byte("xx")
+
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+	}{
+		{
+			name:        "success response body too large",
+			status:      http.StatusOK,
+			contentType: "application/json",
+		},
+		{
+			name:        "error response body too large",
+			status:      http.StatusServiceUnavailable,
+			contentType: "text/plain",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(largeBody)
+			}))
+			t.Cleanup(srv.Close)
+
+			fetcher := newHTTPSamplingStrategyFetcher(srv.URL)
+			_, err := fetcher.Fetch("client app")
+			assert.ErrorContains(t, err, "response body too large: exceeded 1 bytes")
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestEnvVarSettingForNewTracer(t *testing.T) {
 	type testConfig struct {
 		samplingServerURL       string

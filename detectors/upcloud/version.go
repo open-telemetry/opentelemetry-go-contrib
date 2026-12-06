@@ -4,4 +4,4 @@
 package upcloud
 
 // Version is the current release version of the UpCloud resource detector.
-const Version = "0.19.0"
+const Version = "0.20.0"
