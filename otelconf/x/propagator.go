@@ -36,6 +36,9 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		if propagator.Jaeger != nil {
 			names["jaeger"] = struct{}{}
 		}
+		if _, exists := propagator.AdditionalProperties["ottrace"]; exists {
+			return nil, newErrInvalid("ottrace propagator is no longer supported")
+		}
 		if propagator.Tracecontext != nil {
 			names["tracecontext"] = struct{}{}
 		}
