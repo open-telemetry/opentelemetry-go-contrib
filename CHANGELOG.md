@@ -117,7 +117,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
   v1.48.0 is the final planned release of this module.
   Migrate to native OpenTelemetry APIs and SDKs with W3C Trace Context and W3C Baggage propagation. (#10047)
 
-<!-- markdownlint-enable MD024 -->
 ### Fixed
 
 - ⚠️ **Breaking Change:** Omit `http.route` when no route template is available in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`.
@@ -193,12 +192,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 - Remove the deprecated runtime metrics and the `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` environment variable in `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10060)
 - Remove support for the `rpc/old` and `rpc/dup` values of `OTEL_SEMCONV_STABILITY_OPT_IN` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#9908)
-- Remove the exported `Transport` type from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use the `http.RoundTripper` returned by `NewTransport` instead. (#9955)
-- Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
-<!-- markdownlint-enable MD024 -->
-
-<!-- Released section -->
-<!-- Don't change this section unless doing release -->
 - Remove the exported `Transport` type from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
   `NewTransport` now returns `http.RoundTripper`. Use that interface in declarations and function signatures. (#9955)
 
