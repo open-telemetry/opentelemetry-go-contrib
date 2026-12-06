@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -20,6 +22,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	pb "google.golang.org/grpc/interop/grpc_testing"
+	"google.golang.org/grpc/resolver"
+	"google.golang.org/grpc/resolver/manual"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -93,10 +97,44 @@ func assertDialTargetAddr(t *testing.T, spans []sdktrace.ReadOnlySpan) {
 	}
 }
 
+// assertMetricDialTargetAddr asserts every rpc.client.call.duration data point
+// carries the dial target's address and port.
+func assertMetricDialTargetAddr(t *testing.T, reader sdkmetric.Reader) {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+
+	var dps []metricdata.HistogramDataPoint[float64]
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "rpc.client.call.duration" {
+				continue
+			}
+			hist, ok := m.Data.(metricdata.Histogram[float64])
+			require.True(t, ok, "unexpected data type %T", m.Data)
+			dps = append(dps, hist.DataPoints...)
+		}
+	}
+	require.NotEmpty(t, dps, "no rpc.client.call.duration data points")
+	for _, dp := range dps {
+		addr, ok := dp.Attributes.Value(semconv.ServerAddressKey)
+		assert.True(t, ok, "server.address missing")
+		assert.Equal(t, wantAddress, addr.AsString())
+		port, ok := dp.Attributes.Value(semconv.ServerPortKey)
+		assert.True(t, ok, "server.port missing")
+		assert.Equal(t, int64(wantPort), port.AsInt64())
+	}
+}
+
 func TestNewClientOptionsDialTarget(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		sr, tp := newRecorder()
-		client := newBufconnClient(t, otelgrpc.NewClientOptions(otelgrpc.WithTracerProvider(tp)))
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		client := newBufconnClient(t, otelgrpc.NewClientOptions(
+			otelgrpc.WithTracerProvider(tp),
+			otelgrpc.WithMeterProvider(mp),
+		))
 
 		test.DoEmptyUnaryCall(t.Context(), client)
 		test.DoServerStreaming(t.Context(), client)
@@ -104,6 +142,7 @@ func TestNewClientOptionsDialTarget(t *testing.T) {
 		spans := clientSpans(sr)
 		require.Len(t, spans, 2)
 		assertDialTargetAddr(t, spans)
+		assertMetricDialTargetAddr(t, reader)
 	})
 
 	t.Run("connection failure", func(t *testing.T) {
@@ -111,7 +150,12 @@ func TestNewClientOptionsDialTarget(t *testing.T) {
 		refuse := func(context.Context, string) (net.Conn, error) {
 			return nil, errors.New("connection refused")
 		}
-		client := newClient(t, refuse, otelgrpc.NewClientOptions(otelgrpc.WithTracerProvider(tp)))
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		client := newClient(t, refuse, otelgrpc.NewClientOptions(
+			otelgrpc.WithTracerProvider(tp),
+			otelgrpc.WithMeterProvider(mp),
+		))
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -119,6 +163,41 @@ func TestNewClientOptionsDialTarget(t *testing.T) {
 		require.Error(t, err)
 
 		assertDialTargetAddr(t, clientSpans(sr))
+		assertMetricDialTargetAddr(t, reader)
+	})
+
+	t.Run("resolver error", func(t *testing.T) {
+		sr, tp := newRecorder()
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+		// The resolver fails on its first resolution, so no address is ever
+		// produced and no connection is attempted.
+		r := manual.NewBuilderWithScheme("otelgrpc-test")
+		r.BuildCallback = func(_ resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) {
+			cc.ReportError(errors.New("resolution failed"))
+		}
+
+		opts := append(otelgrpc.NewClientOptions(
+			otelgrpc.WithTracerProvider(tp),
+			otelgrpc.WithMeterProvider(mp),
+		),
+			grpc.WithResolvers(r),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+		conn, err := grpc.NewClient("otelgrpc-test:///myservice.example:443", opts...)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err = pb.NewTestServiceClient(conn).EmptyCall(ctx, &pb.Empty{})
+		require.ErrorContains(t, err, "resolution failed")
+
+		spans := clientSpans(sr)
+		require.Len(t, spans, 1)
+		assertDialTargetAddr(t, spans)
+		assertMetricDialTargetAddr(t, reader)
 	})
 }
 
