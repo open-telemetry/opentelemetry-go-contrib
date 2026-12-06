@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- Support configuring known HTTP methods using the `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` environment variable in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`, and `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. The configured list replaces the defaults, matching is case-sensitive, and `QUERY` is included by default. With the default configuration, lowercase methods in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` produce `HTTP <route>` span names and `_OTHER` method attributes. (#10369)
+
 ### Fixed
 
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
@@ -95,7 +99,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Remove the deprecation notice from `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#9881)
 - Preserve unknown custom component configuration during JSON and YAML unmarshalling in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`. (#9982)
 - Add `ReadFrom` support to the internal response writer wrapper template shared by `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` and `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` to track copied bytes and the last non-nil error. (#9804)
-- Support configuring known HTTP methods using the `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` environment variable in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`, and `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. The configured list replaces the defaults, matching is case-sensitive, and `QUERY` is included by default. With the default configuration, lowercase methods in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` produce `HTTP <route>` span names and `_OTHER` method attributes. (#10369)
 - Format the default server span name in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful` as `{method} {http.route}` when a route matches and `{method}` when no route matches, following the HTTP semantic conventions. (#10053)
 - Record HTTP error status codes as `error.type` for client metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10358)
 - Updated `example/dice` app based on updated specifications for the reference application. (#8099)
