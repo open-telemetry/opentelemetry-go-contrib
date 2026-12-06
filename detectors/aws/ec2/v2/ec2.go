@@ -118,6 +118,13 @@ func WithIMDSTags(patterns ...*regexp.Regexp) Option {
 // "ec2:DescribeTags" action. Unlike [WithIMDSTags], this does not require
 // access to tags in instance metadata to be enabled. Tags are not read if no
 // patterns are provided.
+//
+// The request goes to the EC2 endpoint of the region of the instance, in the
+// FIPS or dual-stack variant if the AWS SDK configuration enables it. A base
+// endpoint overrides it, either from AWS_ENDPOINT_URL_EC2 and the EC2 entry of
+// the services section of the shared config, or from AWS_ENDPOINT_URL and the
+// endpoint_url of the profile. A FIPS or dual-stack setting together with a
+// custom endpoint is an error, as it is for the AWS SDK.
 func WithDescribeTags(patterns ...*regexp.Regexp) Option {
 	return optionFunc(func(c *config) {
 		c.describeTagPatterns = patterns

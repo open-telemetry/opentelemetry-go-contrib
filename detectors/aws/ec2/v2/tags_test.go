@@ -4,12 +4,16 @@
 package ec2
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,6 +22,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
@@ -271,21 +277,238 @@ func TestTagsClientRetries(t *testing.T) {
 	})
 }
 
+// endpointURL returns the URL of a host with the given scheme.
+func endpointURL(scheme, host string) string {
+	return (&url.URL{Scheme: scheme, Host: host}).String()
+}
+
+// TestTagsClientEndpoint checks the endpoints against the ones that the EC2
+// service client of the AWS SDK resolves for each partition and variant.
 func TestTagsClientEndpoint(t *testing.T) {
-	for region, wantHost := range map[string]string{
-		"us-west-2":       "ec2.us-west-2.amazonaws.com",
-		"cn-north-1":      "ec2.cn-north-1.amazonaws.com.cn",
-		"us-iso-east-1":   "ec2.us-iso-east-1.c2s.ic.gov",
-		"us-isob-east-1":  "ec2.us-isob-east-1.sc2s.sgov.gov",
-		"eu-isoe-west-1":  "ec2.eu-isoe-west-1.cloud.adc-e.uk",
-		"us-isof-south-1": "ec2.us-isof-south-1.csp.hci.ic.gov",
+	for _, tt := range []struct {
+		region                                string
+		plain, fips, dualStack, fipsDualStack string
+	}{
+		{
+			"us-west-2",
+			"ec2.us-west-2.amazonaws.com", "ec2-fips.us-west-2.amazonaws.com",
+			"ec2.us-west-2.api.aws", "ec2-fips.us-west-2.api.aws",
+		},
+		{
+			// The GovCloud EC2 API has no separate FIPS host name.
+			"us-gov-west-1",
+			"ec2.us-gov-west-1.amazonaws.com", "ec2.us-gov-west-1.amazonaws.com",
+			"ec2.us-gov-west-1.api.aws", "ec2-fips.us-gov-west-1.api.aws",
+		},
+		{
+			"cn-north-1",
+			"ec2.cn-north-1.amazonaws.com.cn", "ec2-fips.cn-north-1.amazonaws.com.cn",
+			"ec2.cn-north-1.api.amazonwebservices.com.cn", "ec2-fips.cn-north-1.api.amazonwebservices.com.cn",
+		},
+		{
+			"eusc-de-east-1",
+			"ec2.eusc-de-east-1.amazonaws.eu", "ec2-fips.eusc-de-east-1.amazonaws.eu",
+			"ec2.eusc-de-east-1.api.amazonwebservices.eu", "ec2-fips.eusc-de-east-1.api.amazonwebservices.eu",
+		},
+		{
+			"us-iso-east-1",
+			"ec2.us-iso-east-1.c2s.ic.gov", "ec2-fips.us-iso-east-1.c2s.ic.gov",
+			"ec2.us-iso-east-1.api.aws.ic.gov", "ec2-fips.us-iso-east-1.api.aws.ic.gov",
+		},
+		{
+			"us-isob-east-1",
+			"ec2.us-isob-east-1.sc2s.sgov.gov", "ec2-fips.us-isob-east-1.sc2s.sgov.gov",
+			"ec2.us-isob-east-1.api.aws.scloud", "ec2-fips.us-isob-east-1.api.aws.scloud",
+		},
+		{
+			"eu-isoe-west-1",
+			"ec2.eu-isoe-west-1.cloud.adc-e.uk", "ec2-fips.eu-isoe-west-1.cloud.adc-e.uk",
+			"ec2.eu-isoe-west-1.api.cloud-aws.adc-e.uk", "ec2-fips.eu-isoe-west-1.api.cloud-aws.adc-e.uk",
+		},
+		{
+			"us-isof-south-1",
+			"ec2.us-isof-south-1.csp.hci.ic.gov", "ec2-fips.us-isof-south-1.csp.hci.ic.gov",
+			"ec2.us-isof-south-1.api.aws.hci.ic.gov", "ec2-fips.us-isof-south-1.api.aws.hci.ic.gov",
+		},
 	} {
-		c := newTagsClientFromConfig(aws.Config{}, region).(*tagsClient)
-		assert.Equal(t, (&url.URL{Scheme: "https", Host: wantHost}).String(), c.endpoint, region)
+		for _, v := range []struct {
+			name      string
+			fips      aws.FIPSEndpointState
+			dualState aws.DualStackEndpointState
+			want      string
+		}{
+			{"default", aws.FIPSEndpointStateUnset, aws.DualStackEndpointStateUnset, tt.plain},
+			{"disabled", aws.FIPSEndpointStateDisabled, aws.DualStackEndpointStateDisabled, tt.plain},
+			{"fips", aws.FIPSEndpointStateEnabled, aws.DualStackEndpointStateUnset, tt.fips},
+			{"dual-stack", aws.FIPSEndpointStateUnset, aws.DualStackEndpointStateEnabled, tt.dualStack},
+			{"fips and dual-stack", aws.FIPSEndpointStateEnabled, aws.DualStackEndpointStateEnabled, tt.fipsDualStack},
+		} {
+			t.Run(tt.region+"/"+v.name, func(t *testing.T) {
+				cfg := aws.Config{ConfigSources: []any{awsconfig.EnvConfig{
+					UseFIPSEndpoint:      v.fips,
+					UseDualStackEndpoint: v.dualState,
+				}}}
+				c := newTagsClientFromConfig(cfg, tt.region).(*tagsClient)
+				require.NoError(t, c.endpointErr)
+				assert.Equal(t, endpointURL("https", v.want), c.endpoint)
+			})
+		}
 	}
 
-	c := newTagsClientFromConfig(aws.Config{BaseEndpoint: aws.String("http://localhost:4566")}, "us-west-2").(*tagsClient)
-	assert.Equal(t, "http://localhost:4566", c.endpoint)
+	t.Run("no config sources", func(t *testing.T) {
+		c := newTagsClientFromConfig(aws.Config{}, "eusc-de-east-1").(*tagsClient)
+		assert.Equal(t, endpointURL("https", "ec2.eusc-de-east-1.amazonaws.eu"), c.endpoint)
+	})
+
+	t.Run("first source with a setting wins", func(t *testing.T) {
+		cfg := aws.Config{ConfigSources: []any{
+			awsconfig.EnvConfig{},
+			awsconfig.SharedConfig{UseFIPSEndpoint: aws.FIPSEndpointStateEnabled},
+			awsconfig.EnvConfig{UseFIPSEndpoint: aws.FIPSEndpointStateDisabled},
+		}}
+		c := newTagsClientFromConfig(cfg, "us-west-2").(*tagsClient)
+		assert.Equal(t, endpointURL("https", "ec2-fips.us-west-2.amazonaws.com"), c.endpoint)
+	})
+
+	t.Run("loaded config", func(t *testing.T) {
+		t.Setenv("AWS_USE_FIPS_ENDPOINT", "true")
+		t.Setenv("AWS_USE_DUALSTACK_ENDPOINT", "true")
+		t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+		t.Setenv("AWS_CONFIG_FILE", "")
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "")
+		cfg, err := loadConfig(t.Context(), config{})
+		require.NoError(t, err)
+		c := newTagsClientFromConfig(cfg, "eusc-de-east-1").(*tagsClient)
+		assert.Equal(t, endpointURL("https", "ec2-fips.eusc-de-east-1.api.amazonwebservices.eu"), c.endpoint)
+	})
+
+	t.Run("unknown regions use the default partition", func(t *testing.T) {
+		c := newTagsClientFromConfig(aws.Config{}, "xx-nowhere-1").(*tagsClient)
+		assert.Equal(t, endpointURL("https", "ec2.xx-nowhere-1.amazonaws.com"), c.endpoint)
+	})
+}
+
+func TestTagsClientBaseEndpoint(t *testing.T) {
+	local := endpointURL("http", "localhost:4566")
+	global := endpointURL("http", "global.test")
+	service := endpointURL("http", "ec2.test")
+	shared := endpointURL("http", "shared.test")
+	sharedConfig := awsconfig.SharedConfig{Services: awsconfig.Services{
+		ServiceValues: map[string]map[string]string{
+			"ec2": {"endpoint_url": shared},
+			"s3":  {"endpoint_url": endpointURL("http", "s3.test")},
+		},
+	}}
+
+	for _, tt := range []struct {
+		name    string
+		env     map[string]string
+		cfg     aws.Config
+		want    string
+		wantErr string
+	}{
+		{
+			name: "region endpoint",
+			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
+		},
+		{
+			name: "base endpoint of the config",
+			cfg:  aws.Config{BaseEndpoint: aws.String(local)},
+			want: local,
+		},
+		{
+			name: "empty base endpoint",
+			cfg:  aws.Config{BaseEndpoint: aws.String("")},
+			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
+		},
+		{
+			name: "service environment variable",
+			env:  map[string]string{"AWS_ENDPOINT_URL_EC2": service},
+			cfg:  aws.Config{ConfigSources: []any{awsconfig.EnvConfig{}}},
+			want: service,
+		},
+		{
+			name: "service environment variable wins over the global one",
+			env:  map[string]string{"AWS_ENDPOINT_URL_EC2": service, "AWS_ENDPOINT_URL": global},
+			cfg: aws.Config{
+				BaseEndpoint:  aws.String(global),
+				ConfigSources: []any{awsconfig.EnvConfig{}},
+			},
+			want: service,
+		},
+		{
+			name: "global environment variable only",
+			env:  map[string]string{"AWS_ENDPOINT_URL": global},
+			cfg: aws.Config{
+				BaseEndpoint:  aws.String(global),
+				ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig},
+			},
+			want: global,
+		},
+		{
+			name: "service of the shared config",
+			cfg:  aws.Config{ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig}},
+			want: shared,
+		},
+		{
+			name: "service of the shared config wins over the base endpoint",
+			cfg: aws.Config{
+				BaseEndpoint:  aws.String(global),
+				ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig},
+			},
+			want: shared,
+		},
+		{
+			name: "service environment variable wins over the shared config",
+			env:  map[string]string{"AWS_ENDPOINT_URL_EC2": service},
+			cfg:  aws.Config{ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig}},
+			want: service,
+		},
+		{
+			name: "ignored configured endpoints",
+			env:  map[string]string{"AWS_ENDPOINT_URL_EC2": service},
+			cfg: aws.Config{ConfigSources: []any{
+				awsconfig.EnvConfig{IgnoreConfiguredEndpoints: aws.Bool(true)}, sharedConfig,
+			}},
+			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
+		},
+		{
+			name: "fips with a base endpoint",
+			cfg: aws.Config{
+				BaseEndpoint:  aws.String(local),
+				ConfigSources: []any{awsconfig.EnvConfig{UseFIPSEndpoint: aws.FIPSEndpointStateEnabled}},
+			},
+			wantErr: "FIPS and custom endpoint",
+		},
+		{
+			name: "dual-stack with a service endpoint",
+			cfg: aws.Config{ConfigSources: []any{
+				awsconfig.EnvConfig{UseDualStackEndpoint: aws.DualStackEndpointStateEnabled}, sharedConfig,
+			}},
+			wantErr: "dual-stack and custom endpoint",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AWS_ENDPOINT_URL", "")
+			os.Unsetenv("AWS_ENDPOINT_URL")
+			t.Setenv("AWS_ENDPOINT_URL_EC2", "")
+			os.Unsetenv("AWS_ENDPOINT_URL_EC2")
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+
+			c := newTagsClientFromConfig(tt.cfg, "us-west-2").(*tagsClient)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, c.endpointErr, tt.wantErr)
+				_, err := c.DescribeTags(t.Context(), "i-1", "")
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, c.endpointErr)
+			assert.Equal(t, tt.want, c.endpoint)
+		})
+	}
 }
 
 // TestTagsClientMaxAttemptsWinsOverEnvironment covers the interaction of the
@@ -375,4 +598,304 @@ func TestDetectDescribeTagsEndToEnd(t *testing.T) {
 	assert.Empty(t, got["ec2.tag.empty"])
 	assert.Equal(t, "pay & ments", got["ec2.tag.team"])
 	assert.NotContains(t, got, attribute.Key("ec2.tag.no-value"))
+}
+
+// expectedAuthorization recomputes the SigV4 Authorization header of a request
+// that the server received, from its body and from the headers that it lists as
+// signed. The signature does not match if the payload hash of the client is not
+// the hash of the body that it sent.
+func expectedAuthorization(t *testing.T, r *http.Request, body []byte, creds aws.Credentials, region string, now time.Time) string {
+	t.Helper()
+
+	auth := r.Header.Get("Authorization")
+	_, signed, found := strings.Cut(auth, "SignedHeaders=")
+	require.True(t, found, auth)
+	signed, _, _ = strings.Cut(signed, ",")
+
+	u := url.URL{Scheme: "http", Host: r.Host, Path: r.URL.Path}
+	req, err := http.NewRequestWithContext(t.Context(), r.Method, u.String(), bytes.NewReader(body))
+	require.NoError(t, err)
+	for name := range strings.SplitSeq(signed, ";") {
+		switch name {
+		case "host", "content-length", "x-amz-date", "x-amz-security-token":
+			// Set from the request itself, or by the signer.
+		default:
+			require.NotEmpty(t, r.Header.Values(name), name)
+			req.Header[http.CanonicalHeaderKey(name)] = r.Header.Values(name)
+		}
+	}
+
+	sum := sha256.Sum256(body)
+	require.NoError(t, v4.NewSigner().SignHTTP(t.Context(), creds, req, hex.EncodeToString(sum[:]), "ec2", region, now))
+	return req.Header.Get("Authorization")
+}
+
+func TestTagsClientSignature(t *testing.T) {
+	now := time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+	creds := aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret", SessionToken: "session-token"}
+
+	var (
+		mu       sync.Mutex
+		received []*http.Request
+		bodies   [][]byte
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		mu.Lock()
+		received = append(received, r)
+		bodies = append(bodies, body)
+		mu.Unlock()
+		_, _ = io.WriteString(w, tagsPageTwo)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newTestTagsClient(t, srv)
+	c.now = func() time.Time { return now }
+
+	// The second request has a token, which changes the body.
+	for _, token := range []string{"", "token+/=2"} {
+		_, err := c.DescribeTags(t.Context(), "i-1234567890abcdef0", token)
+		require.NoError(t, err)
+	}
+
+	require.Len(t, received, 2)
+	assert.NotEqual(t, bodies[0], bodies[1])
+	for i, r := range received {
+		assert.Equal(t, "20261206T100000Z", r.Header.Get("X-Amz-Date"))
+		assert.Equal(t, creds.SessionToken, r.Header.Get("X-Amz-Security-Token"))
+		assert.Equal(t, expectedAuthorization(t, r, bodies[i], creds, "us-west-2", now), r.Header.Get("Authorization"))
+	}
+}
+
+// TestTagsClientSignatureDetectsWrongPayloadHash makes sure that the signature
+// check of TestTagsClientSignature fails for a request that was signed with
+// another payload hash.
+func TestTagsClientSignatureDetectsWrongPayloadHash(t *testing.T) {
+	now := time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+	creds := aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret"}
+	body := []byte(describeTagsBody("i-1", ""))
+
+	u := url.URL{Scheme: "http", Host: "ec2.test", Path: "/"}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, u.String(), bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+	wrong := sha256.Sum256([]byte("other"))
+	require.NoError(t, v4.NewSigner().SignHTTP(t.Context(), creds, req, hex.EncodeToString(wrong[:]), "ec2", "us-west-2", now))
+
+	received := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(body))
+	received.Host = "ec2.test"
+	received.Header = req.Header
+	assert.NotEqual(t, expectedAuthorization(t, received, body, creds, "us-west-2", now), received.Header.Get("Authorization"))
+}
+
+// trackedBody records if it was closed.
+type trackedBody struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *trackedBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+type trackedHTTPClient struct {
+	status int
+	reader io.Reader
+	body   *trackedBody
+}
+
+func (c *trackedHTTPClient) Do(*http.Request) (*http.Response, error) {
+	c.body = &trackedBody{Reader: c.reader}
+	return &http.Response{StatusCode: c.status, Body: c.body, Header: http.Header{}}, nil
+}
+
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestTagsClientClosesResponseBody(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		status  int
+		reader  io.Reader
+		wantErr string
+	}{
+		{"success", http.StatusOK, strings.NewReader(tagsPageTwo), ""},
+		{"API error", http.StatusForbidden, strings.NewReader(tagsErrorBody), "UnauthorizedOperation"},
+		{"server error", http.StatusBadRequest, strings.NewReader("not xml"), "UnknownError"},
+		{"malformed body", http.StatusOK, strings.NewReader("<DescribeTagsResponse>"), "decode DescribeTags response"},
+		{"read error", http.StatusOK, errReader{errors.New("connection reset")}, "connection reset"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hc := &trackedHTTPClient{status: tt.status, reader: tt.reader}
+			c := newTagsClientFromConfig(aws.Config{
+				Credentials:  credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""),
+				HTTPClient:   hc,
+				BaseEndpoint: aws.String(endpointURL("http", "ec2.test")),
+				Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
+			}, "us-west-2")
+
+			_, err := c.DescribeTags(t.Context(), "i-1", "")
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+			require.NotNil(t, hc.body)
+			assert.True(t, hc.body.closed.Load(), "response body was not closed")
+		})
+	}
+}
+
+func TestTagsClientResponseSizeCap(t *testing.T) {
+	// padded returns a valid response of exactly size bytes.
+	padded := func(size int) string {
+		const head, tail = "<DescribeTagsResponse><tagSet><item><key>k</key><value>v</value></item></tagSet>", "</DescribeTagsResponse>"
+		return head + strings.Repeat(" ", size-len(head)-len(tail)) + tail
+	}
+
+	for _, tt := range []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{"at the cap", maxTagsResponseSize, false},
+		{"over the cap", maxTagsResponseSize + 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, padded(tt.size))
+			}))
+			t.Cleanup(srv.Close)
+
+			page, err := newTestTagsClient(t, srv).DescribeTags(t.Context(), "i-1", "")
+			if tt.wantErr {
+				assert.ErrorContains(t, err, "decode DescribeTags response")
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, page.Tags, 1)
+		})
+	}
+
+	t.Run("error bodies are capped", func(t *testing.T) {
+		var read atomic.Int64
+		hc := &trackedHTTPClient{
+			status: http.StatusBadRequest,
+			reader: io.TeeReader(io.LimitReader(zeroReader{}, 4*maxTagsResponseSize), countWriter{&read}),
+		}
+		c := newTagsClientFromConfig(aws.Config{
+			Credentials:  credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""),
+			HTTPClient:   hc,
+			BaseEndpoint: aws.String(endpointURL("http", "ec2.test")),
+			Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
+		}, "us-west-2")
+		_, err := c.DescribeTags(t.Context(), "i-1", "")
+		require.Error(t, err)
+		assert.LessOrEqual(t, read.Load(), int64(maxTagsResponseSize))
+	})
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+type countWriter struct{ n *atomic.Int64 }
+
+func (w countWriter) Write(p []byte) (int, error) {
+	w.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// tokenRetryer records the retry tokens that are acquired and how they are
+// released.
+type tokenRetryer struct {
+	aws.Retryer
+
+	mu       sync.Mutex
+	acquired int
+	released []error
+	// releaseErr is returned by the release functions.
+	releaseErr error
+}
+
+func (r *tokenRetryer) GetRetryToken(context.Context, error) (func(error) error, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.acquired++
+	return func(err error) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.released = append(r.released, err)
+		return r.releaseErr
+	}, nil
+}
+
+func TestTagsClientReleasesRetryTokens(t *testing.T) {
+	newRetryer := func(attempts int) *tokenRetryer {
+		return &tokenRetryer{Retryer: retry.NewStandard(func(o *retry.StandardOptions) { o.MaxAttempts = attempts })}
+	}
+	serve := func(t *testing.T, failures int) *httptest.Server {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if int(calls.Add(1)) <= failures {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, tagsPageTwo)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	with := func(r *tokenRetryer) func(*aws.Config) {
+		return func(cfg *aws.Config) { cfg.Retryer = func() aws.Retryer { return r } }
+	}
+
+	t.Run("released without an error after a success", func(t *testing.T) {
+		r := newRetryer(3)
+		_, err := newTestTagsClient(t, serve(t, 1), with(r)).DescribeTags(t.Context(), "i-1", "")
+		require.NoError(t, err)
+		assert.Equal(t, 1, r.acquired)
+		assert.Equal(t, []error{nil}, r.released)
+	})
+
+	t.Run("released with the error after a failure", func(t *testing.T) {
+		r := newRetryer(3)
+		_, err := newTestTagsClient(t, serve(t, 10), with(r)).DescribeTags(t.Context(), "i-1", "")
+		require.Error(t, err)
+		assert.Equal(t, 2, r.acquired)
+		require.Len(t, r.released, 2)
+		for _, releaseErr := range r.released {
+			var apiErr smithy.APIError
+			assert.ErrorAs(t, releaseErr, &apiErr)
+		}
+	})
+
+	t.Run("no token without a retry", func(t *testing.T) {
+		r := newRetryer(3)
+		_, err := newTestTagsClient(t, serve(t, 0), with(r)).DescribeTags(t.Context(), "i-1", "")
+		require.NoError(t, err)
+		assert.Zero(t, r.acquired)
+		assert.Empty(t, r.released)
+	})
+
+	t.Run("release error after a failure is returned", func(t *testing.T) {
+		r := newRetryer(3)
+		r.releaseErr = errors.New("quota")
+		_, err := newTestTagsClient(t, serve(t, 10), with(r)).DescribeTags(t.Context(), "i-1", "")
+		assert.ErrorContains(t, err, "failed to release retry token")
+		assert.Equal(t, 1, r.acquired)
+	})
+
+	t.Run("release error after a success is ignored", func(t *testing.T) {
+		r := newRetryer(3)
+		r.releaseErr = errors.New("quota")
+		_, err := newTestTagsClient(t, serve(t, 1), with(r)).DescribeTags(t.Context(), "i-1", "")
+		assert.NoError(t, err)
+	})
 }
