@@ -13,8 +13,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	oteltrace "go.opentelemetry.io/otel/trace"
-
-	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin/internal/semconv"
 )
 
 type config struct {
@@ -30,14 +28,16 @@ type config struct {
 }
 
 // defaultSpanNameFormatter is the default span name formatter.
-var defaultSpanNameFormatter SpanNameFormatter = func(c *gin.Context) string {
-	method := semconv.SpanMethod(c.Request.Method)
+func defaultSpanNameFormatter(spanMethod func(string) string) SpanNameFormatter {
+	return func(c *gin.Context) string {
+		method := spanMethod(c.Request.Method)
 
-	if path := c.FullPath(); path != "" {
-		return method + " " + path
+		if path := c.FullPath(); path != "" {
+			return method + " " + path
+		}
+
+		return method
 	}
-
-	return method
 }
 
 // Filter is a predicate used to determine whether a given http.request should

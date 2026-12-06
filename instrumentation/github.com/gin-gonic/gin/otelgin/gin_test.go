@@ -295,37 +295,61 @@ func TestSpanName(t *testing.T) {
 	)
 
 	testCases := []struct {
-		method            string
-		route             string
-		requestPath       string
-		spanNameFormatter otelgin.SpanNameFormatter
-		wantSpanName      string
+		method               string
+		route                string
+		requestPath          string
+		spanNameFormatter    otelgin.SpanNameFormatter
+		knownMethods         string
+		overrideKnownMethods bool
+		wantSpanName         string
 	}{
-		// Test for standard methods
-		{http.MethodGet, "/user/:id", "/user/1", nil, "GET /user/:id"},
-		{http.MethodPost, "/user/:id", "/user/1", nil, "POST /user/:id"},
-		{http.MethodPut, "/user/:id", "/user/1", nil, "PUT /user/:id"},
-		{http.MethodPatch, "/user/:id", "/user/1", nil, "PATCH /user/:id"},
-		{http.MethodDelete, "/user/:id", "/user/1", nil, "DELETE /user/:id"},
-		{http.MethodConnect, "/user/:id", "/user/1", nil, "CONNECT /user/:id"},
-		{http.MethodOptions, "/user/:id", "/user/1", nil, "OPTIONS /user/:id"},
-		{http.MethodTrace, "/user/:id", "/user/1", nil, "TRACE /user/:id"},
-		// Test for no route
-		{http.MethodGet, "", "/user/1", nil, "GET"},
-		// Test for invalid method
-		{"INVALID", "/user/:id", "/user/1", nil, "HTTP /user/:id"},
-		// Test for custom span name formatter
-		{http.MethodGet, "/user/:id", "/user/1", func(c *gin.Context) string { return c.Request.URL.Path }, "/user/1"},
+		// Test for standard methods.
+		{http.MethodGet, "/user/:id", "/user/1", nil, "", false, "GET /user/:id"},
+		{http.MethodPost, "/user/:id", "/user/1", nil, "", false, "POST /user/:id"},
+		{http.MethodPut, "/user/:id", "/user/1", nil, "", false, "PUT /user/:id"},
+		{http.MethodPatch, "/user/:id", "/user/1", nil, "", false, "PATCH /user/:id"},
+		{http.MethodDelete, "/user/:id", "/user/1", nil, "", false, "DELETE /user/:id"},
+		{http.MethodConnect, "/user/:id", "/user/1", nil, "", false, "CONNECT /user/:id"},
+		{http.MethodOptions, "/user/:id", "/user/1", nil, "", false, "OPTIONS /user/:id"},
+		{http.MethodTrace, "/user/:id", "/user/1", nil, "", false, "TRACE /user/:id"},
+
+		// Test for no route.
+		{http.MethodGet, "", "/user/1", nil, "", false, "GET"},
+
+		// Test for invalid method.
+		{"INVALID", "/user/:id", "/user/1", nil, "", false, "HTTP /user/:id"},
+
+		// Test for custom span name formatter.
+		{http.MethodGet, "/user/:id", "/user/1", func(c *gin.Context) string {
+			return c.Request.URL.Path
+		}, "", false, "/user/1"},
+
 		// Test methods outside the original standard method list.
-		{"QUERY", "/user/:id", "/user/1", nil, "QUERY /user/:id"},
-		{"get", "/user/:id", "/user/1", nil, "HTTP"},
+		{"QUERY", "/user/:id", "/user/1", nil, "", false, "QUERY /user/:id"},
+		{"get", "/user/:id", "/user/1", nil, "", false, "HTTP"},
+
+		// Test configured HTTP methods are used in span names.
+		{"CUSTOM", "/user/:id", "/user/1", nil, "GET,CUSTOM", true, "CUSTOM /user/:id"},
+
+		// Test an empty known methods override.
+		{http.MethodGet, "/user/:id", "/user/1", nil, "", true, "HTTP /user/:id"},
 	}
+
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("method: %s, route: %s, requestPath: %s", tc.method, tc.route, tc.requestPath), func(t *testing.T) {
 			defer sr.Reset()
 
+			if tc.overrideKnownMethods {
+				t.Setenv("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", tc.knownMethods)
+			}
+
 			router := gin.New()
-			router.Use(otelgin.Middleware("foobar", otelgin.WithTracerProvider(provider), otelgin.WithSpanNameFormatter(tc.spanNameFormatter)))
+			router.Use(otelgin.Middleware(
+				"foobar",
+				otelgin.WithTracerProvider(provider),
+				otelgin.WithSpanNameFormatter(tc.spanNameFormatter),
+			))
+
 			if tc.method == "get" {
 				router.GET(tc.route, func(*gin.Context) {})
 			} else {
