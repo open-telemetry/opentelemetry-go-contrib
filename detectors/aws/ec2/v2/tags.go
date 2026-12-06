@@ -91,7 +91,7 @@ func newTagsClientFromConfig(cfg aws.Config, region string) describeTagsAPI {
 		})
 	}
 
-	endpoint := "https://ec2." + region + "." + dnsSuffix(region)
+	endpoint := (&url.URL{Scheme: "https", Host: "ec2." + region + "." + dnsSuffix(region)}).String()
 	if cfg.BaseEndpoint != nil && *cfg.BaseEndpoint != "" {
 		endpoint = *cfg.BaseEndpoint
 	}

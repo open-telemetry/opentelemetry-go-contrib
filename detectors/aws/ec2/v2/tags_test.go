@@ -151,7 +151,7 @@ func TestTagsClientErrors(t *testing.T) {
 		assert.EqualValues(t, 1, calls.Load())
 	})
 
-	t.Run("unparseable error body", func(t *testing.T) {
+	t.Run("unparsable error body", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, "not xml")
@@ -272,16 +272,16 @@ func TestTagsClientRetries(t *testing.T) {
 }
 
 func TestTagsClientEndpoint(t *testing.T) {
-	for region, want := range map[string]string{
-		"us-west-2":       "https://ec2.us-west-2.amazonaws.com",
-		"cn-north-1":      "https://ec2.cn-north-1.amazonaws.com.cn",
-		"us-iso-east-1":   "https://ec2.us-iso-east-1.c2s.ic.gov",
-		"us-isob-east-1":  "https://ec2.us-isob-east-1.sc2s.sgov.gov",
-		"eu-isoe-west-1":  "https://ec2.eu-isoe-west-1.cloud.adc-e.uk",
-		"us-isof-south-1": "https://ec2.us-isof-south-1.csp.hci.ic.gov",
+	for region, wantHost := range map[string]string{
+		"us-west-2":       "ec2.us-west-2.amazonaws.com",
+		"cn-north-1":      "ec2.cn-north-1.amazonaws.com.cn",
+		"us-iso-east-1":   "ec2.us-iso-east-1.c2s.ic.gov",
+		"us-isob-east-1":  "ec2.us-isob-east-1.sc2s.sgov.gov",
+		"eu-isoe-west-1":  "ec2.eu-isoe-west-1.cloud.adc-e.uk",
+		"us-isof-south-1": "ec2.us-isof-south-1.csp.hci.ic.gov",
 	} {
 		c := newTagsClientFromConfig(aws.Config{}, region).(*tagsClient)
-		assert.Equal(t, want, c.endpoint, region)
+		assert.Equal(t, (&url.URL{Scheme: "https", Host: wantHost}).String(), c.endpoint, region)
 	}
 
 	c := newTagsClientFromConfig(aws.Config{BaseEndpoint: aws.String("http://localhost:4566")}, "us-west-2").(*tagsClient)
