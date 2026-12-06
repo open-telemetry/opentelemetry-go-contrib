@@ -8,7 +8,6 @@ package otelgrpc
 import (
 	"context"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -97,25 +96,19 @@ func serverAddrAttrsFromCanonicalTarget(target string) []attribute.KeyValue {
 			}
 		}
 	}
-	// gRPC URI: scheme://authority/endpoint  → endpoint in Path
-	//           scheme:endpoint              → endpoint in Opaque
-	u, err := url.Parse(target)
-	if err != nil {
-		return []attribute.KeyValue{semconv.ServerAddress(target)}
-	}
-	ep := u.Path
-	if u.Scheme != "unix" && u.Scheme != "unix-abstract" {
-		// Strip the leading "/" added by url.Parse for hierarchical URIs;
-		// preserve it for unix socket paths where the slash is meaningful.
-		ep = strings.TrimPrefix(ep, "/")
-	}
-	if ep == "" {
-		ep = u.Opaque
-	}
-	if ep != "" {
-		// An endpoint without a host (e.g. ":443") identifies no server.
-		if h, _, err := net.SplitHostPort(ep); err != nil || h != "" {
-			return serverAddrAttrs(ep)
+	// Canonical targets carry an already-unescaped endpoint, so split on the
+	// fixed "scheme://authority/" prefix rather than re-parsing as a URL, which
+	// would misread "#", "?" and "%" in the endpoint.
+	if scheme, rest, ok := strings.Cut(target, "://"); ok {
+		if _, ep, ok := strings.Cut(rest, "/"); ok && ep != "" {
+			if scheme == "unix" || scheme == "unix-abstract" {
+				// Restore the leading "/" that is part of the socket path.
+				ep = "/" + ep
+			}
+			// An endpoint without a host (e.g. ":443") identifies no server.
+			if h, _, err := net.SplitHostPort(ep); err != nil || h != "" {
+				return serverAddrAttrs(ep)
+			}
 		}
 	}
 	return []attribute.KeyValue{semconv.ServerAddress(target)}

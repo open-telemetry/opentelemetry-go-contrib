@@ -25,6 +25,31 @@ func newLazyConn(t *testing.T, target string) *grpc.ClientConn {
 	return cc
 }
 
+// TestServerAddrAttrsFromEscapedDialTargets runs escaped dial targets through
+// gRPC's CanonicalTarget, which unescapes the endpoint, to pin the end result.
+func TestServerAddrAttrsFromEscapedDialTargets(t *testing.T) {
+	tests := []struct {
+		dialTarget string
+		want       []attribute.KeyValue
+	}{
+		{
+			dialTarget: "unix:///tmp/grpc%23socket",
+			want:       []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc#socket")},
+		},
+		{
+			dialTarget: "unix:///tmp/grpc%3Fsocket",
+			want:       []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc?socket")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.dialTarget, func(t *testing.T) {
+			cc := newLazyConn(t, tt.dialTarget)
+			assert.Equal(t, tt.want, serverAddrAttrsFromCanonicalTarget(cc.CanonicalTarget()))
+		})
+	}
+}
+
 func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 	cc := newLazyConn(t, "myservice.example:443")
 	want := cc.CanonicalTarget()
@@ -126,12 +151,24 @@ func TestServerAddrAttrsFromCanonicalTarget(t *testing.T) {
 			canonicalTarget: "passthrough:///[::1]:8080",
 			want:            []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(8080)},
 		},
-		// url.Parse error path: invalid percent-encoding makes url.Parse fail;
-		// too many colons cause SplitHostPort to fail first, so we reach url.Parse.
+		// Canonical targets are already unescaped, so a literal "%" is part of
+		// the endpoint and must not be decoded again.
 		{
-			name:            "invalid url escape",
+			name:            "literal percent in endpoint",
 			canonicalTarget: "dns:///example%zz.com:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("dns:///example%zz.com:443")},
+			want:            []attribute.KeyValue{semconv.ServerAddress("example%zz.com"), semconv.ServerPort(443)},
+		},
+		// Unescaped "#" and "?" in a canonical unix path are part of the path,
+		// not a URL fragment or query.
+		{
+			name:            "unix path with hash",
+			canonicalTarget: "unix:///tmp/grpc#socket",
+			want:            []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc#socket")},
+		},
+		{
+			name:            "unix path with question mark",
+			canonicalTarget: "unix:///tmp/grpc?socket",
+			want:            []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc?socket")},
 		},
 		// Fast path: bare host:port with no scheme — SplitHostPort succeeds directly.
 		{
