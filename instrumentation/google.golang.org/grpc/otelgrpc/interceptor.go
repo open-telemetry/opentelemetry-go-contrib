@@ -82,9 +82,14 @@ func newStreamClientInterceptor() grpc.StreamClientInterceptor {
 //	dns:///example.com:443          → ServerAddress("example.com"), ServerPort(443)
 //	dns://authority/example.com:443 → ServerAddress("example.com"), ServerPort(443)
 //	unix:///tmp/grpc.sock           → ServerAddress("/tmp/grpc.sock")
+//	dns:///:443                     → ServerAddress("dns:///:443")
+//
+// Per the gRPC semantic conventions, when no server address can be determined
+// from the target (e.g. an empty host), the full target is used and no port is
+// recorded.
 func serverAddrAttrsFromCanonicalTarget(target string) []attribute.KeyValue {
 	// Fast path: confirmed host:port with numeric port, no scheme involved.
-	if h, pStr, err := net.SplitHostPort(target); err == nil {
+	if h, pStr, err := net.SplitHostPort(target); err == nil && h != "" {
 		if p, err := strconv.Atoi(pStr); err == nil {
 			return []attribute.KeyValue{
 				semconv.ServerAddress(h),
@@ -108,7 +113,10 @@ func serverAddrAttrsFromCanonicalTarget(target string) []attribute.KeyValue {
 		ep = u.Opaque
 	}
 	if ep != "" {
-		return serverAddrAttrs(ep)
+		// An endpoint without a host (e.g. ":443") identifies no server.
+		if h, _, err := net.SplitHostPort(ep); err != nil || h != "" {
+			return serverAddrAttrs(ep)
+		}
 	}
 	return []attribute.KeyValue{semconv.ServerAddress(target)}
 }

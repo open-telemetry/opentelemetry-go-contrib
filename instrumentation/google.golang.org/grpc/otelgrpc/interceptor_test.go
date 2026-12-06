@@ -145,6 +145,23 @@ func TestServerAddrAttrsFromCanonicalTarget(t *testing.T) {
 			canonicalTarget: "[::1]:8080",
 			want:            []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(8080)},
 		},
+		// Empty host: no usable server address can be determined, so the
+		// semantic conventions require the full target and no port.
+		{
+			name:            "dns empty host",
+			canonicalTarget: "dns:///:443",
+			want:            []attribute.KeyValue{semconv.ServerAddress("dns:///:443")},
+		},
+		{
+			name:            "passthrough empty host",
+			canonicalTarget: "passthrough:///:443",
+			want:            []attribute.KeyValue{semconv.ServerAddress("passthrough:///:443")},
+		},
+		{
+			name:            "bare empty host",
+			canonicalTarget: ":443",
+			want:            []attribute.KeyValue{semconv.ServerAddress(":443")},
+		},
 	}
 
 	for _, tt := range tests {
