@@ -74,6 +74,7 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 		yamlConfig            []byte
 		jsonConfig            []byte
 		wantErrT              error
+		wantErrMsg            string
 		wantTextMapPropagator TextMapPropagator
 	}{
 		{
@@ -107,6 +108,20 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 			},
 		},
 		{
+			name:       "unsupported ottrace propagator",
+			jsonConfig: []byte(`{"ottrace":{}}`),
+			yamlConfig: []byte("ottrace: {}\n"),
+			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
+			wantErrMsg: "ottrace propagator is no longer supported",
+		},
+		{
+			name:       "unsupported ottrace propagator with null value",
+			jsonConfig: []byte(`{"ottrace":null}`),
+			yamlConfig: []byte("ottrace: null\n"),
+			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
+			wantErrMsg: "ottrace propagator is no longer supported",
+		},
+		{
 			name:       "invalid b3 data",
 			jsonConfig: []byte(`{"b3":2000}`),
 			yamlConfig: []byte("b3: !!str str"),
@@ -137,17 +152,21 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cl := TextMapPropagator{}
-			err := cl.UnmarshalJSON(tt.jsonConfig)
-			assert.ErrorIs(t, err, tt.wantErrT)
-			assert.Equal(t, tt.wantTextMapPropagator, cl)
+		cl := TextMapPropagator{}
+		err := cl.UnmarshalJSON(tt.jsonConfig)
+		assert.ErrorIs(t, err, tt.wantErrT)
+		if tt.wantErrMsg != "" {
+			assert.ErrorContains(t, err, tt.wantErrMsg)
+		}
+		assert.Equal(t, tt.wantTextMapPropagator, cl)
 
-			cl = TextMapPropagator{}
-			err = yaml.Unmarshal(tt.yamlConfig, &cl)
-			assert.ErrorIs(t, err, tt.wantErrT)
-			assert.Equal(t, tt.wantTextMapPropagator, cl)
-		})
+		cl = TextMapPropagator{}
+		err = yaml.Unmarshal(tt.yamlConfig, &cl)
+		assert.ErrorIs(t, err, tt.wantErrT)
+		if tt.wantErrMsg != "" {
+			assert.ErrorContains(t, err, tt.wantErrMsg)
+		}
+		assert.Equal(t, tt.wantTextMapPropagator, cl)
 	}
 }
 
