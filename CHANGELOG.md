@@ -12,7 +12,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Add `NewClientOptions` to `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` to instrument a gRPC client with a single set of dial options.
   It records `server.address` and `server.port` from the dial target rather than the resolved peer address, including when a call fails before a connection is established (for example, a resolver error or connection refused).
-  Use it instead of, not alongside, `grpc.WithStatsHandler(otelgrpc.NewClientHandler(...))`.
+  Use it instead of, not alongside, `grpc.WithStatsHandler(otelgrpc.NewClientHandler(...))`. (#10524)
 
 ### Fixed
 
