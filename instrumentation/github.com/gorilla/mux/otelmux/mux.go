@@ -4,7 +4,6 @@
 package otelmux
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux/internal/request"
@@ -60,16 +59,19 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	)
 	return func(handler http.Handler) http.Handler {
 		return traceware{
-			service:            service,
-			tracer:             tracer,
-			propagators:        cfg.Propagators,
-			handler:            handler,
-			spanNameFormatter:  cfg.spanNameFormatter,
-			publicEndpoint:     cfg.PublicEndpoint,
-			publicEndpointFn:   cfg.PublicEndpointFn,
-			filters:            cfg.Filters,
-			meter:              meter,
-			semconv:            semconv.NewHTTPServer(meter),
+			service:           service,
+			tracer:            tracer,
+			propagators:       cfg.Propagators,
+			handler:           handler,
+			spanNameFormatter: cfg.spanNameFormatter,
+			publicEndpoint:    cfg.PublicEndpoint,
+			publicEndpointFn:  cfg.PublicEndpointFn,
+			filters:           cfg.Filters,
+			meter:             meter,
+			semconv: semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+				RecordRequestBodySize:  true,
+				RecordResponseBodySize: true,
+			}),
 			metricAttributesFn: cfg.MetricAttributesFn,
 		}
 	}
@@ -104,7 +106,11 @@ var validMethods = map[string]struct{}{
 
 // defaultSpanNameFunc returns the semconv based default span name.
 func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	return normalizeMethod(r.Method, "HTTP") + " " + routeName
+	method := normalizeMethod(r.Method, "HTTP")
+	if routeName == "" {
+		return method
+	}
+	return method + " " + routeName
 }
 
 // normalizeMethod returns the upper-cased m if it is a known HTTP method,
@@ -144,13 +150,7 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	routeStr := extractRoute(r)
-
-	if routeStr == "" {
-		// routeStr is recorded as http.route on metrics, so it must not
-		// carry the raw, client-controlled method.
-		method := normalizeMethod(r.Method, "_OTHER")
-		routeStr = fmt.Sprintf("HTTP %s route not found", method)
-	} else {
+	if routeStr != "" {
 		rAttr := tw.semconv.Route(routeStr)
 		opts = append(opts, trace.WithAttributes(rAttr))
 	}

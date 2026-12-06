@@ -33,7 +33,7 @@ func TestGCEHostType(t *testing.T) {
 	d := NewTestDetector(newFakeMetadataTransport(t), &FakeOSProvider{})
 	hostType, err := d.GCEHostType(t.Context())
 	assert.NoError(t, err)
-	assert.Equal(t, fakeInstanceMachineType, hostType)
+	assert.Equal(t, "n1-standard1", hostType)
 }
 
 func TestGCEHostTypeErr(t *testing.T) {

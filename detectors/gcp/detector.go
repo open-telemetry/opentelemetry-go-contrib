@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"cloud.google.com/go/compute/metadata"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"go.opentelemetry.io/contrib/detectors/gcp/internal"
 )
@@ -52,6 +53,7 @@ func (f optionFunc) apply(c *config) { f(c) }
 
 type config struct {
 	gkeHostType       bool
+	gkeHostName       bool
 	gceLabelKeyFilter func(key string) bool
 }
 
@@ -63,6 +65,16 @@ type config struct {
 func WithGKEHostType() Option {
 	return optionFunc(func(c *config) {
 		c.gkeHostType = true
+	})
+}
+
+// WithGKEHostName enables detection of the host.name resource attribute on
+// Google Kubernetes Engine (GKE) from the node's instance name. It is disabled
+// by default because it requires access to instance/name metadata, which is
+// unavailable under GKE Workload Identity.
+func WithGKEHostName() Option {
+	return optionFunc(func(c *config) {
+		c.gkeHostName = true
 	})
 }
 
@@ -126,6 +138,9 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.addZoneOrRegion(ctx, d.detector.GKEAvailabilityZoneOrRegion)
 		b.add(ctx, semconv.K8SClusterNameKey, d.detector.GKEClusterName)
 		b.add(ctx, semconv.HostIDKey, d.detector.GKEHostID)
+		if d.cfg.gkeHostName {
+			b.add(ctx, semconv.HostNameKey, d.detector.GCEHostName)
+		}
 		if d.cfg.gkeHostType {
 			b.add(ctx, semconv.HostTypeKey, func(ctx context.Context) (string, error) {
 				return d.detector.GKEHostType(ctx)
@@ -255,6 +270,9 @@ func (r *resourceBuilder) addZoneOrRegion(ctx context.Context, detect func(conte
 		switch locType {
 		case internal.Zone:
 			r.attrs = append(r.attrs, semconv.CloudAvailabilityZone(v))
+			if region, ok := regionFromZone(v); ok {
+				r.attrs = append(r.attrs, semconv.CloudRegion(region))
+			}
 		case internal.Region:
 			r.attrs = append(r.attrs, semconv.CloudRegion(v))
 		default:
@@ -263,6 +281,24 @@ func (r *resourceBuilder) addZoneOrRegion(ctx context.Context, detect func(conte
 	} else {
 		r.errs = append(r.errs, err)
 	}
+}
+
+// regionFromZone derives the GCP region from a zone name (for example,
+// "us-central1-c" -> "us-central1" or "us-west4-ai2b" -> "us-west4")
+// by stripping the trailing "-<zone>" suffix.
+func regionFromZone(zone string) (string, bool) {
+	idx := strings.LastIndexByte(zone, '-')
+	if idx <= 0 || idx == len(zone)-1 {
+		return "", false
+	}
+	region := zone[:idx]
+	if !strings.ContainsRune(region, '-') ||
+		strings.HasPrefix(region, "-") ||
+		strings.HasSuffix(region, "-") ||
+		strings.Contains(region, "--") {
+		return "", false
+	}
+	return region, true
 }
 
 func (r *resourceBuilder) addManagedInstanceGroup(ctx context.Context, detect func(context.Context) (internal.ManagedInstanceGroup, error)) {

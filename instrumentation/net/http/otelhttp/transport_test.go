@@ -32,7 +32,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -42,64 +42,47 @@ func TestTransportFormatter(t *testing.T) {
 		method   string
 		expected string
 	}{
-		{
-			"GET method",
-			http.MethodGet,
-			"HTTP GET",
-		},
-		{
-			"HEAD method",
-			http.MethodHead,
-			"HTTP HEAD",
-		},
-		{
-			"POST method",
-			http.MethodPost,
-			"HTTP POST",
-		},
-		{
-			"PUT method",
-			http.MethodPut,
-			"HTTP PUT",
-		},
-		{
-			"PATCH method",
-			http.MethodPatch,
-			"HTTP PATCH",
-		},
-		{
-			"DELETE method",
-			http.MethodDelete,
-			"HTTP DELETE",
-		},
-		{
-			"CONNECT method",
-			http.MethodConnect,
-			"HTTP CONNECT",
-		},
-		{
-			"OPTIONS method",
-			http.MethodOptions,
-			"HTTP OPTIONS",
-		},
-		{
-			"TRACE method",
-			http.MethodTrace,
-			"HTTP TRACE",
-		},
+		{"GET method", http.MethodGet, "GET"},
+		{"HEAD method", http.MethodHead, "HEAD"},
+		{"POST method", http.MethodPost, "POST"},
+		{"PUT method", http.MethodPut, "PUT"},
+		{"PATCH method", http.MethodPatch, "PATCH"},
+		{"DELETE method", http.MethodDelete, "DELETE"},
+		{"CONNECT method", http.MethodConnect, "CONNECT"},
+		{"OPTIONS method", http.MethodOptions, "OPTIONS"},
+		{"TRACE method", http.MethodTrace, "TRACE"},
+		{"unknown method", "CUSTOM", "HTTP"},
+		{"empty method", "", "HTTP"},
 	}
 
 	for _, tc := range httpMethods {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := http.NewRequestWithContext(t.Context(), tc.method, "http://localhost/", http.NoBody)
-			if err != nil {
-				t.Fatal(err)
-			}
-			formattedName := "HTTP " + r.Method
+			spanRecorder := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
 
-			if formattedName != tc.expected {
-				t.Fatalf("unexpected name: got %s, expected %s", formattedName, tc.expected)
+			rt := NewTransport(
+				roundTripperFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK}, nil
+				}),
+				WithTracerProvider(provider),
+			)
+
+			r, err := http.NewRequestWithContext(t.Context(), tc.method, "http://localhost/", http.NoBody)
+			require.NoError(t, err)
+			if tc.method == "" {
+				r.Method = ""
 			}
+
+			resp, err := rt.RoundTrip(r)
+			require.NoError(t, err)
+			if resp != nil && resp.Body != nil {
+				require.NoError(t, resp.Body.Close())
+			}
+
+			assert.NoError(t, spanRecorder.ForceFlush(t.Context()))
+			spans := spanRecorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, tc.expected, spans[0].Name())
 		})
 	}
 }
@@ -657,6 +640,8 @@ func TestTransportProtocolSwitch(t *testing.T) {
 	ctx := t.Context()
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "WebSocket")
 
 	c := http.Client{Transport: NewTransport(http.DefaultTransport)}
 	res, err := c.Do(r)
@@ -732,7 +717,7 @@ func TestTransportUsesFormatter(t *testing.T) {
 	spans := spanRecorder.Ended()
 	require.NotEmpty(t, spans)
 	spanName := spans[0].Name()
-	expectedName := "HTTP GET"
+	expectedName := "GET"
 	if spanName != expectedName {
 		t.Fatalf("unexpected name: got %s, expected %s", spanName, expectedName)
 	}
@@ -834,7 +819,7 @@ func TestTransportRequestWithTraceContext(t *testing.T) {
 	require.Len(t, spans, 2)
 
 	assert.Equal(t, "test_span", spans[0].Name())
-	assert.Equal(t, "HTTP GET", spans[1].Name())
+	assert.Equal(t, "GET", spans[1].Name())
 	assert.NotEmpty(t, spans[1].Parent().SpanID())
 	assert.Equal(t, spans[0].SpanContext().SpanID(), spans[1].Parent().SpanID())
 }
@@ -896,7 +881,7 @@ func TestWithHTTPTrace(t *testing.T) {
 
 	assert.Equal(t, "httptrace.GetConn", spans[0].Name())
 	assert.Equal(t, "test_span", spans[1].Name())
-	assert.Equal(t, "HTTP GET", spans[2].Name())
+	assert.Equal(t, "GET", spans[2].Name())
 	assert.NotEmpty(t, spans[0].Parent().SpanID())
 	assert.NotEmpty(t, spans[2].Parent().SpanID())
 	assert.Equal(t, spans[2].SpanContext().SpanID(), spans[0].Parent().SpanID())
@@ -928,6 +913,8 @@ func TestTransportMetrics(t *testing.T) {
 	}
 
 	t.Run("make http request and read entire response at once", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+		t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "url.scheme")
 		reader := sdkmetric.NewManualReader()
 		meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -986,6 +973,8 @@ func TestTransportMetrics(t *testing.T) {
 	})
 
 	t.Run("make http request and buffer response", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+		t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
 		reader := sdkmetric.NewManualReader()
 		meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1046,7 +1035,6 @@ func TestTransportMetrics(t *testing.T) {
 			attribute.Int("http.response.status_code", 200),
 			attribute.String("server.address", host),
 			attribute.Int("server.port", port),
-			attribute.String("url.scheme", "http"),
 			attribute.String("network.protocol.name", "http"),
 			attribute.String("network.protocol.version", "1.1"),
 		)
@@ -1054,6 +1042,8 @@ func TestTransportMetrics(t *testing.T) {
 	})
 
 	t.Run("make http request and close body before reading completely", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.request.body.size")
+		t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "url.scheme")
 		reader := sdkmetric.NewManualReader()
 		meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1118,6 +1108,7 @@ func TestTransportMetrics(t *testing.T) {
 }
 
 func TestTransportMetricsReportFinalRequestBodySize(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1195,6 +1186,7 @@ func TestTransportMetricsReportFinalRequestBodySize(t *testing.T) {
 }
 
 func TestTransportMetricsReportFinalRequestBodySizeUnknownLength(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1272,6 +1264,7 @@ func TestTransportMetricsReportFinalRequestBodySizeUnknownLength(t *testing.T) {
 }
 
 func TestTransportMetricsRecordedBeforeResponseBodyFinalized(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1323,6 +1316,7 @@ func (tr *errAsyncBodyCloseTransport) RoundTrip(r *http.Request) (*http.Response
 }
 
 func TestTransportErrorReportsFinalRequestBodySize(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1382,6 +1376,7 @@ func (tr *overDeclaredBodyTransport) RoundTrip(r *http.Request) (*http.Response,
 }
 
 func TestTransportMetricsReportActualSizeOverDeclaredContentLength(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1456,6 +1451,7 @@ func (asyncBlockedCloseTransport) RoundTrip(r *http.Request) (*http.Response, er
 }
 
 func TestTransportMetricsRecordedWhenRequestBodyCloseBlocks(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1510,6 +1506,7 @@ func (tr bodyReplayingTransport) RoundTrip(r *http.Request) (*http.Response, err
 }
 
 func TestTransportMetricsRecordedWhenRequestBodyDrainedWithoutClose(t *testing.T) {
+	enableBodySizeMetrics(t)
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -1582,6 +1579,7 @@ func TestTransportFilterPassThrough(t *testing.T) {
 
 func TestTransportActiveRequests(t *testing.T) {
 	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.active_requests")
+	t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
 
 	attrs := attribute.NewSet(
 		attribute.String("http.request.method", "GET"),
@@ -1878,17 +1876,29 @@ func TestTransportNetworkProtocolVersionFromResponse(t *testing.T) {
 	require.Len(t, rm.ScopeMetrics, 1)
 	require.NotEmpty(t, rm.ScopeMetrics[0].Metrics)
 
+	foundDurationMetric := false
+
 	for _, m := range rm.ScopeMetrics[0].Metrics {
-		hist, ok := m.Data.(metricdata.Histogram[int64])
+		hist, ok := m.Data.(metricdata.Histogram[float64])
 		if !ok {
 			continue
 		}
+
+		if m.Name != "http.client.request.duration" {
+			continue
+		}
+
+		foundDurationMetric = true
 		require.NotEmpty(t, hist.DataPoints)
-		_, ok = hist.DataPoints[0].Attributes.Value(attribute.Key("network.protocol.version"))
+
+		version, ok := hist.DataPoints[0].Attributes.Value(attribute.Key("network.protocol.version"))
 		require.True(t, ok, "metric %s missing network.protocol.version", m.Name)
-		version, _ := hist.DataPoints[0].Attributes.Value(attribute.Key("network.protocol.version"))
-		assert.Equal(t, "2.0", version.AsString(), "metric %s should report the negotiated wire protocol, not req.Proto", m.Name)
+
+		assert.Equal(t, "2.0", version.AsString(),
+			"metric %s should report the negotiated wire protocol, not req.Proto", m.Name)
 	}
+
+	require.True(t, foundDurationMetric, "http.client.request.duration metric was not recorded")
 }
 
 func assertClientScopeMetrics(t *testing.T, sm metricdata.ScopeMetrics, attrs attribute.Set) {
@@ -1937,6 +1947,7 @@ func assertClientScopeMetrics(t *testing.T, sm metricdata.ScopeMetrics, attrs at
 }
 
 func TestCustomAttributesHandling(t *testing.T) {
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 	const (
 		clientRequestSize = "http.client.request.size"
@@ -2001,6 +2012,7 @@ func TestCustomAttributesHandling(t *testing.T) {
 }
 
 func TestMetricsExistenceOnRequestError(t *testing.T) {
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 
 	ctx := t.Context()
@@ -2038,6 +2050,7 @@ func TestMetricsExistenceOnRequestError(t *testing.T) {
 }
 
 func TestDefaultAttributesHandling(t *testing.T) {
+	enableBodySizeMetrics(t)
 	var rm metricdata.ResourceMetrics
 	const (
 		clientRequestSize = "http.client.request.size"
@@ -2262,6 +2275,7 @@ func TestHandleErrorOnGetBodyError(t *testing.T) {
 }
 
 func TestTransportErrorTypeMetricAttribute(t *testing.T) {
+	enableBodySizeMetrics(t)
 	ctx := t.Context()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -2315,4 +2329,342 @@ func TestTransportErrorTypeMetricAttribute(t *testing.T) {
 		assert.NotEmpty(t, errorTypeVal.AsString())
 		assert.NotEqual(t, "_OTHER", errorTypeVal.AsString())
 	}
+}
+
+func TestTransportRequestBodySizeMetricOptIn(t *testing.T) {
+	tests := []struct {
+		name     string
+		option   string
+		wantSize bool
+	}{
+		{
+			name: "disabled by default",
+		},
+		{
+			name:     "enabled",
+			option:   "http.client.request.body.size",
+			wantSize: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.option)
+
+			reader := sdkmetric.NewManualReader()
+			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			transport := NewTransport(http.DefaultTransport, WithMeterProvider(provider))
+			client := http.Client{Transport: transport}
+
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				server.URL,
+				strings.NewReader("request body"),
+			)
+			require.NoError(t, err)
+
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+
+			assertMetricPresence(t, rm, "http.client.request.body.size", tt.wantSize)
+			assertMetricPresence(t, rm, "http.client.request.duration", true)
+		})
+	}
+}
+
+func TestTransportURLSchemeMetricAttributeOptIn(t *testing.T) {
+	tests := []struct {
+		name          string
+		option        string
+		wantURLScheme bool
+	}{
+		{
+			name:          "disabled by default",
+			option:        "",
+			wantURLScheme: false,
+		},
+		{
+			name:          "enabled",
+			option:        "url.scheme",
+			wantURLScheme: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.active_requests,http.client.request.body.size")
+			t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", tt.option)
+
+			reader := sdkmetric.NewManualReader()
+			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			var activeAttrs attribute.Set
+			tr := NewTransport(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				var rm metricdata.ResourceMetrics
+				require.NoError(t, reader.Collect(t.Context(), &rm))
+				require.Len(t, rm.ScopeMetrics, 1)
+				activeMetric := assertMetricByName(t, rm.ScopeMetrics[0].Metrics, "http.client.active_requests")
+				sum, ok := activeMetric.Data.(metricdata.Sum[int64])
+				require.True(t, ok)
+				require.Len(t, sum.DataPoints, 1)
+				activeAttrs = sum.DataPoints[0].Attributes
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Proto:      "HTTP/1.1",
+					Body:       http.NoBody,
+					Request:    r,
+				}, nil
+			}), WithMeterProvider(provider))
+
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				"https://example.com/path",
+				strings.NewReader("request body"),
+			)
+			require.NoError(t, err)
+
+			resp, err := tr.RoundTrip(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			require.Len(t, rm.ScopeMetrics, 1)
+
+			durationMetric := assertMetricByName(t, rm.ScopeMetrics[0].Metrics, "http.client.request.duration")
+			durationHist, ok := durationMetric.Data.(metricdata.Histogram[float64])
+			require.True(t, ok)
+			require.Len(t, durationHist.DataPoints, 1)
+
+			bodySizeMetric := assertMetricByName(t, rm.ScopeMetrics[0].Metrics, "http.client.request.body.size")
+			bodySizeHist, ok := bodySizeMetric.Data.(metricdata.Histogram[int64])
+			require.True(t, ok)
+			require.Len(t, bodySizeHist.DataPoints, 1)
+
+			for _, tc := range []struct {
+				name  string
+				attrs attribute.Set
+			}{
+				{name: "http.client.active_requests", attrs: activeAttrs},
+				{name: "http.client.request.duration", attrs: durationHist.DataPoints[0].Attributes},
+				{name: "http.client.request.body.size", attrs: bodySizeHist.DataPoints[0].Attributes},
+			} {
+				portVal, hasPort := tc.attrs.Value(semconv.ServerPortKey)
+				require.True(t, hasPort, "%s should include server.port", tc.name)
+				assert.Equal(t, int64(443), portVal.AsInt64(), tc.name)
+
+				schemeVal, hasScheme := tc.attrs.Value(semconv.URLSchemeKey)
+				assert.Equal(t, tt.wantURLScheme, hasScheme, "%s url.scheme presence mismatch", tc.name)
+				if tt.wantURLScheme {
+					assert.Equal(t, "https", schemeVal.AsString(), tc.name)
+				}
+			}
+		})
+	}
+}
+
+func TestTransportMetricServerAuthority(t *testing.T) {
+	tests := []struct {
+		name           string
+		rawURL         string
+		host           string
+		opaque         string
+		wantRequestURI string
+		wantServerHost string
+		wantAddress    string
+		wantPort       int64
+	}{
+		{
+			name:           "origin-form req.Host override with explicit port",
+			rawURL:         "http://backend.example/path",
+			host:           "tenant.example:8443",
+			wantRequestURI: "/path",
+			wantServerHost: "tenant.example:8443",
+			wantAddress:    "tenant.example",
+			wantPort:       8443,
+		},
+		{
+			name:           "origin-form req.Host override without port infers default port",
+			rawURL:         "http://backend.example:8080/path",
+			host:           "tenant.example",
+			wantRequestURI: "/path",
+			wantServerHost: "tenant.example",
+			wantAddress:    "tenant.example",
+			wantPort:       80,
+		},
+		{
+			name:           "absolute-form request-target authority takes precedence over req.Host",
+			rawURL:         "http://backend.example/path",
+			host:           "tenant.example:8443",
+			opaque:         "//target.example:9000/path",
+			wantRequestURI: "http://target.example:9000/path",
+			wantServerHost: "target.example:9000",
+			wantAddress:    "target.example",
+			wantPort:       9000,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.active_requests,http.client.request.body.size")
+			t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
+
+			reader := sdkmetric.NewManualReader()
+			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			var gotRequestURI, gotServerHost string
+			var activeRM metricdata.ResourceMetrics
+			var activeCollectErr error
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotRequestURI = r.RequestURI
+				gotServerHost = r.Host
+				_, _ = io.Copy(io.Discard, r.Body)
+				activeCollectErr = reader.Collect(r.Context(), &activeRM)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			baseTransport := &http.Transport{
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, network, srv.Listener.Addr().String())
+				},
+			}
+			defer baseTransport.CloseIdleConnections()
+
+			tr := NewTransport(baseTransport, WithMeterProvider(provider))
+
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				tt.rawURL,
+				strings.NewReader("request body"),
+			)
+			require.NoError(t, err)
+			req.Host = tt.host
+			req.URL.Opaque = tt.opaque
+
+			resp, err := tr.RoundTrip(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			assert.Equal(t, tt.wantRequestURI, gotRequestURI)
+			assert.Equal(t, tt.wantServerHost, gotServerHost)
+
+			require.NoError(t, activeCollectErr)
+			require.Len(t, activeRM.ScopeMetrics, 1)
+			activeMetric := assertMetricByName(t, activeRM.ScopeMetrics[0].Metrics, "http.client.active_requests")
+			activeSum, ok := activeMetric.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			require.Len(t, activeSum.DataPoints, 1)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			require.Len(t, rm.ScopeMetrics, 1)
+
+			durationMetric := assertMetricByName(t, rm.ScopeMetrics[0].Metrics, "http.client.request.duration")
+			durationHist, ok := durationMetric.Data.(metricdata.Histogram[float64])
+			require.True(t, ok)
+			require.Len(t, durationHist.DataPoints, 1)
+
+			bodySizeMetric := assertMetricByName(t, rm.ScopeMetrics[0].Metrics, "http.client.request.body.size")
+			bodySizeHist, ok := bodySizeMetric.Data.(metricdata.Histogram[int64])
+			require.True(t, ok)
+			require.Len(t, bodySizeHist.DataPoints, 1)
+
+			for _, tc := range []struct {
+				name  string
+				attrs attribute.Set
+			}{
+				{name: "http.client.active_requests", attrs: activeSum.DataPoints[0].Attributes},
+				{name: "http.client.request.duration", attrs: durationHist.DataPoints[0].Attributes},
+				{name: "http.client.request.body.size", attrs: bodySizeHist.DataPoints[0].Attributes},
+			} {
+				addrVal, hasAddr := tc.attrs.Value(semconv.ServerAddressKey)
+				require.True(t, hasAddr, "%s should include server.address", tc.name)
+				assert.Equal(t, tt.wantAddress, addrVal.AsString(), tc.name)
+
+				portVal, hasPort := tc.attrs.Value(semconv.ServerPortKey)
+				require.True(t, hasPort, "%s should include server.port", tc.name)
+				assert.Equal(t, tt.wantPort, portVal.AsInt64(), tc.name)
+			}
+		})
+	}
+}
+
+func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
+	ctx := t.Context()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() {
+		assert.NoError(t, provider.Shutdown(ctx))
+	}()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
+	require.NoError(t, err)
+
+	transport := NewTransport(http.DefaultTransport, WithMeterProvider(provider))
+	client := http.Client{Transport: transport}
+
+	resp, err := client.Do(r)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+
+	metrics := rm.ScopeMetrics[0].Metrics
+
+	metricNames := make([]string, 0, len(metrics))
+	for _, m := range metrics {
+		metricNames = append(metricNames, m.Name)
+	}
+
+	require.ElementsMatch(t, []string{
+		"http.client.request.duration",
+	}, metricNames)
+
+	durationMetric := assertMetricByName(t, metrics, "http.client.request.duration")
+
+	hist, ok := durationMetric.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 1)
+
+	errorTypeVal, hasErrorType := hist.DataPoints[0].Attributes.Value(semconv.ErrorTypeKey)
+	require.True(t, hasErrorType, "error.type attribute should be present for HTTP error status")
+	assert.Equal(t, "500", errorTypeVal.AsString())
+}
+
+func assertMetricByName(t *testing.T, metrics []metricdata.Metrics, name string) metricdata.Metrics {
+	t.Helper()
+
+	for _, m := range metrics {
+		if m.Name == name {
+			return m
+		}
+	}
+
+	require.FailNow(t, "expected metric not found", "metric: %s", name)
+	return metricdata.Metrics{}
 }

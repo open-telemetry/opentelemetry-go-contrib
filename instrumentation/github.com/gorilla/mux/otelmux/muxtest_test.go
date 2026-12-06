@@ -22,7 +22,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux"
@@ -128,6 +128,7 @@ func TestSDKIntegration(t *testing.T) {
 
 	router.HandleFunc("/user/{id:[0-9]+}", ok)
 	router.HandleFunc("/book/{title}", ok)
+	router.NewRoute().HandlerFunc(ok)
 
 	tests := []struct {
 		name         string
@@ -183,6 +184,24 @@ func TestSDKIntegration(t *testing.T) {
 			wantMethod:   "_OTHER",
 			wantRoute:    "/book/{custom}",
 		},
+		{
+			name:         "route without path template",
+			method:       http.MethodGet,
+			path:         "/missing",
+			reqFunc:      nil,
+			wantSpanName: "GET",
+			wantMethod:   http.MethodGet,
+			wantRoute:    "",
+		},
+		{
+			name:         "route without path template and invalid HTTP method",
+			method:       "INVALID",
+			path:         "/missing",
+			reqFunc:      nil,
+			wantSpanName: "HTTP",
+			wantMethod:   "_OTHER",
+			wantRoute:    "",
+		},
 	}
 
 	for _, tt := range tests {
@@ -199,15 +218,25 @@ func TestSDKIntegration(t *testing.T) {
 			spans := sr.Ended()
 
 			require.Len(t, spans, 1)
+			wantAttrs := []attribute.KeyValue{
+				attribute.String("server.address", "foobar"),
+				attribute.Int("http.response.status_code", http.StatusOK),
+				attribute.String("http.request.method", tt.wantMethod),
+			}
+			if tt.wantRoute != "" {
+				wantAttrs = append(wantAttrs, attribute.String("http.route", tt.wantRoute))
+			}
 			assertSpan(
 				t, sr.Ended()[0],
 				tt.wantSpanName,
 				trace.SpanKindServer,
-				attribute.String("server.address", "foobar"),
-				attribute.Int("http.response.status_code", http.StatusOK),
-				attribute.String("http.request.method", tt.wantMethod),
-				attribute.String("http.route", tt.wantRoute),
+				wantAttrs...,
 			)
+			if tt.wantRoute == "" {
+				for _, a := range sr.Ended()[0].Attributes() {
+					assert.NotEqual(t, attribute.Key("http.route"), a.Key)
+				}
+			}
 		})
 	}
 }
@@ -390,45 +419,79 @@ func TestWithPublicEndpointFn(t *testing.T) {
 }
 
 func TestDefaultMetricAttributes(t *testing.T) {
-	defaultMetricAttributes := []attribute.KeyValue{
-		attribute.String("http.route", "/user/{id:[0-9]+}"),
-		attribute.String("server.address", "foobar"),
+	testCases := []struct {
+		name           string
+		method         string
+		url            string
+		wantAttributes []attribute.KeyValue
+		wantNoRoute    bool
+	}{
+		{
+			name:   "matched route",
+			method: http.MethodGet,
+			url:    "http://localhost/user/123",
+			wantAttributes: []attribute.KeyValue{
+				attribute.String("http.route", "/user/{id:[0-9]+}"),
+				attribute.String("http.request.method", "GET"),
+				attribute.String("server.address", "foobar"),
+			},
+		},
+		{
+			name:   "route without path template and custom method",
+			method: "CUSTOM_METHOD",
+			url:    "http://localhost/missing",
+			wantAttributes: []attribute.KeyValue{
+				attribute.String("http.request.method", "_OTHER"),
+				attribute.String("server.address", "foobar"),
+			},
+			wantNoRoute: true,
+		},
 	}
 
-	reader := sdkmetric.NewManualReader()
-	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := sdkmetric.NewManualReader()
+			meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-	router := mux.NewRouter()
-	router.Use(otelmux.Middleware(
-		"foobar",
-		otelmux.WithMeterProvider(meterProvider),
-	))
+			router := mux.NewRouter()
+			router.Use(otelmux.Middleware(
+				"foobar",
+				otelmux.WithMeterProvider(meterProvider),
+			))
 
-	router.HandleFunc("/user/{id:[0-9]+}", ok)
-	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/user/123", http.NoBody)
-	require.NoError(t, err)
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, r)
+			router.HandleFunc("/user/{id:[0-9]+}", ok)
+			router.NewRoute().HandlerFunc(ok)
+			r, err := http.NewRequestWithContext(t.Context(), tc.method, tc.url, http.NoBody)
+			require.NoError(t, err)
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, r)
 
-	rm := metricdata.ResourceMetrics{}
-	err = reader.Collect(t.Context(), &rm)
-	require.NoError(t, err)
-	require.Len(t, rm.ScopeMetrics, 1)
-	assert.Len(t, rm.ScopeMetrics[0].Metrics, 3)
+			rm := metricdata.ResourceMetrics{}
+			err = reader.Collect(t.Context(), &rm)
+			require.NoError(t, err)
+			require.Len(t, rm.ScopeMetrics, 1)
+			assert.Len(t, rm.ScopeMetrics[0].Metrics, 3)
 
-	// Verify that the additional attribute is present in the metrics.
-	for _, m := range rm.ScopeMetrics[0].Metrics {
-		switch d := m.Data.(type) {
-		case metricdata.Histogram[int64]:
-			assert.Len(t, d.DataPoints, 1)
-			containsAttributes(t, d.DataPoints[0].Attributes, defaultMetricAttributes)
-		case metricdata.Histogram[float64]:
-			assert.Len(t, d.DataPoints, 1)
-			containsAttributes(t, d.DataPoints[0].Attributes, defaultMetricAttributes)
-		default:
-			// Intentional failure to keep the test updated with changes in metrics
-			t.Errorf("Unexpected metric type")
-		}
+			for _, m := range rm.ScopeMetrics[0].Metrics {
+				var attrs attribute.Set
+				switch d := m.Data.(type) {
+				case metricdata.Histogram[int64]:
+					require.Len(t, d.DataPoints, 1)
+					attrs = d.DataPoints[0].Attributes
+				case metricdata.Histogram[float64]:
+					require.Len(t, d.DataPoints, 1)
+					attrs = d.DataPoints[0].Attributes
+				default:
+					// Intentional failure to keep the test updated with changes in metrics
+					t.Fatalf("Unexpected metric type")
+				}
+				containsAttributes(t, attrs, tc.wantAttributes)
+				if tc.wantNoRoute {
+					_, ok := attrs.Value("http.route")
+					assert.False(t, ok, "http.route should not be set when route template is empty")
+				}
+			}
+		})
 	}
 }
 
@@ -437,22 +500,19 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 		name       string
 		methods    []string
 		wantMethod string
-		wantRoute  string
 		wantSpan   string
 	}{
 		{
 			name:       "standard",
 			methods:    []string{http.MethodGet},
 			wantMethod: http.MethodGet,
-			wantRoute:  "HTTP GET route not found",
-			wantSpan:   "GET HTTP GET route not found",
+			wantSpan:   "GET",
 		},
 		{
 			name:       "lowercase",
 			methods:    []string{"get"},
 			wantMethod: http.MethodGet,
-			wantRoute:  "HTTP GET route not found",
-			wantSpan:   "GET HTTP GET route not found",
+			wantSpan:   "GET",
 		},
 		{
 			name: "non-standard",
@@ -464,8 +524,7 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 				return m
 			}(),
 			wantMethod: "_OTHER",
-			wantRoute:  "HTTP _OTHER route not found",
-			wantSpan:   "HTTP HTTP _OTHER route not found",
+			wantSpan:   "HTTP",
 		},
 	}
 
@@ -495,6 +554,9 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 			require.Len(t, spans, len(tt.methods))
 			for _, s := range spans {
 				assert.Equal(t, tt.wantSpan, s.Name())
+				for _, a := range s.Attributes() {
+					assert.NotEqual(t, attribute.Key("http.route"), a.Key)
+				}
 			}
 
 			rm := metricdata.ResourceMetrics{}
@@ -512,8 +574,9 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 				require.Len(t, d.DataPoints, 1)
 				containsAttributes(t, d.DataPoints[0].Attributes, []attribute.KeyValue{
 					attribute.String("http.request.method", tt.wantMethod),
-					attribute.String("http.route", tt.wantRoute),
 				})
+				_, hasRoute := d.DataPoints[0].Attributes.Value("http.route")
+				assert.False(t, hasRoute, "http.route should not be set when route template is empty")
 			}
 			assert.True(t, found, "http.server.request.duration not recorded")
 		})
