@@ -10,10 +10,33 @@ import (
 	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 )
+
+func ExampleNewClientOptions() {
+	_, _ = grpc.NewClient("localhost", otelgrpc.NewClientOptions()...)
+}
+
+// ExampleNewClientOptions_withInterceptors demonstrates combining the
+// instrumentation with your own dial options and interceptors.
+func ExampleNewClientOptions_withInterceptors() {
+	logging := func(ctx context.Context, method string, req, reply any,
+		cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
+	) error {
+		// Build on ctx rather than a fresh context so the instrumentation's
+		// context values are preserved.
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+
+	opts := append(otelgrpc.NewClientOptions(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(logging),
+	)
+	_, _ = grpc.NewClient("localhost", opts...)
+}
 
 func ExampleNewClientHandler() {
 	_, _ = grpc.NewClient("localhost", grpc.WithStatsHandler(otelgrpc.NewClientHandler()))

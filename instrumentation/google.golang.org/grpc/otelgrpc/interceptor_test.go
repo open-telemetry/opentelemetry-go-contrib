@@ -4,12 +4,54 @@
 package otelgrpc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
+
+// newLazyConn returns a ClientConn for target. grpc.NewClient does not dial
+// until the first RPC, so no network is touched.
+func newLazyConn(t *testing.T, target string) *grpc.ClientConn {
+	t.Helper()
+	cc, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cc.Close()) })
+	return cc
+}
+
+func TestClientInterceptorsSeedDialTarget(t *testing.T) {
+	cc := newLazyConn(t, "myservice.example:443")
+	want := cc.CanonicalTarget()
+	require.Equal(t, "dns:///myservice.example:443", want)
+
+	t.Run("unary", func(t *testing.T) {
+		var got any
+		invoker := func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+			got = ctx.Value(dialTargetContextKey{})
+			return nil
+		}
+		err := newUnaryClientInterceptor()(t.Context(), "/pkg.Svc/Method", nil, nil, cc, invoker)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		var got any
+		streamer := func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+			got = ctx.Value(dialTargetContextKey{})
+			return nil, nil
+		}
+		_, err := newStreamClientInterceptor()(t.Context(), &grpc.StreamDesc{}, cc, "/pkg.Svc/Method", streamer)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}
 
 func TestServerAddrAttrsFromCanonicalTarget(t *testing.T) {
 	tests := []struct {

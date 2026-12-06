@@ -6,6 +6,7 @@ package otelgrpc
 // gRPC tracing middleware
 // https://opentelemetry.io/docs/specs/semconv/rpc/
 import (
+	"context"
 	"net"
 	"net/url"
 	"strconv"
@@ -14,9 +15,64 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"google.golang.org/grpc"
 	grpc_codes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// NewClientOptions returns the dial options that instrument a gRPC client.
+// Pass them to [grpc.NewClient]:
+//
+//	conn, err := grpc.NewClient(target, otelgrpc.NewClientOptions()...)
+//
+// Compared with using [NewClientHandler] alone, server.address and
+// server.port are taken from the dial target rather than the resolved peer
+// address, and are recorded even when a call fails before a connection is
+// established.
+//
+// The returned options are not configuration surface: their number, order,
+// and kind may change. Combine them with other dial options using append, and
+// do not also register [NewClientHandler] on the same client.
+func NewClientOptions(opts ...Option) []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithStatsHandler(NewClientHandler(opts...)),
+		// Chained so user-registered interceptors are appended, not overwritten.
+		grpc.WithChainUnaryInterceptor(newUnaryClientInterceptor()),
+		grpc.WithChainStreamInterceptor(newStreamClientInterceptor()),
+	}
+}
+
+// newUnaryClientInterceptor seeds the dial target into the context so the
+// client stats handler can record it. The stats API does not expose it.
+func newUnaryClientInterceptor() grpc.UnaryClientInterceptor {
+	return func(
+		ctx context.Context,
+		method string,
+		req, reply any,
+		cc *grpc.ClientConn,
+		invoker grpc.UnaryInvoker,
+		callOpts ...grpc.CallOption,
+	) error {
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, cc.CanonicalTarget())
+		return invoker(ctx, method, req, reply, cc, callOpts...)
+	}
+}
+
+// newStreamClientInterceptor is the streaming counterpart of
+// newUnaryClientInterceptor.
+func newStreamClientInterceptor() grpc.StreamClientInterceptor {
+	return func(
+		ctx context.Context,
+		desc *grpc.StreamDesc,
+		cc *grpc.ClientConn,
+		method string,
+		streamer grpc.Streamer,
+		callOpts ...grpc.CallOption,
+	) (grpc.ClientStream, error) {
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, cc.CanonicalTarget())
+		return streamer(ctx, desc, cc, method, callOpts...)
+	}
+}
 
 // serverAddrAttrsFromCanonicalTarget extracts server address attributes from a
 // canonical gRPC target as returned by [google.golang.org/grpc.ClientConn.CanonicalTarget].
