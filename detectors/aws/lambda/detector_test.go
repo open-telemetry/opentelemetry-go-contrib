@@ -165,8 +165,40 @@ func TestDetectAvailabilityZoneReturnsAPIError(t *testing.T) {
 
 	res, err := detector.Detect(t.Context())
 	assert.ErrorContains(t, err, "Lambda metadata API returned 401 Unauthorized")
+	assert.ErrorIs(t, err, resource.ErrPartialResource)
 	require.NotNil(t, res)
 	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
+}
+
+func TestDetectAvailabilityZoneDoesNotFollowRedirect(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	requests := 0
+	detector.metadataClient.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Status:     "302 Found",
+				Header:     http.Header{"Location": []string{"http://203.0.113.1:9001/redirected"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"AvailabilityZoneID":"redirected"}`)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+
+	_, err := detector.Detect(t.Context())
+	assert.ErrorContains(t, err, "Lambda metadata API returned 302 Found")
+	assert.Equal(t, 1, requests)
 }
 
 func TestDetectAvailabilityZoneRejectsNonLinkLocalAddress(t *testing.T) {
@@ -240,4 +272,27 @@ func TestComposition_WithCoreDetectors(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, resource.Default().SchemaURL(), res.SchemaURL())
+}
+
+func TestComposition_WithDetectorsRetainsAttributesOnMetadataFailure(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	detector.metadataClient.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Status:     "401 Unauthorized",
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+
+	res, err := resource.New(t.Context(), resource.WithDetectors(detector))
+	require.ErrorIs(t, err, resource.ErrPartialResource)
+	assert.ErrorContains(t, err, "Lambda metadata API returned 401 Unauthorized")
+	require.NotNil(t, res)
+	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
 }

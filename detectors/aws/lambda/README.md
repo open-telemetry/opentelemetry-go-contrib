@@ -61,6 +61,8 @@ Optional environment attributes are only emitted when their environment
 variables are set. `cloud.availability_zone` is detected by default when the
 Lambda metadata API endpoint and token are available. To skip that API call,
 pass `lambdadetector.WithAvailabilityZoneDetection(false)`.
+If the metadata lookup fails, the detector returns the environment-derived
+attributes with an error wrapping `resource.ErrPartialResource`.
 
 To emit a subset of the attributes, pass a filter:
 
