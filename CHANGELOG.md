@@ -12,7 +12,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
-- Keep the task attributes in `go.opentelemetry.io/contrib/detectors/aws/ecs` instead of returning an empty resource when the container metadata cannot be fetched, or when the container uses the `awslogs` driver without a log group or stream. The returned error now wraps `resource.ErrPartialResource`.
+- Keep the task attributes in `go.opentelemetry.io/contrib/detectors/aws/ecs` instead of returning an empty resource when the container metadata cannot be fetched, or when the container uses the `awslogs` driver without a log group or stream. The returned error now wraps `resource.ErrPartialResource`. (#10526)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
