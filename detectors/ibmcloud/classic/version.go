@@ -4,4 +4,4 @@
 package classic
 
 // Version is the current release version of the IBM Cloud Classic resource detector.
-const Version = "0.17.0"
+const Version = "0.20.0"

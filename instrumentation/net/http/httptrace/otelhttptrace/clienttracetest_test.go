@@ -904,3 +904,95 @@ func TestClientTraceErrorAndInformationalBranches(t *testing.T) {
 		})
 	}
 }
+
+func TestGot1xxResponseHeaderOptions(t *testing.T) {
+	headers := textproto.MIMEHeader{
+		"Set-Cookie": {"session=secret-session-value", "other=secret-second-value"},
+		"Link":       {"</style.css>; rel=preload"},
+	}
+
+	tests := []struct {
+		name       string
+		opts       []otelhttptrace.ClientTraceOption
+		spanName   string
+		wantMIME   []string
+		absentMIME []string
+		hasMIME    bool
+	}{
+		{
+			name:       "default redacts sensitive headers",
+			spanName:   "http.receive",
+			wantMIME:   []string{"Set-Cookie=****", "Link=</style.css>; rel=preload"},
+			absentMIME: []string{"secret-session-value", "secret-second-value"},
+			hasMIME:    true,
+		},
+		{
+			name:       "configured redaction is case insensitive",
+			opts:       []otelhttptrace.ClientTraceOption{otelhttptrace.WithRedactedHeaders("lInK")},
+			spanName:   "http.receive",
+			wantMIME:   []string{"Set-Cookie=****", "Link=****"},
+			absentMIME: []string{"secret-session-value", "secret-second-value", "style.css"},
+			hasMIME:    true,
+		},
+		{
+			name:     "WithoutHeaders omits MIME",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithoutHeaders()},
+			spanName: "http.receive",
+		},
+		{
+			name:     "WithoutHeaders omits MIME without subspans",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithoutHeaders(), otelhttptrace.WithoutSubSpans()},
+			spanName: "root",
+		},
+		{
+			name:     "WithInsecureHeaders explicitly includes raw values",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithInsecureHeaders()},
+			spanName: "http.receive",
+			wantMIME: []string{"Set-Cookie=session=secret-session-value,other=secret-second-value", "Link=</style.css>; rel=preload"},
+			hasMIME:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+			ctx, root := tp.Tracer("test").Start(t.Context(), "root")
+			ct := otelhttptrace.NewClientTrace(ctx, append(tt.opts, otelhttptrace.WithTracerProvider(tp))...)
+
+			ct.GotFirstResponseByte()
+			require.NoError(t, ct.Got1xxResponse(http.StatusEarlyHints, headers))
+			ct.PutIdleConn(nil)
+			root.End()
+
+			span, ok := getSpanFromRecorder(sr, tt.spanName)
+			require.True(t, ok)
+			for _, event := range span.Events() {
+				if event.Name != "GOT 1xx" {
+					continue
+				}
+
+				var mime string
+				var hasMIME, hasStatus bool
+				for _, attr := range event.Attributes {
+					switch attr.Key {
+					case otelhttptrace.HTTPStatus:
+						hasStatus = attr.Value.AsInt64() == http.StatusEarlyHints
+					case otelhttptrace.HTTPHeaderMIME:
+						mime, hasMIME = attr.Value.AsString(), true
+					}
+				}
+				assert.True(t, hasStatus, "GOT 1xx event must retain its status")
+				assert.Equal(t, tt.hasMIME, hasMIME)
+				for _, value := range tt.wantMIME {
+					assert.Contains(t, mime, value)
+				}
+				for _, value := range tt.absentMIME {
+					assert.NotContains(t, mime, value)
+				}
+				return
+			}
+			t.Fatal("expected GOT 1xx event")
+		})
+	}
+}

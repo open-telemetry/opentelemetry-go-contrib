@@ -4,4 +4,4 @@
 package akamai
 
 // Version is the current release version of the Akamai resource detector.
-const Version = "0.17.0"
+const Version = "0.20.0"

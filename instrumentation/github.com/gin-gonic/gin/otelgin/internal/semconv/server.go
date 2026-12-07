@@ -20,8 +20,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/httpconv"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/httpconv"
 )
 
 type RequestTraceAttrsOpts struct {
@@ -41,17 +41,32 @@ type HTTPServer struct {
 	requestBodySizeHistogram  httpconv.ServerRequestBodySize
 	responseBodySizeHistogram httpconv.ServerResponseBodySize
 	requestDurationHistogram  httpconv.ServerRequestDuration
+	recordRequestSize         bool
+	recordResponseSize        bool
 }
 
-func NewHTTPServer(meter metric.Meter) HTTPServer {
-	server := HTTPServer{}
+// HTTPServerOptions configures optional HTTP server metric behavior.
+type HTTPServerOptions struct {
+	RecordRequestBodySize  bool
+	RecordResponseBodySize bool
+}
+
+func NewHTTPServer(meter metric.Meter, opts HTTPServerOptions) HTTPServer {
+	server := HTTPServer{
+		recordRequestSize:  opts.RecordRequestBodySize,
+		recordResponseSize: opts.RecordResponseBodySize,
+	}
 
 	var err error
-	server.requestBodySizeHistogram, err = httpconv.NewServerRequestBodySize(meter)
-	handleErr(err)
+	if opts.RecordRequestBodySize {
+		server.requestBodySizeHistogram, err = httpconv.NewServerRequestBodySize(meter)
+		handleErr(err)
+	}
 
-	server.responseBodySizeHistogram, err = httpconv.NewServerResponseBodySize(meter)
-	handleErr(err)
+	if opts.RecordResponseBodySize {
+		server.responseBodySizeHistogram, err = httpconv.NewServerResponseBodySize(meter)
+		handleErr(err)
+	}
 
 	server.requestDurationHistogram, err = httpconv.NewServerRequestDuration(
 		meter,
@@ -61,6 +76,7 @@ func NewHTTPServer(meter metric.Meter) HTTPServer {
 		),
 	)
 	handleErr(err)
+
 	return server
 }
 
@@ -150,8 +166,13 @@ func (n HTTPServer) RequestTraceAttrs(server string, req *http.Request, opts Req
 		count++
 	}
 
-	if req.URL != nil && req.URL.Path != "" {
-		count++
+	if req.URL != nil {
+		if req.URL.Path != "" {
+			count++
+		}
+		if req.URL.RawQuery != "" {
+			count++
+		}
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
@@ -199,8 +220,13 @@ func (n HTTPServer) RequestTraceAttrs(server string, req *http.Request, opts Req
 		attrs = append(attrs, semconv.ClientAddress(clientIP))
 	}
 
-	if req.URL != nil && req.URL.Path != "" {
-		attrs = append(attrs, semconv.URLPath(req.URL.Path))
+	if req.URL != nil {
+		if req.URL.Path != "" {
+			attrs = append(attrs, semconv.URLPath(req.URL.Path))
+		}
+		if req.URL.RawQuery != "" {
+			attrs = append(attrs, semconv.URLQuery(redactQuery(req.URL.RawQuery)))
+		}
 	}
 
 	if protoName != "" && protoName != "http" {
@@ -267,13 +293,13 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 	o := metric.WithAttributeSet(attribute.NewSet(attributes...))
 	recordOpts := metricRecordOptionPool.Get().(*[]metric.RecordOption)
 	*recordOpts = append(*recordOpts, o)
-	if md.RequestSize >= 0 {
+	if md.RequestSize >= 0 && n.recordRequestSize {
 		n.requestBodySizeHistogram.Inst().Record(ctx, md.RequestSize, *recordOpts...)
 	}
-	if md.ResponseSize >= 0 {
+	if md.ResponseSize >= 0 && n.recordResponseSize {
 		n.responseBodySizeHistogram.Inst().Record(ctx, md.ResponseSize, *recordOpts...)
 	}
-	n.requestDurationHistogram.Inst().Record(ctx, durationToSeconds(md.RequestDuration), o)
+	n.requestDurationHistogram.Inst().Record(ctx, durationToSeconds(md.RequestDuration), *recordOpts...)
 	*recordOpts = (*recordOpts)[:0]
 	metricRecordOptionPool.Put(recordOpts)
 }
@@ -282,12 +308,8 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 // OpenTelemetry HTTP semantic conventions.
 // It returns "{method} {route}" when the request has a pattern,
 // or just "{method}" when no route is available.
-// Non-standard HTTP methods are replaced by "HTTP".
 func (HTTPServer) SpanName(r *http.Request) string {
-	method := strings.ToUpper(r.Method)
-	if _, ok := methodLookup[method]; !ok {
-		method = "HTTP"
-	}
+	method := httpMethodSpanName(r.Method)
 
 	route := httpRoute(r.Pattern)
 	if route != "" {
