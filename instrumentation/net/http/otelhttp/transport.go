@@ -81,7 +81,7 @@ var _ http.RoundTripper = &transport{}
 // (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, and TRACE),
 // or "HTTP" for other methods. This can be overridden with
 // [WithSpanNameFormatter].
-func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
+func NewTransport(base http.RoundTripper, opts ...TransportOption) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}

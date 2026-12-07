@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Add `HandlerOption` and `TransportOption` type aliases for `Option` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, update `NewHandler`, `NewMiddleware`, and `NewTransport` to accept them, and update `WithPublicEndpointFn`, `WithMessageEvents`, `WithServerName`, `WithRouteTracking`, and `WithClientTrace` return types accordingly. (#10364)
+
 ### Fixed
 
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)

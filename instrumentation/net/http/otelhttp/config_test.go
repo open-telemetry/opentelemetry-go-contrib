@@ -4,14 +4,20 @@
 package otelhttp_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -222,6 +228,132 @@ func TestWithServerName(t *testing.T) {
 				}
 			}
 			assert.True(t, found, "server.address attribute not found in span attributes")
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestOptionTypes(t *testing.T) {
+	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const incomingTraceparent = "00-" + incomingTraceID + "-00f067aa0ba902b7-01"
+
+	baseHandlerOpts := []otelhttp.HandlerOption{
+		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return false }),
+		otelhttp.WithMessageEvents(otelhttp.ReadEvents),
+		otelhttp.WithServerName("example.com"),
+		otelhttp.WithRouteTracking(),
+	}
+
+	testCases := []struct {
+		name string
+		run  func(t *testing.T, spanRecorder *tracetest.SpanRecorder, sharedOpts []otelhttp.Option)
+	}{
+		{
+			name: "NewHandler",
+			run: func(t *testing.T, spanRecorder *tracetest.SpanRecorder, sharedOpts []otelhttp.Option) {
+				hOpts := append([]otelhttp.HandlerOption(nil), baseHandlerOpts...)
+				hOpts = append(hOpts, sharedOpts...)
+				h := otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}), "op", hOpts...)
+				rr := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/", http.NoBody)
+				req.Header.Set("Traceparent", incomingTraceparent)
+				h.ServeHTTP(rr, req)
+
+				spans := spanRecorder.Ended()
+				if assert.Len(t, spans, 1) {
+					assert.Equal(t, incomingTraceID, spans[0].SpanContext().TraceID().String())
+				}
+			},
+		},
+		{
+			name: "NewMiddleware",
+			run: func(t *testing.T, spanRecorder *tracetest.SpanRecorder, sharedOpts []otelhttp.Option) {
+				hOpts := append([]otelhttp.HandlerOption(nil), baseHandlerOpts...)
+				hOpts = append(hOpts, sharedOpts...)
+				mw := otelhttp.NewMiddleware("op", hOpts...)
+				h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}))
+				rr := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/", http.NoBody)
+				req.Header.Set("Traceparent", incomingTraceparent)
+				h.ServeHTTP(rr, req)
+
+				spans := spanRecorder.Ended()
+				if assert.Len(t, spans, 1) {
+					assert.Equal(t, incomingTraceID, spans[0].SpanContext().TraceID().String())
+				}
+			},
+		},
+		{
+			name: "NewTransport",
+			run: func(t *testing.T, _ *tracetest.SpanRecorder, sharedOpts []otelhttp.Option) {
+				var clientTraceCalled bool
+				tOpts := []otelhttp.TransportOption{
+					otelhttp.WithClientTrace(func(context.Context) *httptrace.ClientTrace {
+						clientTraceCalled = true
+						return &httptrace.ClientTrace{}
+					}),
+				}
+				tOpts = append(tOpts, sharedOpts...)
+				var injectedTraceparent string
+				base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					injectedTraceparent = r.Header.Get("Traceparent")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       http.NoBody,
+						Request:    r,
+					}, nil
+				})
+				tr := otelhttp.NewTransport(base, tOpts...)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/", http.NoBody)
+				resp, err := tr.RoundTrip(req)
+				assert.NoError(t, err)
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				assert.True(t, clientTraceCalled, "expected WithClientTrace to take effect")
+				assert.NotEmpty(t, injectedTraceparent, "expected WithPropagators to inject Traceparent")
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			spanRecorder := tracetest.NewSpanRecorder()
+			provider := trace.NewTracerProvider(trace.WithSpanProcessor(spanRecorder))
+			var filterCalled bool
+
+			sharedOpts := []otelhttp.Option{
+				otelhttp.WithTracerProvider(provider),
+				otelhttp.WithMeterProvider(noop.NewMeterProvider()),
+				otelhttp.WithPropagators(propagation.TraceContext{}),
+				otelhttp.WithSpanOptions(oteltrace.WithAttributes(attribute.String("custom.opt", "applied"))),
+				otelhttp.WithFilter(func(*http.Request) bool {
+					filterCalled = true
+					return true
+				}),
+				otelhttp.WithSpanNameFormatter(func(_ string, _ *http.Request) string {
+					return "custom-span-name"
+				}),
+				otelhttp.WithMetricAttributesFn(func(*http.Request) []attribute.KeyValue { return nil }),
+			}
+
+			tc.run(t, spanRecorder, sharedOpts)
+			assert.True(t, filterCalled, "expected WithFilter to take effect")
+
+			spans := spanRecorder.Ended()
+			if assert.Len(t, spans, 1) {
+				assert.Equal(t, "custom-span-name", spans[0].Name())
+				assert.Contains(t, spans[0].Attributes(), attribute.String("custom.opt", "applied"))
+			}
 		})
 	}
 }

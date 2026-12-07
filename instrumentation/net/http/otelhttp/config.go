@@ -44,6 +44,16 @@ type Option interface {
 	apply(*config)
 }
 
+// HandlerOption is an option used for configuring HTTP handlers.
+//
+// See [Option] for options that can also be used as a [HandlerOption].
+type HandlerOption = Option
+
+// TransportOption is an option used for configuring HTTP transports.
+//
+// See [Option] for options that can also be used as a [TransportOption].
+type TransportOption = Option
+
 type optionFunc func(*config)
 
 func (o optionFunc) apply(c *config) {
@@ -97,14 +107,14 @@ func WithMeterProvider(provider metric.MeterProvider) Option {
 // configuring the Handler to link the span with an incoming span context. If
 // this option is not provided or returns false, then the association is a
 // child association instead of a link.
-func WithPublicEndpointFn(fn func(*http.Request) bool) Option {
+func WithPublicEndpointFn(fn func(*http.Request) bool) HandlerOption {
 	return optionFunc(func(c *config) {
 		c.PublicEndpointFn = fn
 	})
 }
 
-// WithPropagators configures specific propagators. If this
-// option isn't specified, then the global TextMapPropagator is used.
+// WithPropagators configures specific propagators used by the handler or transport.
+// If this option isn't specified, then the global TextMapPropagator is used.
 func WithPropagators(ps propagation.TextMapPropagator) Option {
 	return optionFunc(func(c *config) {
 		if ps != nil {
@@ -114,7 +124,7 @@ func WithPropagators(ps propagation.TextMapPropagator) Option {
 }
 
 // WithSpanOptions configures an additional set of
-// [trace.SpanStartOption] values, which are applied to each new span.
+// [trace.SpanStartOption] values, which are applied to each new span created by the handler or transport.
 func WithSpanOptions(opts ...trace.SpanStartOption) Option {
 	return optionFunc(func(c *config) {
 		c.SpanStartOptions = append(c.SpanStartOptions, opts...)
@@ -152,7 +162,7 @@ const (
 // The events do not include per-call byte-count attributes. Total request and
 // response body sizes are recorded on the span according to HTTP semantic
 // conventions.
-func WithMessageEvents(events ...Event) Option {
+func WithMessageEvents(events ...Event) HandlerOption {
 	return optionFunc(func(c *config) {
 		for _, e := range events {
 			switch e {
@@ -166,7 +176,8 @@ func WithMessageEvents(events ...Event) Option {
 }
 
 // WithSpanNameFormatter takes a function that will be called on every
-// request and the returned string will become the Span Name.
+// request processed by the handler or transport, and the returned string will
+// become the Span Name.
 //
 // When using [http.ServeMux] (or any middleware that sets the Pattern of [http.Request]),
 // the span name formatter will run twice. Once when the span is created, and
@@ -179,7 +190,7 @@ func WithSpanNameFormatter(f func(operation string, r *http.Request) string) Opt
 
 // WithClientTrace takes a function that returns client trace instance that will be
 // applied to the requests sent through the transport returned by NewTransport.
-func WithClientTrace(f func(context.Context) *httptrace.ClientTrace) Option {
+func WithClientTrace(f func(context.Context) *httptrace.ClientTrace) TransportOption {
 	return optionFunc(func(c *config) {
 		c.ClientTrace = f
 	})
@@ -190,7 +201,7 @@ func WithClientTrace(f func(context.Context) *httptrace.ClientTrace) Option {
 //
 // It is the only source of the server.address and server.port attributes on
 // server metrics. The client-supplied Host header is never used for them.
-func WithServerName(server string) Option {
+func WithServerName(server string) HandlerOption {
 	return optionFunc(func(c *config) {
 		c.ServerName = server
 	})
@@ -210,7 +221,7 @@ func WithMetricAttributesFn(metricAttributesFn func(r *http.Request) []attribute
 // WithRouteTracking enables [RouteMiddleware] to record matched routes on the
 // server span and metrics created by [NewHandler] or [NewMiddleware] when
 // intervening middleware copies the request.
-func WithRouteTracking() Option {
+func WithRouteTracking() HandlerOption {
 	return optionFunc(func(c *config) {
 		c.RouteTracking = true
 	})
