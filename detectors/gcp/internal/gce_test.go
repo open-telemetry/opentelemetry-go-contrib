@@ -109,6 +109,118 @@ func TestGCEAvailabilityZoneAndRegion(t *testing.T) {
 	assert.Equal(t, fakeRegion, region)
 }
 
+func TestGCEAvailabilityZoneAndRegionFormats(t *testing.T) {
+	tests := []struct {
+		name       string
+		zone       string
+		wantZone   string
+		wantRegion string
+		wantErr    bool
+	}{
+		{
+			name:       "standard zone",
+			zone:       "projects/1234567890/zones/us-central1-a",
+			wantZone:   "us-central1-a",
+			wantRegion: "us-central1",
+		},
+		{
+			name:       "AI zone",
+			zone:       "projects/1234567890/zones/us-west4-ai2b",
+			wantZone:   "us-west4-ai2b",
+			wantRegion: "us-west4",
+		},
+		{
+			name:       "universe-prefixed zone",
+			zone:       "projects/1234567890/zones/u-us-east1-b",
+			wantZone:   "u-us-east1-b",
+			wantRegion: "u-us-east1",
+		},
+		{
+			name:       "universe-prefixed quarantine zone",
+			zone:       "projects/1234567890/zones/u-europe-west1q-a",
+			wantZone:   "u-europe-west1q-a",
+			wantRegion: "u-europe-west1q",
+		},
+		{
+			name:       "universe-prefixed AI zone",
+			zone:       "projects/1234567890/zones/u-us-west4-ai2b",
+			wantZone:   "u-us-west4-ai2b",
+			wantRegion: "u-us-west4",
+		},
+		{
+			name:    "bare standard region rejected",
+			zone:    "us-central1",
+			wantErr: true,
+		},
+		{
+			name:    "bare universe-prefixed region rejected",
+			zone:    "u-us-east1",
+			wantErr: true,
+		},
+		{
+			name:    "short universe-prefixed string rejected",
+			zone:    "u-us",
+			wantErr: true,
+		},
+		{
+			name:    "double universe prefix rejected",
+			zone:    "u-u-us-east1-a",
+			wantErr: true,
+		},
+		{
+			name:    "empty segment rejected",
+			zone:    "u--east1-a",
+			wantErr: true,
+		},
+		{
+			name:    "trailing hyphen rejected",
+			zone:    "u-us-east1-",
+			wantErr: true,
+		},
+		{
+			name:    "too many segments rejected",
+			zone:    "us-central1-a-b",
+			wantErr: true,
+		},
+		{
+			name:    "universe-prefixed too many segments rejected",
+			zone:    "u-us-east1-a-b",
+			wantErr: true,
+		},
+		{
+			name:    "whitespace segments rejected",
+			zone:    " - - ",
+			wantErr: true,
+		},
+		{
+			name:    "uppercase rejected",
+			zone:    "US-CENTRAL1-A",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewTestDetector(newFakeMetadataTransport(t, "instance/zone", tc.zone), &FakeOSProvider{})
+			zone, region, err := d.GCEAvailabilityZoneAndRegion(t.Context())
+			if tc.wantErr {
+				assert.Error(t, err)
+				assert.Empty(t, zone)
+				assert.Empty(t, region)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tc.wantZone, zone)
+			assert.Equal(t, tc.wantRegion, region)
+		})
+	}
+}
+
+func TestRegionFromZoneRejectsFullPath(t *testing.T) {
+	_, err := RegionFromZone("projects/1234567890/zones/us-central1-a")
+	assert.Error(t, err)
+}
+
 func TestGCEAvailabilityZoneAndRegionMalformedZone(t *testing.T) {
 	d := NewTestDetector(newFakeMetadataTransport(t,
 		"instance/zone", "us-central1",

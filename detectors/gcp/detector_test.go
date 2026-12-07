@@ -91,6 +91,26 @@ func TestDetect(t *testing.T) {
 			),
 		},
 		{
+			desc: "zonal GKE cluster in universe-prefixed zone",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "u-us-east1-b",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("u-us-east1-b"),
+				semconv.CloudRegion("u-us-east1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
 			desc: "zonal GKE cluster with malformed zone omits cloud.region",
 			detector: &detector{detector: &fakeGCPDetector{
 				projectID:           "my-project",
@@ -106,6 +126,25 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with bare universe-prefixed region omits cloud.region",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "u-us-east1",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("u-us-east1"),
 				semconv.HostID("1472385723456792345"),
 			),
 		},
@@ -868,18 +907,28 @@ func TestRegionFromZone(t *testing.T) {
 		{zone: "europe-west3-c", region: "europe-west3", ok: true},
 		{zone: "northamerica-northeast2-b", region: "northamerica-northeast2", ok: true},
 		{zone: "us-west4-ai2b", region: "us-west4", ok: true},
+		{zone: "u-us-east1-b", region: "u-us-east1", ok: true},
+		{zone: "u-europe-west1q-a", region: "u-europe-west1q", ok: true},
+		{zone: "u-us-west4-ai2b", region: "u-us-west4", ok: true},
 		{zone: "", ok: false},
 		{zone: "us", ok: false},
 		{zone: "us-central1", ok: false},
+		{zone: "u-us", ok: false},
+		{zone: "u-us-east1", ok: false},
+		{zone: "u-u-us-east1-a", ok: false},
 		{zone: "-a", ok: false},
 		{zone: "-central1-c", ok: false},
 		{zone: "us-central1-", ok: false},
+		{zone: "u-us-east1-", ok: false},
 		{zone: "us--c", ok: false},
 		{zone: "us--central1-c", ok: false},
+		{zone: "u--east1-a", ok: false},
+		{zone: "us-central1-a-b", ok: false},
+		{zone: "u-us-east1-a-b", ok: false},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
-			region, ok := regionFromZone(tc.zone)
-			assert.Equal(t, tc.ok, ok)
+			region, err := internal.RegionFromZone(tc.zone)
+			assert.Equal(t, tc.ok, err == nil)
 			assert.Equal(t, tc.region, region)
 		})
 	}
@@ -929,6 +978,74 @@ func TestDetectGKEClusterLocation(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "zonal GKE cluster in universe-prefixed zone",
+			clusterLocation: "u-us-east1-b",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("u-us-east1-b"),
+				semconv.CloudRegion("u-us-east1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "zonal GKE cluster in universe-prefixed quarantine zone",
+			clusterLocation: "u-europe-west1q-a",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("u-europe-west1q-a"),
+				semconv.CloudRegion("u-europe-west1q"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "zonal GKE cluster in universe-prefixed AI zone",
+			clusterLocation: "u-us-west4-ai2b",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("u-us-west4-ai2b"),
+				semconv.CloudRegion("u-us-west4"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "regional GKE cluster in universe-prefixed region",
+			clusterLocation: "u-us-east1",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudRegion("u-us-east1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "regional GKE cluster in universe-prefixed quarantine region",
+			clusterLocation: "u-europe-west1q",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudRegion("u-europe-west1q"),
 				semconv.HostID("1472385723456792345"),
 			),
 		},
