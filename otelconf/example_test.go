@@ -52,6 +52,46 @@ func Example() {
 	otel.SetTextMapPropagator(s.Propagator())
 }
 
+// Add values to a configuration file that only the application knows at
+// startup, such as a generated service.instance.id, before creating the SDK.
+func ExampleCreateSDK() {
+	c, err := otelconf.ParseYAML([]byte(`
+file_format: "1.0"
+resource:
+  attributes:
+    - name: service.name
+      value: example
+tracer_provider:
+  processors:
+    - simple:
+        exporter:
+          console:
+`))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if c.Resource == nil {
+		c.Resource = &otelconf.Resource{}
+	}
+	c.Resource.Attributes = append(c.Resource.Attributes, otelconf.AttributeNameValue{
+		Name:  "service.instance.id",
+		Value: "627cc493-f310-47de-96bd-71410b7dec09",
+	})
+
+	s, err := otelconf.CreateSDK(otelconf.WithOpenTelemetryConfiguration(*c))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		if err := s.Shutdown(context.Background()); err != nil {
+			log.Fatal(err)
+		}
+	}()
+	otel.SetTracerProvider(s.TracerProvider())
+	// Output:
+}
+
 // Serve metrics on the application's own HTTP server: build the Prometheus
 // exporter in code with the application's registry and pass it as a reader
 // with WithMeterProviderOptions. The configuration then needs a meter_provider,
