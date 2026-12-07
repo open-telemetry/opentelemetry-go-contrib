@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
@@ -266,6 +267,7 @@ func BenchmarkServerHandler_HandleRPC_InHeader(b *testing.B) {
 			IP:   net.IPv4(127, 0, 0, 1),
 			Port: 50051,
 		},
+		Header: metadata.Pairs(":authority", "api.example:443"),
 	}
 	end := &stats.End{EndTime: time.Now()}
 

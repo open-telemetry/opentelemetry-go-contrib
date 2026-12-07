@@ -300,7 +300,10 @@ func TestNilInstruments(t *testing.T) {
 		assert.NotPanics(t, func() { h.duration.Record(ctx, 0, "") }, "duration")
 
 		rpcCtx := h.TagRPC(ctx, &stats.RPCTagInfo{FullMethodName: "/pkg.Service/Method"})
-		inHeader := &stats.InHeader{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50051}}
+		inHeader := &stats.InHeader{
+			LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50051},
+			Header:    metadata.Pairs(":authority", "api.example:443"),
+		}
 		assert.NotPanics(t, func() {
 			h.HandleRPC(rpcCtx, inHeader)
 			h.HandleRPC(rpcCtx, &stats.End{})

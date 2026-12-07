@@ -21,6 +21,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/semconv/v1.45.0/rpcconv"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 )
 
@@ -117,11 +118,6 @@ func TestClientHandlerUsesDialTargetWhenPresent(t *testing.T) {
 	}
 }
 
-type staticAddr string
-
-func (staticAddr) Network() string  { return "custom" }
-func (a staticAddr) String() string { return string(a) }
-
 func collectServerDurationAttrs(t *testing.T, reader *sdkmetric.ManualReader) attribute.Set {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
@@ -139,8 +135,6 @@ func collectServerDurationAttrs(t *testing.T, reader *sdkmetric.ManualReader) at
 func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 	const optInEnvKey = "OTEL_GO_X_RPC_METRICS_OPTIN"
 	tcpIPv4 := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50051}
-	tcpIPv6 := &net.TCPAddr{IP: net.IPv6loopback, Port: 50051}
-	tcpPortZero := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 0}
 	unixAddr := &net.UnixAddr{Name: "/tmp/grpc.sock", Net: "unix"}
 	unixColonAddr := &net.UnixAddr{Name: "/tmp/grpc:50051", Net: "unix"}
 
@@ -167,15 +161,17 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 		unsetEnv       bool
 		envVal         string
 		localAddr      net.Addr
+		header         metadata.MD
 		noopTracer     bool
 		extraOpts      []Option
 		wantMetricAttr []attribute.KeyValue
 		wantSpanAddr   []attribute.KeyValue
 	}{
 		{
-			name:           "unset defaults off while span still records address and port",
+			name:           "unset defaults off while span still records LocalAddr",
 			unsetEnv:       true,
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			wantMetricAttr: baseAttrs,
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
@@ -183,6 +179,7 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			name:           "empty env defaults off",
 			envVal:         "",
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			wantMetricAttr: baseAttrs,
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
@@ -190,113 +187,200 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 			name:           "unknown opt-in value defaults off",
 			envVal:         "unknown.attribute",
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			wantMetricAttr: baseAttrs,
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "server.address only",
+			name:           "server.address only from authority differing from LocalAddr",
 			envVal:         "server.address",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
+			header:         metadata.Pairs(":authority", "api.example:443"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "server.port only",
+			name:           "server.port only from authority differing from LocalAddr",
 			envVal:         "server.port",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: withBase(semconv.ServerPort(50051)),
+			header:         metadata.Pairs(":authority", "api.example:443"),
+			wantMetricAttr: withBase(semconv.ServerPort(443)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "server.address and server.port",
+			name:           "server.address and server.port from authority differing from LocalAddr",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			header:         metadata.Pairs(":authority", "api.example:443"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example"), semconv.ServerPort(443)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "whitespace around values",
+			name:           "whitespace around opt-in values",
 			envVal:         " server.address , server.port ",
 			localAddr:      tcpIPv4,
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			header:         metadata.Pairs(":authority", "api.example:443"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example"), semconv.ServerPort(443)),
 			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "ipv6 address and port",
+			name:           "authority without port emits server.address only",
 			envVal:         "server.address,server.port",
-			localAddr:      tcpIPv6,
-			wantMetricAttr: withBase(semconv.ServerAddress("::1"), semconv.ServerPort(50051)),
-			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(50051)},
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
+			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
 		},
 		{
-			name:           "unix socket omits server.port",
-			envVal:         "server.address,server.port",
-			localAddr:      unixAddr,
-			wantMetricAttr: withBase(semconv.ServerAddress("/tmp/grpc.sock")),
-			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
-		},
-		{
-			name:           "unix socket with server.port only emits neither",
+			name:           "authority without port with server.port only emits neither",
 			envVal:         "server.port",
-			localAddr:      unixAddr,
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example"),
 			wantMetricAttr: baseAttrs,
-			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
 		},
 		{
-			name:           "unix socket containing colon preserves full path and omits server.port",
+			name:           "bracketed ipv6 authority with port",
 			envVal:         "server.address,server.port",
-			localAddr:      unixColonAddr,
-			wantMetricAttr: withBase(semconv.ServerAddress("/tmp/grpc:50051")),
-			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc:50051")},
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "[::1]:443"),
+			wantMetricAttr: withBase(semconv.ServerAddress("::1"), semconv.ServerPort(443)),
+		},
+		{
+			name:           "bracketed ipv6 authority without port",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "[::1]"),
+			wantMetricAttr: withBase(semconv.ServerAddress("::1")),
+		},
+		{
+			name:           "unclosed bracket ipv6 authority omits both",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "[::1"),
+			wantMetricAttr: baseAttrs,
+		},
+		{
+			name:           "nested bracket ipv6 authority omits both",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "[[::1]"),
+			wantMetricAttr: baseAttrs,
+		},
+		{
+			name:           "unbracketed ipv6 authority omits both",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "::1"),
+			wantMetricAttr: baseAttrs,
+		},
+		{
+			name:           "trailing garbage after ipv6 bracket omits both",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "[::1]extra"),
+			wantMetricAttr: baseAttrs,
+		},
+		{
+			name:           "empty port omits server.port on metrics",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
 		},
 		{
 			name:           "zero port omits server.port on metrics",
 			envVal:         "server.address,server.port",
-			localAddr:      tcpPortZero,
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:0"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
 		},
 		{
 			name:           "negative port omits server.port on metrics",
 			envVal:         "server.address,server.port",
-			localAddr:      staticAddr("192.0.2.10:-1"),
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10")),
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:-1"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
+		},
+		{
+			name:           "out-of-range port omits server.port on metrics",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:65536"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
+		},
+		{
+			name:           "non-numeric port omits server.port on metrics",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:https"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example")),
 		},
 		{
 			name:           "empty host with valid port emits server.port only on metrics",
 			envVal:         "server.address,server.port",
-			localAddr:      staticAddr(":50051"),
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", ":50051"),
 			wantMetricAttr: withBase(semconv.ServerPort(50051)),
 		},
 		{
-			name:           "empty local address string omits both on metrics",
+			name:           "empty authority omits both on metrics",
 			envVal:         "server.address,server.port",
-			localAddr:      staticAddr(""),
+			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", ""),
 			wantMetricAttr: baseAttrs,
 		},
 		{
-			name:           "nil LocalAddr omits both",
+			name:           "nil header omits both on metrics while span still records LocalAddr",
+			envVal:         "server.address,server.port",
+			localAddr:      tcpIPv4,
+			header:         nil,
+			wantMetricAttr: baseAttrs,
+			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)},
+		},
+		{
+			name:           "nil LocalAddr still records metric attributes from authority",
 			envVal:         "server.address,server.port",
 			localAddr:      nil,
-			wantMetricAttr: baseAttrs,
+			header:         metadata.Pairs(":authority", "api.example:443"),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example"), semconv.ServerPort(443)),
+		},
+		{
+			name:           "unix socket LocalAddr preserves span path while metrics use authority",
+			envVal:         "server.address,server.port",
+			localAddr:      unixAddr,
+			header:         metadata.Pairs(":authority", "localhost"),
+			wantMetricAttr: withBase(semconv.ServerAddress("localhost")),
+			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
+		},
+		{
+			name:           "unix socket containing colon preserves full path on span and uses authority on metrics",
+			envVal:         "server.address,server.port",
+			localAddr:      unixColonAddr,
+			header:         metadata.Pairs(":authority", "localhost"),
+			wantMetricAttr: withBase(semconv.ServerAddress("localhost")),
+			wantSpanAddr:   []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc:50051")},
 		},
 		{
 			name:           "records metrics when tracer is noop",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			noopTracer:     true,
-			wantMetricAttr: withBase(semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(semconv.ServerAddress("api.example"), semconv.ServerPort(443)),
 		},
 		{
 			name:           "preserves WithMetricAttributes and WithMetricAttributesFn when opted in",
 			envVal:         "server.address,server.port",
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			extraOpts:      customMetricOpts,
-			wantMetricAttr: withBase(staticAttr, dynamicAttr, semconv.ServerAddress("192.0.2.10"), semconv.ServerPort(50051)),
+			wantMetricAttr: withBase(staticAttr, dynamicAttr, semconv.ServerAddress("api.example"), semconv.ServerPort(443)),
 		},
 		{
 			name:           "preserves WithMetricAttributes and WithMetricAttributesFn when opted out",
 			envVal:         "",
 			localAddr:      tcpIPv4,
+			header:         metadata.Pairs(":authority", "api.example:443"),
 			extraOpts:      customMetricOpts,
 			wantMetricAttr: withBase(staticAttr, dynamicAttr),
 		},
@@ -330,7 +414,7 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 
 			h := NewServerHandler(opts...)
 			ctx := h.TagRPC(t.Context(), &stats.RPCTagInfo{FullMethodName: "/pkg.Service/Method"})
-			h.HandleRPC(ctx, &stats.InHeader{LocalAddr: tt.localAddr})
+			h.HandleRPC(ctx, &stats.InHeader{LocalAddr: tt.localAddr, Header: tt.header})
 			now := time.Now()
 			h.HandleRPC(ctx, &stats.End{BeginTime: now, EndTime: now.Add(time.Millisecond)})
 
@@ -348,7 +432,7 @@ func TestServerHandlerMetricServerAddrOptIn(t *testing.T) {
 
 func TestServerHandlerMetricServerAddrOptInSnapshotAtConstruction(t *testing.T) {
 	const optInEnvKey = "OTEL_GO_X_RPC_METRICS_OPTIN"
-	localAddr := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50051}
+	header := metadata.Pairs(":authority", "api.example:443")
 
 	t.Run("disabled at construction ignores later opt-in", func(t *testing.T) {
 		t.Setenv(optInEnvKey, "")
@@ -365,7 +449,7 @@ func TestServerHandlerMetricServerAddrOptInSnapshotAtConstruction(t *testing.T) 
 		t.Setenv(optInEnvKey, "server.address,server.port")
 
 		ctx := h.TagRPC(t.Context(), &stats.RPCTagInfo{FullMethodName: "/pkg.Service/Method"})
-		h.HandleRPC(ctx, &stats.InHeader{LocalAddr: localAddr})
+		h.HandleRPC(ctx, &stats.InHeader{Header: header})
 		now := time.Now()
 		h.HandleRPC(ctx, &stats.End{BeginTime: now, EndTime: now.Add(time.Millisecond)})
 
@@ -389,16 +473,16 @@ func TestServerHandlerMetricServerAddrOptInSnapshotAtConstruction(t *testing.T) 
 		t.Setenv(optInEnvKey, "")
 
 		ctx := h.TagRPC(t.Context(), &stats.RPCTagInfo{FullMethodName: "/pkg.Service/Method"})
-		h.HandleRPC(ctx, &stats.InHeader{LocalAddr: localAddr})
+		h.HandleRPC(ctx, &stats.InHeader{Header: header})
 		now := time.Now()
 		h.HandleRPC(ctx, &stats.End{BeginTime: now, EndTime: now.Add(time.Millisecond)})
 
 		gotAttrs := collectServerDurationAttrs(t, reader)
 		addrVal, ok := gotAttrs.Value(semconv.ServerAddressKey)
 		require.True(t, ok)
-		assert.Equal(t, "192.0.2.10", addrVal.AsString())
+		assert.Equal(t, "api.example", addrVal.AsString())
 		portVal, ok := gotAttrs.Value(semconv.ServerPortKey)
 		require.True(t, ok)
-		assert.Equal(t, int64(50051), portVal.AsInt64())
+		assert.Equal(t, int64(443), portVal.AsInt64())
 	})
 }
