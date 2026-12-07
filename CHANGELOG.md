@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- Resolve the Compute Engine API endpoint from `GOOGLE_CLOUD_UNIVERSE_DOMAIN` or instance metadata `universe/universe-domain`, validate credential universe domains, and use offline self-signed JWTs for non-default universe service account credentials in `go.opentelemetry.io/contrib/detectors/gcp`.
+- Resolve the Compute Engine API endpoint from `GOOGLE_CLOUD_UNIVERSE_DOMAIN` or instance metadata `universe/universe-domain`, validate credential universe domains, and use offline self-signed JWTs for non-default universe service account credentials in `go.opentelemetry.io/contrib/detectors/gcp`. (#10540)
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
 - Fix a panic when converting a typed nil pointer error in `go.opentelemetry.io/contrib/bridges/otellogr`, `go.opentelemetry.io/contrib/bridges/otellogrus`, `go.opentelemetry.io/contrib/bridges/otelslog`, and `go.opentelemetry.io/contrib/bridges/otelzap`. It is now converted to an empty value. (#10448)
