@@ -6,10 +6,12 @@ package azurevm
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -266,6 +268,33 @@ func TestDetect(t *testing.T) {
 			assert.Equal(t, tCase.expected.resource, azureResource)
 		})
 	}
+}
+
+// The detector has no shutdown path, so a successful detection must not leave
+// a connection to the metadata service open.
+func TestDetectClosesConnection(t *testing.T) {
+	var open atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, fullMetadata)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	detector := NewResourceDetector()
+	detector.endpoint = srv.URL
+
+	_, err := detector.Detect(t.Context())
+	require.NoError(t, err)
+
+	assert.Eventually(t, func() bool { return open.Load() == 0 }, time.Second, 10*time.Millisecond)
 }
 
 func TestGetJSONMetadataTimeout(t *testing.T) {
