@@ -5,6 +5,7 @@ package otelhttp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/internal/request"
 )
@@ -895,6 +897,11 @@ func TestHandlerServeMuxRouteMetric(t *testing.T) {
 	require.Len(t, rm.ScopeMetrics[0].Metrics, 3)
 
 	wantRoute := attribute.String("http.route", "/foo/{id}")
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "GET /foo/{id}", spans[0].Name())
+	assert.Contains(t, spans[0].Attributes(), wantRoute, "server span should carry http.route")
+
 	for _, m := range rm.ScopeMetrics[0].Metrics {
 		switch data := m.Data.(type) {
 		case metricdata.Histogram[int64]:
@@ -907,6 +914,593 @@ func TestHandlerServeMuxRouteMetric(t *testing.T) {
 			t.Fatalf("unexpected metric data type %T for metric %s", m.Data, m.Name)
 		}
 	}
+}
+
+func TestHandlerServeMuxRouteSpanAttribute(t *testing.T) {
+	testCases := []struct {
+		name           string
+		handler        func() http.Handler
+		opts           []Option
+		method         string
+		target         string
+		initialPattern string
+		wantStatus     int
+		wantSpanName   string
+		wantRoute      string
+		wantHasRoute   bool
+	}{
+		{
+			name: "method-prefixed ServeMux pattern sets http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodGet,
+			target:       "http://example.com/items/42",
+			wantSpanName: "GET /items/{id}",
+			wantRoute:    "/items/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "host-prefixed ServeMux pattern strips host from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("example.com/items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodGet,
+			target:       "http://example.com/items/42",
+			wantSpanName: "GET /items/{id}",
+			wantRoute:    "/items/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "nested ServeMux updates http.route to matched inner pattern",
+			handler: func() http.Handler {
+				inner := http.NewServeMux()
+				inner.HandleFunc("GET /api/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return inner
+			},
+			method:         http.MethodGet,
+			target:         "http://example.com/api/users/99",
+			initialPattern: "/api/",
+			wantSpanName:   "GET /api/users/{id}",
+			wantRoute:      "/api/users/{id}",
+			wantHasRoute:   true,
+		},
+		{
+			name: "unmatched ServeMux request omits http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodGet,
+			target:       "http://example.com/unknown",
+			wantSpanName: "GET",
+			wantHasRoute: false,
+		},
+		{
+			name: "pattern without slash omits empty http.route",
+			handler: func() http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.Pattern = "example.com"
+					w.WriteHeader(http.StatusOK)
+				})
+			},
+			method:       http.MethodGet,
+			target:       "http://example.com/items/42",
+			wantSpanName: "GET",
+			wantHasRoute: false,
+		},
+		{
+			name: "unchanged pre-populated pattern preserves WithSpanOptions http.route",
+			handler: func() http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+			},
+			opts: []Option{
+				WithSpanOptions(trace.WithAttributes(attribute.String("http.route", "/custom"))),
+			},
+			method:         http.MethodGet,
+			target:         "http://example.com/items/42",
+			initialPattern: "GET /items/{id}",
+			wantSpanName:   "GET /items/{id}",
+			wantRoute:      "/custom",
+			wantHasRoute:   true,
+		},
+		{
+			name: "equivalent normalized pattern preserves WithSpanOptions http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanOptions(trace.WithAttributes(attribute.String("http.route", "/custom"))),
+			},
+			method:         http.MethodGet,
+			target:         "http://example.com/items/42",
+			initialPattern: "/items/{id}",
+			wantSpanName:   "GET /items/{id}",
+			wantRoute:      "/custom",
+			wantHasRoute:   true,
+		},
+		{
+			name: "RouteMiddleware inner route takes precedence over outer ServeMux pattern",
+			handler: func() http.Handler {
+				inner := http.NewServeMux()
+				inner.HandleFunc("GET /api/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				outer := http.NewServeMux()
+				outer.Handle("/api/", copyRouteRequest(RouteMiddleware(inner)))
+				return outer
+			},
+			opts: []Option{
+				WithRouteTracking(),
+			},
+			method:       http.MethodGet,
+			target:       "http://example.com/api/users/99",
+			wantSpanName: "GET /api/users/{id}",
+			wantRoute:    "/api/users/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT trailing-slash redirect omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/1/",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped path omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%20b",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/a b/",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped trailing slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%2F",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT /rpc/a//",
+			wantHasRoute: false,
+		},
+		{
+			// Go 1.26 and earlier clean the redirect destination stored in
+			// Request.Pattern ("/rpc/1/"), while later versions preserve the
+			// dot segment ("/rpc/./1/"). Use a fixed span name so the test
+			// passes for both.
+			name: "CONNECT trailing-slash redirect with dot segment omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/./1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with escaped dot segment omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/%2E/1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with dot segment and escaped trailing slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/./a%2F",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash redirect with repeated slash omits concrete path from http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{segment}/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			opts: []Option{
+				WithSpanNameFormatter(func(string, *http.Request) string {
+					return "CONNECT redirect"
+				}),
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc//1",
+			wantStatus:   http.StatusTemporaryRedirect,
+			wantSpanName: "CONNECT redirect",
+			wantHasRoute: false,
+		},
+		{
+			name: "CONNECT trailing-slash match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1/",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}/",
+			wantRoute:    "/rpc/{id}/",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT exact match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT exact match with escaped trailing slash preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("CONNECT /rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/a%2F",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
+		{
+			name: "CONNECT methodless match preserves route template in http.route",
+			handler: func() http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc("/rpc/{id}", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+				return mux
+			},
+			method:       http.MethodConnect,
+			target:       "/rpc/1",
+			wantStatus:   http.StatusOK,
+			wantSpanName: "CONNECT /rpc/{id}",
+			wantRoute:    "/rpc/{id}",
+			wantHasRoute: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+			opts := append([]Option{WithTracerProvider(tp)}, tc.opts...)
+			h := NewHandler(tc.handler(), "test_handler", opts...)
+
+			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
+			r.Pattern = tc.initialPattern
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, r)
+			if tc.wantStatus != 0 {
+				assert.Equal(t, tc.wantStatus, rr.Code)
+			}
+
+			spans := sr.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, tc.wantSpanName, spans[0].Name())
+
+			attrSet := attribute.NewSet(spans[0].Attributes()...)
+			gotRoute, ok := attrSet.Value("http.route")
+			assert.Equal(t, tc.wantHasRoute, ok)
+			if tc.wantHasRoute {
+				assert.Equal(t, tc.wantRoute, gotRoute.AsString())
+			}
+		})
+	}
+}
+
+func TestHandlerServeMuxRouteSpanAttribute_PanicPreservation(t *testing.T) {
+	t.Run("default formatter preserves panic value and route", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /panic/{id}", func(http.ResponseWriter, *http.Request) {
+			panic("handler panic")
+		})
+		h := NewHandler(mux, "test_handler", WithTracerProvider(tp))
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/panic/123", http.NoBody)
+		var gotPanic any
+		func() {
+			defer func() { gotPanic = recover() }()
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+
+		assert.Equal(t, "handler panic", gotPanic)
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		assert.Equal(t, "GET /panic/{id}", spans[0].Name())
+		assert.Contains(t, spans[0].Attributes(), attribute.String("http.route", "/panic/{id}"))
+	})
+
+	t.Run("panicking formatter does not replace http.ErrAbortHandler", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /abort/{id}", func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+		h := NewHandler(
+			mux,
+			"test_handler",
+			WithTracerProvider(tp),
+			WithSpanNameFormatter(func(_ string, r *http.Request) string {
+				if r.Pattern != "" {
+					panic("formatter failed on aborted request")
+				}
+				return "initial"
+			}),
+		)
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/abort/123", http.NoBody)
+		var gotPanic any
+		func() {
+			defer func() { gotPanic = recover() }()
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+
+		assert.Same(t, http.ErrAbortHandler, gotPanic)
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		assert.Equal(t, "initial", spans[0].Name())
+		assert.Contains(t, spans[0].Attributes(), attribute.String("http.route", "/abort/{id}"))
+	})
+}
+
+func TestHandlerServeMuxRouteSpanAttribute_PreservesInnerRouteRecordedDuringFallbackFormat(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	releaseInner := make(chan struct{})
+	innerDone := make(chan struct{})
+
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /api/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		<-releaseInner
+		w.WriteHeader(http.StatusOK)
+	})
+
+	wrappedInner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(innerDone)
+		RouteMiddleware(inner).ServeHTTP(w, r)
+	})
+
+	outer := http.NewServeMux()
+	outer.Handle("/api/", http.TimeoutHandler(copyRouteRequest(wrappedInner), 10*time.Millisecond, "timed out"))
+
+	h := NewHandler(
+		outer,
+		"test_handler",
+		WithTracerProvider(tp),
+		WithMeterProvider(mp),
+		WithRouteTracking(),
+		WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			if r.Pattern == "/api/" {
+				// Fallback formatting must run outside route.Lock so RouteMiddleware
+				// can finish recording the inner route concurrently.
+				lockHeld := false
+				if route, ok := r.Context().Value(routeContextKey{}).(*routeContext); ok && route != nil {
+					if route.TryLock() {
+						route.Unlock()
+					} else {
+						lockHeld = true
+						t.Error("fallback spanNameFormatter must not run while holding route.Lock")
+					}
+				}
+				close(releaseInner)
+				if !lockHeld {
+					select {
+					case <-innerDone:
+					case <-time.After(5 * time.Second):
+						t.Error("timed out waiting for RouteMiddleware to finish")
+					}
+				}
+				return "GET /api/"
+			}
+			if r.Pattern != "" {
+				return r.Pattern
+			}
+			return "GET"
+		}),
+	)
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/api/users/99", http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+
+	select {
+	case <-innerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for inner handler cleanup")
+	}
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "GET /api/users/{id}", spans[0].Name())
+	attrSet := attribute.NewSet(spans[0].Attributes()...)
+	gotRoute, ok := attrSet.Value("http.route")
+	require.True(t, ok)
+	assert.Equal(t, "/api/users/{id}", gotRoute.AsString())
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	foundDuration := false
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name != "http.server.request.duration" {
+			continue
+		}
+		foundDuration = true
+		data, ok := m.Data.(metricdata.Histogram[float64])
+		require.True(t, ok)
+		require.Len(t, data.DataPoints, 1)
+		v, ok := data.DataPoints[0].Attributes.Value("http.route")
+		require.True(t, ok)
+		assert.Equal(t, "/api/users/{id}", v.AsString())
+	}
+	assert.True(t, foundDuration)
+}
+
+type nonRecordingSpanSpy struct {
+	noop.Span
+	setAttrs []attribute.KeyValue
+}
+
+func (s *nonRecordingSpanSpy) SetAttributes(kv ...attribute.KeyValue) {
+	s.setAttrs = append(s.setAttrs, kv...)
+}
+
+type nonRecordingTracerSpy struct {
+	noop.Tracer
+	span *nonRecordingSpanSpy
+}
+
+func (t *nonRecordingTracerSpy) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return trace.ContextWithSpan(ctx, t.span), t.span
+}
+
+type nonRecordingTracerProviderSpy struct {
+	noop.TracerProvider
+	tracer *nonRecordingTracerSpy
+}
+
+func (p *nonRecordingTracerProviderSpy) Tracer(_ string, _ ...trace.TracerOption) trace.Tracer {
+	return p.tracer
+}
+
+func TestHandlerServeMuxRouteSpanAttribute_NonRecordingSpanSkipsLateAttrButRecordsMetric(t *testing.T) {
+	spySpan := &nonRecordingSpanSpy{}
+	tp := &nonRecordingTracerProviderSpy{tracer: &nonRecordingTracerSpy{span: spySpan}}
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	h := NewHandler(mux, "test_handler", WithTracerProvider(tp), WithMeterProvider(mp))
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/items/42", http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+
+	for _, kv := range spySpan.setAttrs {
+		assert.NotEqual(t, attribute.Key("http.route"), kv.Key, "non-recording span must skip late http.route SetAttributes call")
+	}
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	foundDuration := false
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name != "http.server.request.duration" {
+			continue
+		}
+		foundDuration = true
+		data, ok := m.Data.(metricdata.Histogram[float64])
+		require.True(t, ok)
+		require.Len(t, data.DataPoints, 1)
+		v, ok := data.DataPoints[0].Attributes.Value("http.route")
+		require.True(t, ok)
+		assert.Equal(t, "/items/{id}", v.AsString())
+	}
+	assert.True(t, foundDuration)
 }
 
 func TestHandlerMetricsIgnoreRequestHost(t *testing.T) {
