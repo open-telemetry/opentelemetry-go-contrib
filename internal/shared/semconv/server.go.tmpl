@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -326,11 +325,7 @@ func (HTTPServer) method(method string) (attribute.KeyValue, attribute.KeyValue)
 		return attr, attribute.KeyValue{}
 	}
 
-	orig := semconv.HTTPRequestMethodOriginal(method)
-	if attr, ok := methodLookup[strings.ToUpper(method)]; ok {
-		return attr, orig
-	}
-	return semconv.HTTPRequestMethodOther, orig
+	return semconv.HTTPRequestMethodOther, semconv.HTTPRequestMethodOriginal(method)
 }
 
 func (n HTTPServer) scheme(https bool) attribute.KeyValue { //nolint:revive // ignore linter
@@ -403,7 +398,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 		}
 	}
 	protoName, protoVersion := netProtocol(req.Proto)
-	if protoName != "" {
+	if protoName != "" && protoName != "http" {
 		num++
 	}
 	if protoVersion != "" {
@@ -431,7 +426,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 	if hostPort > 0 {
 		attributes = append(attributes, semconv.ServerPort(hostPort))
 	}
-	if protoName != "" {
+	if protoName != "" && protoName != "http" {
 		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {

@@ -53,7 +53,6 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		attribute.Int64("http.status_code", 301),
 		attribute.String("key", "value"),
 		attribute.String("net.host.name", "stuff"),
-		attribute.String("net.protocol.name", "http"),
 		attribute.String("net.protocol.version", "1.1"),
 	)
 
@@ -61,7 +60,6 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		attribute.String("http.request.method", "POST"),
 		attribute.Int64("http.response.status_code", 301),
 		attribute.String("key", "value"),
-		attribute.String("network.protocol.name", "http"),
 		attribute.String("network.protocol.version", "1.1"),
 		attribute.String("server.address", "stuff"),
 		attribute.String("url.scheme", "http"),

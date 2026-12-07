@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- Align HTTP server semantic convention attributes across instrumentation modules by using case-sensitive HTTP method matching, omitting `network.protocol.name` for HTTP server metrics, and preserving non-HTTP protocol names. (#10530)
+
 ### Fixed
 
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)

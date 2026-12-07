@@ -172,7 +172,7 @@ func TestSDKIntegration(t *testing.T) {
 			path:         "/book/foo",
 			reqFunc:      nil,
 			wantSpanName: "POST /book/{title}",
-			wantMethod:   http.MethodPost,
+			wantMethod:   "_OTHER",
 			wantRoute:    "/book/{title}",
 		},
 		{
