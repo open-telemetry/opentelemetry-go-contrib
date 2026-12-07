@@ -4,7 +4,6 @@
 package otelmux
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -107,7 +106,11 @@ var validMethods = map[string]struct{}{
 
 // defaultSpanNameFunc returns the semconv based default span name.
 func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	return normalizeMethod(r.Method, "HTTP") + " " + routeName
+	method := normalizeMethod(r.Method, "HTTP")
+	if routeName == "" {
+		return method
+	}
+	return method + " " + routeName
 }
 
 // normalizeMethod returns the upper-cased m if it is a known HTTP method,
@@ -147,13 +150,7 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	routeStr := extractRoute(r)
-
-	if routeStr == "" {
-		// routeStr is recorded as http.route on metrics, so it must not
-		// carry the raw, client-controlled method.
-		method := normalizeMethod(r.Method, "_OTHER")
-		routeStr = fmt.Sprintf("HTTP %s route not found", method)
-	} else {
+	if routeStr != "" {
 		rAttr := tw.semconv.Route(routeStr)
 		opts = append(opts, trace.WithAttributes(rAttr))
 	}

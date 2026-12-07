@@ -22,6 +22,8 @@ import (
 // ScopeName is the instrumentation scope name.
 const ScopeName = "go.opentelemetry.io/otel/instrumentation/httptrace"
 
+const redactedHeaderValue = "****"
+
 // HTTP attributes.
 var (
 	HTTPStatus                 = attribute.Key("http.status")
@@ -354,7 +356,7 @@ func (ct *clientTracer) wroteHeaderField(k string, v []string) {
 	k = strings.ToLower(k)
 	value := sliceToString(v)
 	if _, ok := ct.redactedHeaders[k]; ok {
-		value = "****"
+		value = redactedHeaderValue
 	}
 	ct.root.SetAttributes(attribute.String("http.request.header."+k, value))
 }
@@ -402,10 +404,11 @@ func (ct *clientTracer) got1xxResponse(code int, header textproto.MIMEHeader) er
 	}
 	// It's possible that Got1xxResponse is called before GotFirstResponseByte at which point span can be `nil`.
 	if span != nil {
-		span.AddEvent("GOT 1xx", trace.WithAttributes(
-			HTTPStatus.Int(code),
-			HTTPHeaderMIME.String(sm2s(header)),
-		))
+		attrs := []attribute.KeyValue{HTTPStatus.Int(code)}
+		if ct.addHeaders {
+			attrs = append(attrs, HTTPHeaderMIME.String(ct.headersToString(header)))
+		}
+		span.AddEvent("GOT 1xx", trace.WithAttributes(attrs...))
 	}
 	return nil
 }
@@ -417,7 +420,7 @@ func sliceToString(value []string) string {
 	return strings.Join(value, ",")
 }
 
-func sm2s(value map[string][]string) string {
+func (ct *clientTracer) headersToString(value map[string][]string) string {
 	var buf strings.Builder
 	for k, v := range value {
 		if buf.Len() != 0 {
@@ -425,6 +428,10 @@ func sm2s(value map[string][]string) string {
 		}
 		_, _ = buf.WriteString(k)
 		_, _ = buf.WriteString("=")
+		if _, ok := ct.redactedHeaders[strings.ToLower(k)]; ok {
+			_, _ = buf.WriteString(redactedHeaderValue)
+			continue
+		}
 		_, _ = buf.WriteString(sliceToString(v))
 	}
 	return buf.String()
