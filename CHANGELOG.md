@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Add `NewResourceDetectorWithOptions`, `Option`, and `WithClusterARN` to `go.opentelemetry.io/contrib/detectors/aws/eks` for opt-in, OIDC-confirmed `aws.eks.cluster.arn` detection. (#9987)
+
 ### Changed
 
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
@@ -18,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
 - Sort the `aws.dynamodb.table_names` attribute for `BatchGetItem` and `BatchWriteItem` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, so identical requests no longer produce a different value on each call. (#10338)
 - Set the `http.route` attribute on server spans when `http.Request.Pattern` is populated during request handling (such as by `http.ServeMux`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10417)
+- Trim surrounding whitespace from `k8s.cluster.name` in `go.opentelemetry.io/contrib/detectors/aws/eks` before reporting it or using it with `DescribeCluster`. (#9987)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
@@ -45,7 +50,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
   Set `OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN=http.response.body.size` to record response body sizes on server spans. (#10055, #10359, #10450)
 - Add `DefaultMinimumRefreshInterval` and `WithMinimumRefreshInterval` to `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10066)
 - Add `WithHostID` option to `go.opentelemetry.io/contrib/detectors/k8sapi` to detect the `host.id` resource attribute from the machine ID reported by the node's kubelet. (#9973)
-- Add `NewResourceDetectorWithOptions`, `Option`, and `WithClusterARN` to `go.opentelemetry.io/contrib/detectors/aws/eks` for opt-in, OIDC-confirmed `aws.eks.cluster.arn` detection. (#9987)
 - Add support for the `aws.lambda` resource detector in `go.opentelemetry.io/contrib/otelconf/x`. (#9924)
 - Add `WithNonErrorCodes` option for `NewServerHandler` and `NewClientHandler` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` to prevent the handler from setting an error span status for specific gRPC codes. (#9209)
 - Add `go.opentelemetry.io/contrib/detectors/alibabacloud`, a new resource detector for Alibaba Cloud ECS instances and containers running on ECI, including pods on Alibaba Cloud Container Compute Service (ACS). Detects `cloud.provider`, `cloud.platform`, `cloud.region`, `cloud.availability_zone`, `cloud.account.id`, `host.id`, `host.name`, `host.type`, and `host.image.id`, matching the `alibaba/ecs` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#9905)
@@ -160,7 +164,6 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Resolve the Docker container ID from cgroup data, with a `/proc/self/mountinfo` fallback for private cgroup namespaces, so custom hostnames do not disable detection. Fall back to hostname lookup when neither source provides an ID or the Docker daemon does not recognize it. (`go.opentelemetry.io/contrib/detectors/docker`) (#10019)
 - Record client metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` when the request body is read to EOF but never closed, as done by retrying `RoundTripper`s such as `go-retryablehttp`. (#10008)
 - Reduce heap allocations on `Inject` in `go.opentelemetry.io/contrib/propagators/b3`. (#9870, #9983)
-- Trim surrounding whitespace from `k8s.cluster.name` in `go.opentelemetry.io/contrib/detectors/aws/eks` before reporting it or using it with `DescribeCluster`. (#9987)
 - Fix response body size accounting for copies through `ReadFrom` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#9998)
 - Type `AdditionalProperties` as `map[string]any` in the generated config structs of `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x` so `mapstructure`'s `,remain` decoder no longer fails on a bare `interface{}`. (#8850)
 - Prevent recording negative metric values for unknown request/response sizes in `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`. (#9433)
