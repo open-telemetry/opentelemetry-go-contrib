@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
 - Sort the `aws.dynamodb.table_names` attribute for `BatchGetItem` and `BatchWriteItem` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, so identical requests no longer produce a different value on each call. (#10338)
 - Set the `http.route` attribute on server spans when `http.Request.Pattern` is populated during request handling (such as by `http.ServeMux`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10417)
+- Close the connection to the Azure Instance Metadata Service after each detection in `go.opentelemetry.io/contrib/detectors/azure/azurevm`, instead of leaving it idle with its read and write goroutines. (#PR)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
