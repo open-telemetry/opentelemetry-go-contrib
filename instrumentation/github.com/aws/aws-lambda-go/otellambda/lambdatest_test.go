@@ -94,6 +94,8 @@ func setEnvVars(t *testing.T) {
 	t.Setenv("AWS_LAMBDA_FUNCTION_VERSION", "$LATEST")
 	t.Setenv("AWS_LAMBDA_LOG_STREAM_NAME", "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
 	t.Setenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "128")
+	t.Setenv("AWS_LAMBDA_METADATA_API", "")
+	t.Setenv("AWS_LAMBDA_METADATA_TOKEN", "")
 	t.Setenv("_X_AMZN_TRACE_ID", "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1")
 }
 
