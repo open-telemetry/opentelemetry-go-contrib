@@ -89,7 +89,13 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 		metadataClient: &http.Client{
 			Timeout:       lambdaMetadataTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+			Transport: &http.Transport{
+				Proxy:             nil,
+				DisableKeepAlives: true,
+				DialContext: (&net.Dialer{
+					Timeout: lambdaMetadataTimeout,
+				}).DialContext,
+			},
 		},
 	}
 }

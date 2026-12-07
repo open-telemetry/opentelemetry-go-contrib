@@ -4,11 +4,13 @@
 package lambda
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -168,6 +170,87 @@ func TestDetectAvailabilityZoneReturnsAPIError(t *testing.T) {
 	assert.ErrorIs(t, err, resource.ErrPartialResource)
 	require.NotNil(t, res)
 	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
+}
+
+func TestDetectAvailabilityZoneTimeout(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	requestStarted := make(chan struct{})
+	detector.metadataClient.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		close(requestStarted)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+
+	type result struct {
+		res *resource.Resource
+		err error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		res, err := detector.Detect(t.Context())
+		resultCh <- result{res: res, err: err}
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(lambdaMetadataTimeout):
+		t.Fatal("metadata request did not start")
+	}
+
+	select {
+	case result := <-resultCh:
+		assert.ErrorIs(t, result.err, resource.ErrPartialResource)
+		require.NotNil(t, result.res)
+		assert.Contains(t, result.res.Attributes(), semconv.FaaSName("testFunction"))
+	case <-time.After(2 * lambdaMetadataTimeout):
+		t.Fatal("metadata request did not time out")
+	}
+}
+
+func TestDetectAvailabilityZoneCallerCancellation(t *testing.T) {
+	setLambdaEnv(t)
+	t.Setenv(lambdaMetadataAPIEnvVar, "169.254.100.1:9001")
+	t.Setenv(lambdaMetadataTokenEnvVar, "test-token")
+
+	detector := NewResourceDetector()
+	requestStarted := make(chan struct{})
+	detector.metadataClient.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		close(requestStarted)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	type result struct {
+		res *resource.Resource
+		err error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		res, err := detector.Detect(ctx)
+		resultCh <- result{res: res, err: err}
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(lambdaMetadataTimeout):
+		cancel()
+		t.Fatal("metadata request did not start")
+	}
+	cancel()
+
+	select {
+	case result := <-resultCh:
+		assert.ErrorIs(t, result.err, resource.ErrPartialResource)
+		require.NotNil(t, result.res)
+		assert.Contains(t, result.res.Attributes(), semconv.FaaSName("testFunction"))
+	case <-time.After(lambdaMetadataTimeout):
+		t.Fatal("metadata request did not stop after caller cancellation")
+	}
 }
 
 func TestDetectAvailabilityZoneDoesNotFollowRedirect(t *testing.T) {
