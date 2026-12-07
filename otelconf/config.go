@@ -102,11 +102,22 @@ func parseConfigFileFromEnvironment(filename string) (ConfigurationOption, error
 // uses the file set in the variable `OTEL_CONFIG_FILE` to configure the SDK automatically.
 // Any file defined by `OTEL_CONFIG_FILE` will supersede all files passed with
 // [WithOpenTelemetryConfiguration].
+//
+// Use [CreateSDK] to create the SDK from a configuration model without
+// consulting the environment.
 func NewSDK(opts ...ConfigurationOption) (SDK, error) {
-	return newSDKWithDiagnosticWriter(os.Stderr, otel.SetLogger, opts...)
+	return newSDK(os.Stderr, otel.SetLogger, opts...)
 }
 
-func newSDKWithDiagnosticWriter(output io.Writer, setLogger func(logr.Logger), opts ...ConfigurationOption) (SDK, error) {
+// CreateSDK creates SDK providers based on the configuration model passed with
+// [WithOpenTelemetryConfiguration]. Unlike [NewSDK], it does not read
+// `OTEL_CONFIG_FILE`. This lets an application parse a configuration file with
+// [ParseYAML], modify the model, and create the SDK from the result.
+func CreateSDK(opts ...ConfigurationOption) (SDK, error) {
+	return createSDK(os.Stderr, otel.SetLogger, opts...)
+}
+
+func newSDK(output io.Writer, setLogger func(logr.Logger), opts ...ConfigurationOption) (SDK, error) {
 	if _, ok := os.LookupEnv(envVarConfigFileDeprecated); ok {
 		return noopSDK, errDeprecatedEnvVarUsed
 	}
@@ -119,6 +130,10 @@ func newSDKWithDiagnosticWriter(output io.Writer, setLogger func(logr.Logger), o
 		}
 		opts = append(slices.Clip(opts), opt)
 	}
+	return createSDK(output, setLogger, opts...)
+}
+
+func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...ConfigurationOption) (SDK, error) {
 	o := configOptions{
 		ctx: context.Background(),
 	}
