@@ -3,7 +3,7 @@
 
 module-sets:
   stable-v1:
-    version: v1.47.0
+    version: v1.48.0
     modules:
       - go.opentelemetry.io/contrib
       - go.opentelemetry.io/contrib/tools
@@ -15,11 +15,11 @@ module-sets:
       - go.opentelemetry.io/contrib/detectors/aws/ecs
       - go.opentelemetry.io/contrib/detectors/aws/eks
   stable-v2:
-    version: v2.6.0
+    version: v2.7.0
     modules:
       - go.opentelemetry.io/contrib/detectors/aws/ec2/v2
   experimental-instrumentation:
-    version: v0.72.0
+    version: v0.73.0
     modules:
       - go.opentelemetry.io/contrib/bridges/prometheus
       - go.opentelemetry.io/contrib/detectors/aws/lambda
@@ -49,29 +49,29 @@ module-sets:
       - go.opentelemetry.io/contrib/instrumentation/runtime
       - go.opentelemetry.io/contrib/zpages
   experimental-samplers:
-    version: v0.38.0
+    version: v0.39.0
     modules:
       - go.opentelemetry.io/contrib/samplers/jaegerremote
       - go.opentelemetry.io/contrib/samplers/jaegerremote/example
       - go.opentelemetry.io/contrib/samplers/probability/consistent
   experimental-config:
-    version: v0.27.0
+    version: v0.28.0
     modules:
       - go.opentelemetry.io/contrib/otelconf
   experimental-bridge:
-    version: v0.21.0
+    version: v0.21.1
     modules:
       - go.opentelemetry.io/contrib/bridges/otellogr
       - go.opentelemetry.io/contrib/bridges/otellogrus
       - go.opentelemetry.io/contrib/bridges/otelslog
       - go.opentelemetry.io/contrib/bridges/otelzap
   experimental-processors:
-    version: v0.17.0
+    version: v0.17.1
     modules:
       - go.opentelemetry.io/contrib/processors/baggagecopy
       - go.opentelemetry.io/contrib/processors/minsev
   experimental-detectors:
-    version: v0.19.0
+    version: v0.20.0
     modules:
       - go.opentelemetry.io/contrib/detectors/alibaba/ecs
       - go.opentelemetry.io/contrib/detectors/alibabacloud
@@ -85,6 +85,7 @@ module-sets:
       - go.opentelemetry.io/contrib/detectors/digitalocean
       - go.opentelemetry.io/contrib/detectors/docker
       - go.opentelemetry.io/contrib/detectors/dynatrace
+      - go.opentelemetry.io/contrib/detectors/heroku
       - go.opentelemetry.io/contrib/detectors/hetzner
       - go.opentelemetry.io/contrib/detectors/ibmcloud/classic
       - go.opentelemetry.io/contrib/detectors/ibmcloud/vpc
