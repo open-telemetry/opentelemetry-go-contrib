@@ -113,6 +113,13 @@ func netProtocol(proto string) (name, version string) {
 	return name, version
 }
 
+// includeProtocolName reports whether network.protocol.name should be
+// recorded. The semantic conventions default it to "http", so it is only
+// emitted for other protocols.
+func includeProtocolName(name, version string) bool {
+	return name != "" && name != "http" && version != ""
+}
+
 const knownHTTPMethodsEnv = "OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"
 
 var defaultKnownHTTPMethods = []string{

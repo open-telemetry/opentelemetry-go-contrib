@@ -111,7 +111,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		numOfAttributes++
 	}
 	if protoVersion != "" {
@@ -157,7 +157,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
 	}
 
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -260,7 +260,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	// when it is "http": the spec only requires it when the name differs from
 	// the protocol implied by http.request.method.
 	protoName, protoVersion := netProtocol(resp.Proto)
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		count++
 	}
 	if protoVersion != "" {
@@ -276,7 +276,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, errorType)
 	}
 
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -340,7 +340,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		proto = resp.Proto
 	}
 	protoName, protoVersion := netProtocol(proto)
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		num++
 	}
 	if protoVersion != "" {
@@ -366,7 +366,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
