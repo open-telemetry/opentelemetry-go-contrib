@@ -1196,6 +1196,24 @@ func Test_otlpHTTPSpanExporterIgnoresEndpointEnv(t *testing.T) {
 	}
 }
 
+func Test_otlpHTTPSpanExporterEndpointWithOtherScheme(t *testing.T) {
+	var configured pathRecorder
+	httpsURL, caFile := startTLSServer(t, &configured)
+
+	// Only the host and the path are used from an endpoint with a scheme
+	// other than http or https.
+	exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLPHttpExporter{
+		Endpoint: new("other" + httpsURL[len("https"):] + "/custom/traces"),
+		Tls:      &HttpTls{CaFile: new(caFile)},
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	require.NoError(t, exporter.ExportSpans(t.Context(), tracetest.SpanStubs{{Name: "span"}}.Snapshots()))
+
+	assert.Equal(t, []string{"/custom/traces"}, configured.Paths())
+}
+
 // pathRecorder is an http.Handler that records the path of every request.
 type pathRecorder struct {
 	mu    sync.Mutex

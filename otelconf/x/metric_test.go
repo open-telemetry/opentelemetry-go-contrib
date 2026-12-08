@@ -1927,3 +1927,21 @@ func Test_otlpHTTPMetricExporterIgnoresEndpointEnv(t *testing.T) {
 		})
 	}
 }
+
+func Test_otlpHTTPMetricExporterEndpointWithOtherScheme(t *testing.T) {
+	var configured pathRecorder
+	httpsURL, caFile := startTLSServer(t, &configured)
+
+	// Only the host and the path are used from an endpoint with a scheme
+	// other than http or https.
+	exporter, err := otlpHTTPMetricExporter(t.Context(), &OTLPHttpMetricExporter{
+		Endpoint: new("other" + httpsURL[len("https"):] + "/custom/metrics"),
+		Tls:      &HttpTls{CaFile: new(caFile)},
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	require.NoError(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{}))
+
+	assert.Equal(t, []string{"/custom/metrics"}, configured.Paths())
+}

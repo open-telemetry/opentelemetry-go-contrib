@@ -967,3 +967,22 @@ func Test_otlpHTTPLogExporterIgnoresEndpointEnv(t *testing.T) {
 		})
 	}
 }
+
+func Test_otlpHTTPLogExporterEndpointWithOtherScheme(t *testing.T) {
+	var configured pathRecorder
+	httpsURL, caFile := startTLSServer(t, &configured)
+
+	// Only the host and the path are used from an endpoint with a scheme
+	// other than http or https.
+	exporter, err := otlpHTTPLogExporter(t.Context(), &OTLPHttpExporter{
+		Endpoint: new("other" + httpsURL[len("https"):] + "/custom/logs"),
+		Tls:      &HttpTls{CaFile: new(caFile)},
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+	require.NoError(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+
+	assert.Equal(t, []string{"/custom/logs"}, configured.Paths())
+}
