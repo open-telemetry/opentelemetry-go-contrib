@@ -80,7 +80,7 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 // SpanName returns the span name for an HTTP request made by a client
 // following the OpenTelemetry HTTP semantic conventions.
 func (n HTTPClient) SpanName(req *http.Request) string {
-	method := strings.ToUpper(req.Method)
+	method := req.Method
 	if standardizeHTTPMethodWithLookup(method, n.methodLookup) == "_OTHER" {
 		return "HTTP"
 	}

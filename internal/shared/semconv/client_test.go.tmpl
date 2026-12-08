@@ -1075,7 +1075,7 @@ func TestHTTPClient_SpanName(t *testing.T) {
 		{
 			name:     "lowercase standard method",
 			method:   "get",
-			wantName: "GET",
+			wantName: "HTTP",
 		},
 		{
 			name:     "unknown method",
@@ -1097,6 +1097,18 @@ func TestHTTPClient_SpanName(t *testing.T) {
 			assert.Equal(t, tt.wantName, got)
 		})
 	}
+}
+
+func TestHTTPClient_SpanName_LowercaseConfiguredMethod(t *testing.T) {
+    t.Setenv(knownHTTPMethodsEnv, "get")
+
+    client := HTTPClient{
+        methodLookup: newMethodLookup(),
+    }
+
+    req := &http.Request{Method: "get"}
+
+    assert.Equal(t, "get", client.SpanName(req))
 }
 
 func TestHTTPMethodSpanName(t *testing.T) {
