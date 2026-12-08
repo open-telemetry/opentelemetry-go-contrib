@@ -571,7 +571,7 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 				found = true
 				d, ok := m.Data.(metricdata.Histogram[float64])
 				require.True(t, ok)
-				require.Len(t, d.DataPoints, len(tt.methods))
+				require.Len(t, d.DataPoints, 1)
 				for _, dp := range d.DataPoints {
 					containsAttributes(t, dp.Attributes, []attribute.KeyValue{
 						attribute.String("http.request.method", tt.wantMethod),
