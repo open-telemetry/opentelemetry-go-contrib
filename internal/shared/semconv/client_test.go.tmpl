@@ -1097,15 +1097,15 @@ func TestHTTPClient_SpanName(t *testing.T) {
 }
 
 func TestHTTPClient_SpanName_LowercaseConfiguredMethod(t *testing.T) {
-    t.Setenv(knownHTTPMethodsEnv, "get")
+	t.Setenv(knownHTTPMethodsEnv, "get")
 
-    client := HTTPClient{
-        methodLookup: newMethodLookup(),
-    }
+	client := HTTPClient{
+	methodLookup: newMethodLookup(),
+	}
 
-    req := &http.Request{Method: "get"}
+	req := &http.Request{Method: "get"}
 
-    assert.Equal(t, "get", client.SpanName(req))
+	assert.Equal(t, "get", client.SpanName(req))
 }
 
 func TestHTTPMethodSpanName(t *testing.T) {
