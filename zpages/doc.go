@@ -40,11 +40,15 @@
 // [SpanProcessor] keeps span diagnostics in process memory:
 //
 //   - Active spans: Every recording span passed to [SpanProcessor.OnStart]
-//     with a valid [go.opentelemetry.io/otel/trace.SpanContext] is stored and
-//     removed on [SpanProcessor.OnEnd] (spans dropped by the sampler are
-//     non-recording and are not passed to the processor). Active span storage
-//     is not currently bounded by count, so recording spans that are never
-//     ended remain in memory until [SpanProcessor.Shutdown] is called.
+//     with a valid [go.opentelemetry.io/otel/trace.SpanContext] is stored
+//     across sharded FIFO queues (up to 2000 active spans total, 125 per
+//     shard across 16 shards). It is removed on [SpanProcessor.OnEnd] or
+//     [SpanProcessor.Shutdown] (spans dropped by the sampler are non-recording
+//     and are not passed to the processor). Once a shard reaches capacity,
+//     newly started spans evict the oldest active spans in that shard
+//     (including long-running spans if leaked spans fill that shard), so
+//     active counts reported by tracez may undercount once a shard limit is
+//     reached.
 //   - Completed span samples: On [SpanProcessor.OnEnd], spans are grouped by
 //     span name. Spans with status code [go.opentelemetry.io/otel/codes.Error]
 //     are sampled into a per-name error bucket; all other completed spans are
@@ -53,10 +57,13 @@
 //   - Per-bucket limits: Each latency bucket and error bucket holds up to 10
 //     spans in a circular buffer (overwriting the oldest entry when full) and
 //     accepts at most one span per second based on span end time.
-//   - Distinct span names: The number of distinct span names retained in
-//     completed sample storage is not currently bounded, and span names are
-//     never evicted. Avoid unbounded or caller-controlled span names, as each
-//     distinct name allocates and retains its own set of buckets.
+//   - Distinct span names: Completed sample storage retains at most 2000
+//     distinct span names (up to 200,000 completed spans total across 10
+//     buckets per name). Once 2000 distinct names are admitted, those names
+//     are retained until [SpanProcessor.Shutdown] (not evicted while active) and
+//     ended spans with unseen names are not sampled. Avoid unbounded or
+//     caller-controlled span names, as they can fill the table early and
+//     prevent newer span names from being sampled.
 //
 // # Shutdown Behavior
 //

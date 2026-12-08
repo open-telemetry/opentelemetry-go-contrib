@@ -73,7 +73,16 @@ var _ http.RoundTripper = &transport{}
 //	http.client.request.body.size  {By}       Size of HTTP client request bodies.
 //
 // A request is counted from the start of RoundTrip until the base
-// [http.RoundTripper] returns. This feature is experimental and may change.
+// [http.RoundTripper] returns.
+//
+// The following opt-in metric attributes are recorded when listed,
+// comma-separated, in the OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment
+// variable when NewTransport is called:
+//
+//	url.scheme  Scheme of the HTTP request URL on http.client.request.duration,
+//	            http.client.request.body.size, and http.client.active_requests.
+//
+// These opt-in features are experimental and may change.
 //
 // The default span name is the HTTP method for standard methods
 // (GET, HEAD, POST, PUT, PATCH, DELETE, CONNECT, OPTIONS, and TRACE),
@@ -122,6 +131,7 @@ func (t *transport) applyConfig(c *config) {
 	t.clientTrace = c.ClientTrace
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
 		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
+		RecordURLScheme:       x.OptInMetricAttributes.Enabled("url.scheme"),
 	})
 	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())

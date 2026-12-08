@@ -31,15 +31,20 @@ type HTTPClient struct {
 	requestDuration       httpconv.ClientRequestDuration
 	activeRequests        httpconv.ClientActiveRequests
 	recordRequestBodySize bool
+	recordURLScheme       bool
 }
 
 // HTTPClientOptions configures optional HTTP client metric behavior.
 type HTTPClientOptions struct {
 	RecordRequestBodySize bool
+	RecordURLScheme       bool
 }
 
 func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
-	client := HTTPClient{recordRequestBodySize: opts.RecordRequestBodySize}
+	client := HTTPClient{
+		recordRequestBodySize: opts.RecordRequestBodySize,
+		recordURLScheme:       opts.RecordURLScheme,
+	}
 
 	if opts.RecordRequestBodySize {
 		var err error
@@ -97,6 +102,22 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 	*/
 	requestHost, eligiblePort := serverAddressPort(req)
 
+	if eligiblePort > 0 {
+		numOfAttributes++
+	}
+	useragent := req.UserAgent()
+	if useragent != "" {
+		numOfAttributes++
+	}
+
+	protoName, protoVersion := netProtocol(req.Proto)
+	if includeProtocolName(protoName, protoVersion) {
+		numOfAttributes++
+	}
+	if protoVersion != "" {
+		numOfAttributes++
+	}
+
 	method, originalMethod := n.method(req.Method)
 	if originalMethod != (attribute.KeyValue{}) {
 		attrs = append(attrs, method, originalMethod)
@@ -112,8 +133,8 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 		c := *req.URL
 		c.User = nil
 		// An opaque URL can carry its own query, which String and the
-		// request both emit as-is, joined to RawQuery by '?'. Redact them as
-		// one query so a sensitive value spanning the join is covered.
+		// request both emit as-is, joined to RawQuery by '?'. Redact them
+		// as one query so a sensitive value spanning the join is covered.
 		if path, query, ok := strings.Cut(c.Opaque, "?"); ok {
 			if c.RawQuery != "" || c.ForceQuery {
 				query += "?" + c.RawQuery
@@ -129,6 +150,13 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 	attrs = append(attrs, semconv.URLFull(u), semconv.ServerAddress(requestHost))
 	if eligiblePort > 0 {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
+	}
+
+	if includeProtocolName(protoName, protoVersion) {
+		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
+	}
+	if protoVersion != "" {
+		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
 	}
 
 	return attrs
@@ -226,7 +254,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	// when it is "http": the spec only requires it when the name differs from
 	// the protocol implied by http.request.method.
 	protoName, protoVersion := netProtocol(resp.Proto)
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		count++
 	}
 	if protoVersion != "" {
@@ -242,7 +270,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, errorType)
 	}
 
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -266,14 +294,32 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 	return semconv.HTTPRequestMethodOther, orig
 }
 
-func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	// Three mandatory attributes are appended below:
-	// http.request.method, server.address, and url.scheme.
-	// Reserve one additional slot for the optional error.type attribute
-	// appended by MetricOptions.
-	num := 4
+// effectiveRequestHostPort returns the server.address, server.port, and target
+// scheme of req, inferring the default port for http (80) and https (443) only
+// when the request's outgoing HTTP authority has a parsed host and omits its
+// port.
+func effectiveRequestHostPort(req *http.Request) (host string, port int, scheme string) {
+	var hasPort bool
+	host, port, hasPort, scheme = requestHostPort(req)
+	if !hasPort && host != "" {
+		switch {
+		case strings.EqualFold(scheme, "http"):
+			port = 80
+		case strings.EqualFold(scheme, "https"):
+			port = 443
+		}
+	}
+	return host, port, scheme
+}
 
-	requestHost, port := serverAddressPort(req)
+func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
+	// Reserve space for http.request.method, server.address, and the optional
+	// error.type attribute appended by MetricOptions.
+	num := 3
+	if n.recordURLScheme {
+		num++
+	}
+	requestHost, port, scheme := effectiveRequestHostPort(req)
 	if port > 0 {
 		num++
 	}
@@ -286,7 +332,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		proto = resp.Proto
 	}
 	protoName, protoVersion := netProtocol(proto)
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		num++
 	}
 	if protoVersion != "" {
@@ -302,13 +348,15 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		attributes,
 		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
 		semconv.ServerAddress(requestHost),
-		n.scheme(req),
 	)
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req, scheme))
+	}
 
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -404,21 +452,11 @@ func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts Metri
 // http.client.active_requests metric for req, with additionalAttributes. The
 // same option must be passed to both the increment and the decrement of a
 // request.
-func (HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
-	requestHost, port := requestHostPort(req)
-	if port <= 0 && req.URL != nil {
-		// server.port is required for this metric, and it has no url.scheme
-		// to tell http and https apart, so default ports are kept.
-		switch req.URL.Scheme {
-		case "http":
-			port = 80
-		case "https":
-			port = 443
-		}
-	}
+func (n HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
+	requestHost, port, scheme := effectiveRequestHostPort(req)
 	// The constant capacity keeps the slice off the heap when there are no
 	// additional attributes.
-	attributes := append(make([]attribute.KeyValue, 0, 3), additionalAttributes...)
+	attributes := append(make([]attribute.KeyValue, 0, 4), additionalAttributes...)
 	attributes = append(
 		attributes,
 		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
@@ -426,6 +464,9 @@ func (HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes [
 	)
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
+	}
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req, scheme))
 	}
 	return metric.WithAttributeSet(attribute.NewSet(attributes...))
 }
@@ -451,24 +492,92 @@ func (n HTTPClient) AddActiveRequests(ctx context.Context, incr int64, opt metri
 // serverAddressPort returns the server.address and server.port of req. The
 // port is -1 when it is unknown or the default port of the scheme.
 func serverAddressPort(req *http.Request) (host string, port int) {
-	host, port = requestHostPort(req)
-	return host, requiredHTTPPort(req.URL != nil && req.URL.Scheme == "https", port)
+	var scheme string
+	host, port, _, scheme = requestHostPort(req)
+	return host, requiredHTTPPort(strings.EqualFold(scheme, "https"), port)
 }
 
-// requestHostPort returns the host and port of req as written in its URL or
-// Host header. The port is -1 when it is not set.
-func requestHostPort(req *http.Request) (host string, port int) {
-	var urlHost string
-	if req.URL != nil {
-		urlHost = req.URL.Host
+// requestHostPort returns the host, port, whether an explicit non-empty port
+// was present, and the scheme of the outgoing HTTP authority for req. The port
+// is -1 when it is omitted or unparsable (and 0 when ":0" is explicitly
+// specified).
+//
+// Per the HTTP semantic conventions, when the HTTP/1.1 request-target is in
+// absolute-form (via req.URL.Opaque), the host, port, and scheme come from the
+// request-target. Otherwise, matching net/http.Request.Write and HTTP/2/3
+// :authority encoding, req.Host takes precedence over req.URL.Host.
+func requestHostPort(req *http.Request) (host string, port int, hasPort bool, scheme string) {
+	scheme, authority := requestAuthority(req)
+	host, port, hasPort = splitHostPort(authority)
+	return host, port, hasPort, scheme
+}
+
+func requestAuthority(req *http.Request) (scheme, authority string) {
+	if s, auth, ok := absoluteFormTarget(req); ok {
+		return s, auth
 	}
-	for _, hostport := range []string{urlHost, req.Header.Get("Host")} {
-		host, port = SplitHostPort(hostport)
-		if host != "" || port > 0 {
-			break
+	if req.URL != nil {
+		scheme = req.URL.Scheme
+	}
+	if req.Host != "" {
+		return scheme, req.Host
+	}
+	if req.URL != nil {
+		return scheme, req.URL.Host
+	}
+	return scheme, ""
+}
+
+// absoluteFormTarget extracts the scheme and authority from req's
+// absolute-form HTTP/1.1 request-target (RFC 9112 Section 3.2.2) when
+// req.URL.Opaque carries one (matching net/url.URL.RequestURI).
+func absoluteFormTarget(req *http.Request) (scheme, authority string, ok bool) {
+	if req.URL == nil || req.URL.Opaque == "" || req.Method == http.MethodConnect {
+		return "", "", false
+	}
+	opaque := req.URL.Opaque
+	var rest string
+	if strings.HasPrefix(opaque, "//") {
+		if !isValidURIScheme(req.URL.Scheme) {
+			return "", "", false
+		}
+		scheme = req.URL.Scheme
+		rest = opaque[len("//"):]
+	} else if s, after, found := strings.Cut(opaque, "://"); found && isValidURIScheme(s) {
+		scheme = s
+		rest = after
+	} else {
+		return "", "", false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return scheme, rest, true
+}
+
+// isValidURIScheme reports whether s is a valid RFC 3986 URI scheme:
+// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isValidURIScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !isAlpha && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
+			return false
 		}
 	}
-	return host, port
+	return true
 }
 
 // TraceAttributes returns attributes for httptrace.
@@ -478,9 +587,9 @@ func (HTTPClient) TraceAttributes(host string) []attribute.KeyValue {
 	}
 }
 
-func (HTTPClient) scheme(req *http.Request) attribute.KeyValue {
-	if req.URL != nil && req.URL.Scheme != "" {
-		return semconv.URLScheme(req.URL.Scheme)
+func (HTTPClient) scheme(req *http.Request, targetScheme string) attribute.KeyValue {
+	if targetScheme != "" {
+		return semconv.URLScheme(strings.ToLower(targetScheme))
 	}
 	if req.TLS != nil {
 		return semconv.URLScheme("https")
