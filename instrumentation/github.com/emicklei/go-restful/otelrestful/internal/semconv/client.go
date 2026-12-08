@@ -101,22 +101,7 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 			- server.port
 	*/
 	requestHost, eligiblePort := serverAddressPort(req)
-
-	if eligiblePort > 0 {
-		numOfAttributes++
-	}
-	useragent := req.UserAgent()
-	if useragent != "" {
-		numOfAttributes++
-	}
-
 	protoName, protoVersion := netProtocol(req.Proto)
-	if includeProtocolName(protoName, protoVersion) {
-		numOfAttributes++
-	}
-	if protoVersion != "" {
-		numOfAttributes++
-	}
 
 	method, originalMethod := n.method(req.Method)
 	if originalMethod != (attribute.KeyValue{}) {
@@ -127,10 +112,14 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 
 	var u string
 	if req.URL != nil {
-		// Remove any username/password info from the URL and redact
-		// sensitive query parameter values.
+		// Remove any username/password info that may be in the URL and
+		// redact the values of sensitive query parameters. Work on a copy so
+		// the request, which a RoundTripper must not modify, is left as-is.
 		c := *req.URL
 		c.User = nil
+		// An opaque URL can carry its own query, which String and the
+		// request both emit as-is, joined to RawQuery by '?'. Redact them
+		// as one query so a sensitive value spanning the join is covered.
 		if path, query, ok := strings.Cut(c.Opaque, "?"); ok {
 			if c.RawQuery != "" || c.ForceQuery {
 				query += "?" + c.RawQuery
@@ -150,9 +139,9 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 
 	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
-	}
-	if protoVersion != "" {
-		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		if protoVersion != "" {
+			attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		}
 	}
 
 	return attrs

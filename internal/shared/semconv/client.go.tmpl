@@ -154,9 +154,9 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 
 	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
-	}
-	if protoVersion != "" {
-		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		if protoVersion != "" {
+			attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		}
 	}
 
 	return attrs

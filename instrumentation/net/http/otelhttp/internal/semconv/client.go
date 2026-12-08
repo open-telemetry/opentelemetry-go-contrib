@@ -101,22 +101,7 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 			- server.port
 	*/
 	requestHost, eligiblePort := serverAddressPort(req)
-
-	if eligiblePort > 0 {
-		numOfAttributes++
-	}
-	useragent := req.UserAgent()
-	if useragent != "" {
-		numOfAttributes++
-	}
-
 	protoName, protoVersion := netProtocol(req.Proto)
-	if includeProtocolName(protoName, protoVersion) {
-		numOfAttributes++
-	}
-	if protoVersion != "" {
-		numOfAttributes++
-	}
 
 	method, originalMethod := n.method(req.Method)
 	if originalMethod != (attribute.KeyValue{}) {
@@ -154,9 +139,9 @@ func (n HTTPClient) AppendRequestTraceAttrs(attrs []attribute.KeyValue, req *htt
 
 	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
-	}
-	if protoVersion != "" {
-		attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		if protoVersion != "" {
+			attrs = append(attrs, semconv.NetworkProtocolVersion(protoVersion))
+		}
 	}
 
 	return attrs
