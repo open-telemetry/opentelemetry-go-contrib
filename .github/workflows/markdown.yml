@@ -6,6 +6,14 @@ on:
   schedule:
   # Everyday at 9:00 AM.
   - cron: "0 9 * * *"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/markdown.yml"
+      - ".markdownlint.yaml" 
+      - ".markdownlint-cli2.yaml"
+      - ".markdownlintignore"
 
 # Declare default permissions as read only.
 permissions: read-all
@@ -13,8 +21,8 @@ permissions: read-all
 jobs:
   lint-markdown:
     runs-on: ubuntu-latest
-    permissions:
-      issues: write # required for creating issues from markdown lint results
+    outputs:
+      lint_outcome: ${{ steps.markdownlint.outcome }}
     steps:
     - name: Checkout Repo
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,20 +39,29 @@ jobs:
           '**/*.md'
       continue-on-error: true
 
-    - name: Open issue or add comment if issue already open
+    report:
+    if: github.event_name == 'schedule'
+    needs: lint-markdown
+    permissions:
+      issues: write # required for creating issues from markdown lint reports
+    runs-on: ubuntu-latest
+    steps:
+    - name: Manage issue
+      if: github.event_name == 'schedule'
       env:
+        GH_REPO: ${{ github.repository }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        LINT_OUTCOME: ${{ needs.lint-markdown.outputs.lint_outcome }}
       run: |
         number=$(gh issue list --search "in:title Workflow failed: $GITHUB_WORKFLOW" --limit 1 --json number -q .[].number)
 
         echo $number
-        echo ${{ inputs.success }}
 
         if [[ $number ]]; then
-          if [[ "${{ steps.markdownlint.outcome }}" != "failure" ]]; then
+          if [[ $LINT_OUTCOME != "failure" ]]; then
             gh issue close $number
           fi
-        elif [[ "${{ steps.markdownlint.outcome }}" == "failure"  ]]; then
+        elif [[ $LINT_OUTCOME == "failure"  ]]; then
           gh issue create --title "Workflow failed: $GITHUB_WORKFLOW (#$GITHUB_RUN_NUMBER)" \
                           --body "See [$GITHUB_WORKFLOW #$GITHUB_RUN_NUMBER](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)." \
                           --label "report,bot-generated"
