@@ -70,13 +70,17 @@ type detectedUniverse struct {
 	fromEnv bool
 }
 
+func normalizeUniverseDomain(domain string) string {
+	return strings.ToLower(strings.TrimSpace(domain))
+}
+
 func (d *Detector) resolveUniverseDomain(ctx context.Context) (detectedUniverse, error) {
 	if d.os != nil {
 		if envUD, ok := d.os.LookupEnv(universeDomainEnv); ok && envUD != "" {
 			if err := validateUniverseDomain(envUD); err != nil {
 				return detectedUniverse{}, err
 			}
-			return detectedUniverse{domain: envUD, fromEnv: true}, nil
+			return detectedUniverse{domain: strings.ToLower(envUD), fromEnv: true}, nil
 		}
 	}
 	ud, err := d.metadataUniverseDomain(ctx)
@@ -101,7 +105,7 @@ func (d *Detector) metadataUniverseDomain(ctx context.Context) (string, error) {
 	if err := validateUniverseDomain(ud); err != nil {
 		return "", err
 	}
-	return ud, nil
+	return strings.ToLower(ud), nil
 }
 
 type credentialMetadata struct {
@@ -145,11 +149,12 @@ func nonDefaultUniverseTokenSource(credJSON []byte, credUD string) (oauth2.Token
 }
 
 func validateNonDefaultImpersonatedSource(src *credentialMetadata, credUD string) error {
+	credUD = normalizeUniverseDomain(credUD)
 	for range maxImpersonationDepth {
 		if src == nil {
 			return fmt.Errorf("non-default universe domain %q: missing source_credentials in %q credentials", credUD, google.ImpersonatedServiceAccount)
 		}
-		if srcUD := strings.TrimSpace(src.UniverseDomain); srcUD != "" && srcUD != credUD {
+		if srcUD := normalizeUniverseDomain(src.UniverseDomain); srcUD != "" && srcUD != credUD {
 			return fmt.Errorf("source_credentials universe domain %q does not match credentials universe domain %q", srcUD, credUD)
 		}
 		switch google.CredentialsType(src.Type) {

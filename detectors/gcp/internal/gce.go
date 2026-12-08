@@ -171,7 +171,11 @@ func (d *Detector) computeInstance(ctx context.Context) (*computeInstance, error
 		if ud.domain == defaultUniverseDomain {
 			baseURL = defaultComputeBaseURL
 		} else {
-			baseURL = fmt.Sprintf("https://compute.%s/compute/v1", ud.domain)
+			baseURL = (&url.URL{
+				Scheme: "https",
+				Host:   "compute." + ud.domain,
+				Path:   "/compute/v1",
+			}).String()
 		}
 	}
 	client, err := d.computeHTTPClient(ctx, ud)
@@ -212,17 +216,18 @@ func (d *Detector) computeHTTPClient(ctx context.Context, ud detectedUniverse) (
 		return nil, err
 	}
 	ts := creds.TokenSource
+	udDomain := normalizeUniverseDomain(ud.domain)
 	if len(creds.JSON) > 0 {
 		credUD, err := creds.GetUniverseDomain()
 		if err != nil {
 			return nil, err
 		}
-		credUD = strings.TrimSpace(credUD)
+		credUD = normalizeUniverseDomain(credUD)
 		if credUD == "" {
 			credUD = defaultUniverseDomain
 		}
-		if ud.domain != "" && credUD != ud.domain {
-			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", credUD, ud.domain)
+		if udDomain != "" && credUD != udDomain {
+			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", credUD, udDomain)
 		}
 		if credUD != defaultUniverseDomain {
 			overrideTS, err := nonDefaultUniverseTokenSource(creds.JSON, credUD)
@@ -233,13 +238,13 @@ func (d *Detector) computeHTTPClient(ctx context.Context, ud detectedUniverse) (
 				ts = overrideTS
 			}
 		}
-	} else if ud.fromEnv && ud.domain != "" {
+	} else if ud.fromEnv && udDomain != "" {
 		metaUD, err := d.metadataUniverseDomain(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if metaUD != ud.domain {
-			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", metaUD, ud.domain)
+		if metaUD != udDomain {
+			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", metaUD, udDomain)
 		}
 	}
 	return oauth2.NewClient(ctx, ts), nil

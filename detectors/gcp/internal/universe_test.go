@@ -325,6 +325,19 @@ func TestGCEInstanceLabelsMetadataCredentialsUniverseValidation(t *testing.T) {
 			wantURL:  "https://compute.example.com/compute/v1/projects/my-project/zones/u-us-east1-b/instances/my-instance",
 		},
 		{
+			name:     "matching env and metadata universe domain case-insensitively",
+			envUD:    "EXAMPLE.COM",
+			udStatus: http.StatusOK,
+			udBody:   "example.com\n",
+			wantURL:  "https://compute.example.com/compute/v1/projects/my-project/zones/u-us-east1-b/instances/my-instance",
+		},
+		{
+			name:     "uppercase googleapis.com env with 404 metadata succeeds",
+			envUD:    "GOOGLEAPIS.COM",
+			udStatus: http.StatusNotFound,
+			wantURL:  "https://compute.googleapis.com/compute/v1/projects/my-project/zones/u-us-east1-b/instances/my-instance",
+		},
+		{
 			name:            "mismatched env and metadata universe domain fails closed",
 			envUD:           "wrong.example",
 			udStatus:        http.StatusOK,
@@ -663,6 +676,56 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 		assert.Equal(t, []string{"sts.example.com", "iamcredentials.example.com", "compute.example.com"}, hosts)
 	})
 
+	t.Run("allows impersonated_service_account with external_account source matching case-insensitively", func(t *testing.T) {
+		credPath := writeJSONFile(t, "imp_ext_case.json", map[string]any{
+			"type":                              "impersonated_service_account",
+			"universe_domain":                   "EXAMPLE.COM",
+			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
+			"source_credentials":                externalAccountSource("https://sts.example.com/v1/token", "example.com"),
+		})
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
+
+		var hosts []string
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				switch req.URL.Host {
+				case "sts.example.com":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"access_token":"sts-tok","token_type":"Bearer","expires_in":3600}`)),
+					}, nil
+				case "iamcredentials.example.com":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"accessToken":"imp-tok","expireTime":"2099-01-01T00:00:00Z"}`)),
+					}, nil
+				case "compute.example.com":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"impersonated-case"}}`)),
+					}, nil
+				default:
+					t.Errorf("unexpected host dialed: %s", req.URL.Host)
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+			}),
+		})
+
+		d := NewTestDetector(newFakeMetadataTransport(t,
+			"universe/universe-domain", "Example.Com",
+		), &FakeOSProvider{
+			Vars: map[string]string{universeDomainEnv: "EXAMPLE.COM"},
+		})
+
+		labels, err := d.GCEInstanceLabels(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"env": "impersonated-case"}, labels)
+		assert.Equal(t, []string{"sts.example.com", "iamcredentials.example.com", "compute.example.com"}, hosts)
+	})
+
 	t.Run("allows non-default external_account with explicit token_url", func(t *testing.T) {
 		credPath := writeJSONFile(t, "ext_ok.json", externalAccountSource("https://sts.example.com/v1/token", "example.com"))
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
@@ -772,6 +835,38 @@ func TestGCEInstanceLabelsInvalidUniverseFailsBeforeADC(t *testing.T) {
 	labels, err := d.GCEInstanceLabels(t.Context())
 	assert.ErrorContains(t, err, "invalid universe domain")
 	assert.Nil(t, labels)
+}
+
+func TestGCEInstanceLabelsServiceAccountCaseInsensitiveUniverseMatch(t *testing.T) {
+	credPath := writeFakeServiceAccountJSON(t, "example.com")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
+
+	var gotURL, gotAuth string
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotURL = req.URL.String()
+			gotAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"sovereign"}}`)),
+			}, nil
+		}),
+	})
+
+	d := NewTestDetector(newFakeMetadataTransport(t,
+		"universe/universe-domain", "Example.Com\n",
+		"project/project-id", "example-org:my-project",
+		"instance/zone", "projects/1234567890/zones/u-us-east1-b",
+	), &FakeOSProvider{
+		Vars: map[string]string{universeDomainEnv: "EXAMPLE.COM"},
+	})
+
+	labels, err := d.GCEInstanceLabels(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"env": "sovereign"}, labels)
+	assert.Equal(t, "https://compute.example.com/compute/v1/projects/example-org:my-project/zones/u-us-east1-b/instances/my-instance", gotURL)
+	require.True(t, strings.HasPrefix(gotAuth, "Bearer "), "expected Bearer JWT, got %q", gotAuth)
+	assert.Equal(t, 2, strings.Count(strings.TrimPrefix(gotAuth, "Bearer "), "."), "non-default universe SA must send offline self-signed JWT")
 }
 
 func TestDetectorUniverseDomainNilOSProvider(t *testing.T) {
