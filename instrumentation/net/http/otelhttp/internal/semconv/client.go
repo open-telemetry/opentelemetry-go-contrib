@@ -17,30 +17,49 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/httpconv"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/httpconv"
 )
 
 type HTTPClient struct {
-	requestBodySize httpconv.ClientRequestBodySize
-	requestDuration httpconv.ClientRequestDuration
+	requestBodySize       httpconv.ClientRequestBodySize
+	requestDuration       httpconv.ClientRequestDuration
+	activeRequests        httpconv.ClientActiveRequests
+	recordRequestBodySize bool
+	recordURLScheme       bool
 }
 
-func NewHTTPClient(meter metric.Meter) HTTPClient {
-	client := HTTPClient{}
+// HTTPClientOptions configures optional HTTP client metric behavior.
+type HTTPClientOptions struct {
+	RecordRequestBodySize bool
+	RecordURLScheme       bool
+}
+
+func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
+	client := HTTPClient{
+		recordRequestBodySize: opts.RecordRequestBodySize,
+		recordURLScheme:       opts.RecordURLScheme,
+	}
+
+	if opts.RecordRequestBodySize {
+		var err error
+		client.requestBodySize, err = httpconv.NewClientRequestBodySize(meter)
+		handleErr(err)
+	}
 
 	var err error
-	client.requestBodySize, err = httpconv.NewClientRequestBodySize(meter)
-	handleErr(err)
-
 	client.requestDuration, err = httpconv.NewClientRequestDuration(
 		meter,
 		metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10),
 	)
+	handleErr(err)
+
+	client.activeRequests, err = httpconv.NewClientActiveRequests(meter)
 	handleErr(err)
 
 	return client
@@ -54,6 +73,12 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 		return codes.Error, ""
 	}
 	return codes.Unset, ""
+}
+
+// SpanName returns the span name for an HTTP request made by a client
+// following the OpenTelemetry HTTP semantic conventions.
+func (HTTPClient) SpanName(req *http.Request) string {
+	return httpMethodSpanName(req.Method)
 }
 
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
@@ -70,20 +95,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	*/
 	numOfAttributes := 3 // URL, server address, proto, and method.
 
-	var urlHost string
-	if req.URL != nil {
-		urlHost = req.URL.Host
-	}
-	var requestHost string
-	var requestPort int
-	for _, hostport := range []string{urlHost, req.Header.Get("Host")} {
-		requestHost, requestPort = SplitHostPort(hostport)
-		if requestHost != "" || requestPort > 0 {
-			break
-		}
-	}
-
-	eligiblePort := requiredHTTPPort(req.URL != nil && req.URL.Scheme == "https", requestPort)
+	requestHost, eligiblePort := serverAddressPort(req)
 	if eligiblePort > 0 {
 		numOfAttributes++
 	}
@@ -93,7 +105,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	}
 
 	protoName, protoVersion := netProtocol(req.Proto)
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		numOfAttributes++
 	}
 	if protoVersion != "" {
@@ -139,7 +151,7 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 		attrs = append(attrs, semconv.ServerPort(eligiblePort))
 	}
 
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -150,8 +162,8 @@ func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 }
 
 // sensitiveQueryKey reports whether key is a query parameter key whose value
-// the semantic conventions require to be redacted from url.full by default.
-// Matching is case-sensitive and done on the decoded key, so a
+// the semantic conventions require to be redacted from url.full and url.query
+// by default. Matching is case-sensitive and done on the decoded key, so a
 // percent-encoded name like "%73ig" is still matched.
 func sensitiveQueryKey(key string) bool {
 	if strings.IndexByte(key, '%') >= 0 {
@@ -229,7 +241,8 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		count++
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
+	errorType, hasErrorType := statusErrorType(resp.StatusCode)
+	if hasErrorType {
 		count++
 	}
 
@@ -241,7 +254,7 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	// when it is "http": the spec only requires it when the name differs from
 	// the protocol implied by http.request.method.
 	protoName, protoVersion := netProtocol(resp.Proto)
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		count++
 	}
 	if protoVersion != "" {
@@ -253,12 +266,11 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 		attrs = append(attrs, semconv.HTTPResponseStatusCode(resp.StatusCode))
 	}
 
-	if isErrorStatusCode(resp.StatusCode) {
-		errorType := strconv.Itoa(resp.StatusCode)
-		attrs = append(attrs, semconv.ErrorTypeKey.String(errorType))
+	if hasErrorType {
+		attrs = append(attrs, errorType)
 	}
 
-	if protoName != "" && protoName != "http" {
+	if includeProtocolName(protoName, protoVersion) {
 		attrs = append(attrs, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -282,22 +294,32 @@ func (HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue)
 	return semconv.HTTPRequestMethodOther, orig
 }
 
-func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
-	num := len(additionalAttributes) + 2
-	var h string
-	if req.URL != nil {
-		h = req.URL.Host
-	}
-	var requestHost string
-	var requestPort int
-	for _, hostport := range []string{h, req.Header.Get("Host")} {
-		requestHost, requestPort = SplitHostPort(hostport)
-		if requestHost != "" || requestPort > 0 {
-			break
+// effectiveRequestHostPort returns the server.address, server.port, and target
+// scheme of req, inferring the default port for http (80) and https (443) only
+// when the request's outgoing HTTP authority has a parsed host and omits its
+// port.
+func effectiveRequestHostPort(req *http.Request) (host string, port int, scheme string) {
+	var hasPort bool
+	host, port, hasPort, scheme = requestHostPort(req)
+	if !hasPort && host != "" {
+		switch {
+		case strings.EqualFold(scheme, "http"):
+			port = 80
+		case strings.EqualFold(scheme, "https"):
+			port = 443
 		}
 	}
+	return host, port, scheme
+}
 
-	port := requiredHTTPPort(req.URL != nil && req.URL.Scheme == "https", requestPort)
+func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, statusCode int, additionalAttributes []attribute.KeyValue) []attribute.KeyValue {
+	// Reserve space for http.request.method, server.address, and the optional
+	// error.type attribute appended by MetricOptions.
+	num := 3
+	if n.recordURLScheme {
+		num++
+	}
+	requestHost, port, scheme := effectiveRequestHostPort(req)
 	if port > 0 {
 		num++
 	}
@@ -310,7 +332,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		proto = resp.Proto
 	}
 	protoName, protoVersion := netProtocol(proto)
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		num++
 	}
 	if protoVersion != "" {
@@ -326,13 +348,15 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 		attributes,
 		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
 		semconv.ServerAddress(requestHost),
-		n.scheme(req),
 	)
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req, scheme))
+	}
 
 	if port > 0 {
 		attributes = append(attributes, semconv.ServerPort(port))
 	}
-	if protoName != "" {
+	if includeProtocolName(protoName, protoVersion) {
 		attributes = append(attributes, semconv.NetworkProtocolName(protoName))
 	}
 	if protoVersion != "" {
@@ -360,9 +384,15 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
 	attributes := n.MetricAttributes(ma.Req, ma.Resp, ma.StatusCode, ma.AdditionalAttributes)
-	if ma.StatusCode == 0 && ma.Err != nil {
+
+	if ma.StatusCode > 0 {
+		if errorType, ok := statusErrorType(ma.StatusCode); ok {
+			attributes = append(attributes, errorType)
+		}
+	} else if ma.StatusCode == 0 && ma.Err != nil {
 		attributes = append(attributes, n.ErrorType(ma.Err))
 	}
+
 	set := metric.WithAttributeSet(attribute.NewSet(attributes...))
 
 	return MetricOpts{
@@ -412,8 +442,142 @@ func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts Metri
 	}()
 	*recordOpts = append(*recordOpts, opts.MeasurementOption())
 
-	n.requestBodySize.Inst().Record(ctx, md.RequestSize, *recordOpts...)
+	if n.recordRequestBodySize {
+		n.requestBodySize.Inst().Record(ctx, md.RequestSize, *recordOpts...)
+	}
 	n.requestDuration.Inst().Record(ctx, durationToSeconds(md.RequestDuration), *recordOpts...)
+}
+
+// ActiveRequestsOption returns the attributes of the
+// http.client.active_requests metric for req, with additionalAttributes. The
+// same option must be passed to both the increment and the decrement of a
+// request.
+func (n HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes []attribute.KeyValue) metric.AddOption {
+	requestHost, port, scheme := effectiveRequestHostPort(req)
+	// The constant capacity keeps the slice off the heap when there are no
+	// additional attributes.
+	attributes := append(make([]attribute.KeyValue, 0, 4), additionalAttributes...)
+	attributes = append(
+		attributes,
+		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		semconv.ServerAddress(requestHost),
+	)
+	if port > 0 {
+		attributes = append(attributes, semconv.ServerPort(port))
+	}
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req, scheme))
+	}
+	return metric.WithAttributeSet(attribute.NewSet(attributes...))
+}
+
+var metricAddOptionPool = &sync.Pool{
+	New: func() any {
+		return &[]metric.AddOption{}
+	},
+}
+
+// AddActiveRequests adds incr to the http.client.active_requests metric.
+func (n HTTPClient) AddActiveRequests(ctx context.Context, incr int64, opt metric.AddOption) {
+	addOpts := metricAddOptionPool.Get().(*[]metric.AddOption)
+	defer func() {
+		*addOpts = (*addOpts)[:0]
+		metricAddOptionPool.Put(addOpts)
+	}()
+	*addOpts = append(*addOpts, opt)
+
+	n.activeRequests.Inst().Add(ctx, incr, *addOpts...)
+}
+
+// serverAddressPort returns the server.address and server.port of req. The
+// port is -1 when it is unknown or the default port of the scheme.
+func serverAddressPort(req *http.Request) (host string, port int) {
+	var scheme string
+	host, port, _, scheme = requestHostPort(req)
+	return host, requiredHTTPPort(strings.EqualFold(scheme, "https"), port)
+}
+
+// requestHostPort returns the host, port, whether an explicit non-empty port
+// was present, and the scheme of the outgoing HTTP authority for req. The port
+// is -1 when it is omitted or unparsable (and 0 when ":0" is explicitly
+// specified).
+//
+// Per the HTTP semantic conventions, when the HTTP/1.1 request-target is in
+// absolute-form (via req.URL.Opaque), the host, port, and scheme come from the
+// request-target. Otherwise, matching net/http.Request.Write and HTTP/2/3
+// :authority encoding, req.Host takes precedence over req.URL.Host.
+func requestHostPort(req *http.Request) (host string, port int, hasPort bool, scheme string) {
+	scheme, authority := requestAuthority(req)
+	host, port, hasPort = splitHostPort(authority)
+	return host, port, hasPort, scheme
+}
+
+func requestAuthority(req *http.Request) (scheme, authority string) {
+	if s, auth, ok := absoluteFormTarget(req); ok {
+		return s, auth
+	}
+	if req.URL != nil {
+		scheme = req.URL.Scheme
+	}
+	if req.Host != "" {
+		return scheme, req.Host
+	}
+	if req.URL != nil {
+		return scheme, req.URL.Host
+	}
+	return scheme, ""
+}
+
+// absoluteFormTarget extracts the scheme and authority from req's
+// absolute-form HTTP/1.1 request-target (RFC 9112 Section 3.2.2) when
+// req.URL.Opaque carries one (matching net/url.URL.RequestURI).
+func absoluteFormTarget(req *http.Request) (scheme, authority string, ok bool) {
+	if req.URL == nil || req.URL.Opaque == "" || req.Method == http.MethodConnect {
+		return "", "", false
+	}
+	opaque := req.URL.Opaque
+	var rest string
+	if strings.HasPrefix(opaque, "//") {
+		if !isValidURIScheme(req.URL.Scheme) {
+			return "", "", false
+		}
+		scheme = req.URL.Scheme
+		rest = opaque[len("//"):]
+	} else if s, after, found := strings.Cut(opaque, "://"); found && isValidURIScheme(s) {
+		scheme = s
+		rest = after
+	} else {
+		return "", "", false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return scheme, rest, true
+}
+
+// isValidURIScheme reports whether s is a valid RFC 3986 URI scheme:
+// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isValidURIScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !isAlpha && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // TraceAttributes returns attributes for httptrace.
@@ -423,14 +587,22 @@ func (HTTPClient) TraceAttributes(host string) []attribute.KeyValue {
 	}
 }
 
-func (HTTPClient) scheme(req *http.Request) attribute.KeyValue {
-	if req.URL != nil && req.URL.Scheme != "" {
-		return semconv.URLScheme(req.URL.Scheme)
+func (HTTPClient) scheme(req *http.Request, targetScheme string) attribute.KeyValue {
+	if targetScheme != "" {
+		return semconv.URLScheme(strings.ToLower(targetScheme))
 	}
 	if req.TLS != nil {
 		return semconv.URLScheme("https")
 	}
 	return semconv.URLScheme("http")
+}
+
+func statusErrorType(code int) (attribute.KeyValue, bool) {
+	if !isErrorStatusCode(code) {
+		return attribute.KeyValue{}, false
+	}
+
+	return semconv.ErrorTypeKey.String(strconv.Itoa(code)), true
 }
 
 func isErrorStatusCode(code int) bool {

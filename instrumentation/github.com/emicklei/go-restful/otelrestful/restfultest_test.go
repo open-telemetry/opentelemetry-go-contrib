@@ -29,7 +29,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful"
@@ -79,6 +79,7 @@ func TestChildSpanFromCustomTracer(t *testing.T) {
 }
 
 func TestChildSpanNames(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "")
 	sr := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 
@@ -123,10 +124,104 @@ func TestChildSpanNames(t *testing.T) {
 		"GET /book/{title}",
 		attribute.String("server.address", "foobar"),
 		attribute.Int("http.response.status_code", http.StatusOK),
-		attribute.Int("http.response.body.size", 2),
 		attribute.String("http.request.method", "GET"),
 		attribute.String("http.route", "/book/{title}"),
 	)
+	for _, attr := range spans[1].Attributes() {
+		assert.NotEqual(t, otelsemconv.HTTPResponseBodySizeKey, attr.Key)
+	}
+}
+
+func TestResponseBodySizeSpanAttributeOptIn(t *testing.T) {
+	tests := []struct {
+		name      string
+		envVal    string
+		setEnv    bool
+		respBody  string
+		wantAttr  bool
+		wantBytes int
+	}{
+		{
+			name:     "unset omits http.response.body.size",
+			respBody: "ok",
+			wantAttr: false,
+		},
+		{
+			name:     "unrelated env value omits http.response.body.size",
+			envVal:   "other",
+			setEnv:   true,
+			respBody: "ok",
+			wantAttr: false,
+		},
+		{
+			name:      "enabled records http.response.body.size",
+			envVal:    "http.response.body.size",
+			setEnv:    true,
+			respBody:  "ok",
+			wantAttr:  true,
+			wantBytes: 2,
+		},
+		{
+			name:      "comma-separated with spaces records http.response.body.size",
+			envVal:    " other , http.response.body.size ",
+			setEnv:    true,
+			respBody:  "hello",
+			wantAttr:  true,
+			wantBytes: 5,
+		},
+		{
+			name:     "enabled with empty response body omits http.response.body.size",
+			envVal:   "http.response.body.size",
+			setEnv:   true,
+			respBody: "",
+			wantAttr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", tt.envVal)
+			if !tt.setEnv {
+				require.NoError(t, os.Unsetenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN"))
+			}
+
+			sr := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+
+			ws := &restful.WebService{}
+			ws.Route(ws.GET("/book/{title}").To(func(_ *restful.Request, resp *restful.Response) {
+				resp.WriteHeader(http.StatusOK)
+				if tt.respBody != "" {
+					_, _ = resp.Write([]byte(tt.respBody))
+				}
+			}))
+
+			container := restful.NewContainer()
+			container.Filter(otelrestful.OTelFilter("foobar", otelrestful.WithTracerProvider(provider)))
+			container.Add(ws)
+
+			// Verify env changes after OTelFilter construction do not affect the filter.
+			if tt.wantAttr {
+				t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "")
+			} else {
+				t.Setenv("OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN", "http.response.body.size")
+			}
+
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/book/foo", http.NoBody)
+			w := httptest.NewRecorder()
+			container.ServeHTTP(w, r)
+
+			spans := sr.Ended()
+			require.Len(t, spans, 1)
+			if tt.wantAttr {
+				assert.Contains(t, spans[0].Attributes(), otelsemconv.HTTPResponseBodySize(tt.wantBytes))
+			} else {
+				for _, attr := range spans[0].Attributes() {
+					assert.NotEqual(t, otelsemconv.HTTPResponseBodySizeKey, attr.Key)
+				}
+			}
+		})
+	}
 }
 
 func TestSpanNamesAndRouteAttributesEdgeCases(t *testing.T) {
@@ -720,77 +815,96 @@ func TestMultipartFormTempFileCleanupOnPanic(t *testing.T) {
 
 func TestMetrics(t *testing.T) {
 	tests := []struct {
-		name              string
-		useGlobalProvider bool
-		method            string
-		target            string
-		reqBody           string
-		unknownReqSize    bool
-		respStatus        int
-		respBody          string
-		wantRouteAttr     string
-		wantErrorType     string
-		wantReqBodyMetric bool
-		wantReqBodyBytes  int64
-		wantRespBodyBytes int64
+		name               string
+		useGlobalProvider  bool
+		method             string
+		target             string
+		reqBody            string
+		unknownReqSize     bool
+		respStatus         int
+		respBody           string
+		wantRouteAttr      string
+		wantErrorType      string
+		wantReqBodyMetric  bool
+		wantRespBodyMetric bool
+		wantReqBodyBytes   int64
+		wantRespBodyBytes  int64
 	}{
 		{
-			name:              "matched route with request and response bodies",
-			method:            http.MethodPost,
-			target:            "/users/123",
-			reqBody:           "hello",
-			respStatus:        http.StatusOK,
-			respBody:          "world!!",
-			wantRouteAttr:     "/users/{id}",
-			wantReqBodyMetric: true,
-			wantReqBodyBytes:  5,
-			wantRespBodyBytes: 7,
+			name:               "default records request and response body size metrics",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   5,
+			wantRespBodyBytes:  7,
 		},
 		{
-			name:              "global meter provider fallback",
-			useGlobalProvider: true,
-			method:            http.MethodGet,
-			target:            "/users/123",
-			respStatus:        http.StatusOK,
-			respBody:          "ok",
-			wantRouteAttr:     "/users/{id}",
-			wantReqBodyMetric: true,
-			wantReqBodyBytes:  0,
-			wantRespBodyBytes: 2,
+			name:               "matched route with request and response bodies",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   5,
+			wantRespBodyBytes:  7,
 		},
 		{
-			name:              "unmatched 404 route omits http.route",
-			method:            http.MethodGet,
-			target:            "/users/123/unknown",
-			respStatus:        http.StatusNotFound,
-			wantRouteAttr:     "",
-			wantReqBodyMetric: true,
-			wantReqBodyBytes:  0,
-			wantRespBodyBytes: 19,
+			name:               "global meter provider fallback",
+			useGlobalProvider:  true,
+			method:             http.MethodGet,
+			target:             "/users/123",
+			respStatus:         http.StatusOK,
+			respBody:           "ok",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   0,
+			wantRespBodyBytes:  2,
 		},
 		{
-			name:              "unknown request content length (-1) omits request body size metric",
-			method:            http.MethodPost,
-			target:            "/users/123",
-			reqBody:           "chunked",
-			unknownReqSize:    true,
-			respStatus:        http.StatusOK,
-			respBody:          "ok",
-			wantRouteAttr:     "/users/{id}",
-			wantReqBodyMetric: false,
-			wantRespBodyBytes: 2,
+			name:               "unmatched 404 route omits http.route",
+			method:             http.MethodGet,
+			target:             "/users/123/unknown",
+			respStatus:         http.StatusNotFound,
+			wantRouteAttr:      "",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   0,
+			wantRespBodyBytes:  19,
 		},
 		{
-			name:              "500 status records error.type attribute",
-			method:            http.MethodGet,
-			target:            "/users/500",
-			respStatus:        http.StatusInternalServerError,
-			respBody:          "fail",
-			wantRouteAttr:     "/users/{id}",
-			wantErrorType:     "500",
-			wantReqBodyMetric: true,
-			wantReqBodyBytes:  0,
-			wantRespBodyBytes: 4,
+			name:               "unknown request content length (-1) omits request body size metric",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "chunked",
+			unknownReqSize:     true,
+			respStatus:         http.StatusOK,
+			respBody:           "ok",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: true,
+			wantRespBodyBytes:  2,
+		},
+		{
+			name:               "500 status records error.type attribute",
+			method:             http.MethodGet,
+			target:             "/users/500",
+			respStatus:         http.StatusInternalServerError,
+			respBody:           "fail",
+			wantRouteAttr:      "/users/{id}",
+			wantErrorType:      "500",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: true,
+			wantReqBodyBytes:   0,
+			wantRespBodyBytes:  4,
 		},
 	}
 
@@ -847,7 +961,7 @@ func TestMetrics(t *testing.T) {
 			attrs := []attribute.KeyValue{
 				attribute.String("http.request.method", tt.method),
 				attribute.Int64("http.response.status_code", int64(tt.respStatus)),
-				attribute.String("network.protocol.name", "http"),
+
 				attribute.String("network.protocol.version", "1.1"),
 				attribute.String("server.address", "foobar"),
 				attribute.String("url.scheme", "http"),
@@ -864,8 +978,16 @@ func TestMetrics(t *testing.T) {
 				metricsByName[m.Name] = m
 			}
 
+			expectedMetrics := 1 // http.server.request.duration is always recorded
 			if tt.wantReqBodyMetric {
-				require.Len(t, sm.Metrics, 3)
+				expectedMetrics++
+			}
+			if tt.wantRespBodyMetric {
+				expectedMetrics++
+			}
+			require.Len(t, sm.Metrics, expectedMetrics)
+
+			if tt.wantReqBodyMetric {
 				gotReq := metricsByName["http.server.request.body.size"]
 				metricdatatest.AssertEqual(t, metricdata.Metrics{
 					Name:        "http.server.request.body.size",
@@ -882,25 +1004,28 @@ func TestMetrics(t *testing.T) {
 				}, gotReq, metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue(), metricdatatest.IgnoreExemplars())
 				assert.Equal(t, tt.wantReqBodyBytes, gotReq.Data.(metricdata.Histogram[int64]).DataPoints[0].Sum)
 			} else {
-				require.Len(t, sm.Metrics, 2)
 				assert.NotContains(t, metricsByName, "http.server.request.body.size")
 			}
 
-			gotResp := metricsByName["http.server.response.body.size"]
-			metricdatatest.AssertEqual(t, metricdata.Metrics{
-				Name:        "http.server.response.body.size",
-				Description: "Size of HTTP server response bodies.",
-				Unit:        "By",
-				Data: metricdata.Histogram[int64]{
-					Temporality: metricdata.CumulativeTemporality,
-					DataPoints: []metricdata.HistogramDataPoint[int64]{
-						{
-							Attributes: attribute.NewSet(attrs...),
+			if tt.wantRespBodyMetric {
+				gotResp := metricsByName["http.server.response.body.size"]
+				metricdatatest.AssertEqual(t, metricdata.Metrics{
+					Name:        "http.server.response.body.size",
+					Description: "Size of HTTP server response bodies.",
+					Unit:        "By",
+					Data: metricdata.Histogram[int64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[int64]{
+							{
+								Attributes: attribute.NewSet(attrs...),
+							},
 						},
 					},
-				},
-			}, gotResp, metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue(), metricdatatest.IgnoreExemplars())
-			assert.Equal(t, tt.wantRespBodyBytes, gotResp.Data.(metricdata.Histogram[int64]).DataPoints[0].Sum)
+				}, gotResp, metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue(), metricdatatest.IgnoreExemplars())
+				assert.Equal(t, tt.wantRespBodyBytes, gotResp.Data.(metricdata.Histogram[int64]).DataPoints[0].Sum)
+			} else {
+				assert.NotContains(t, metricsByName, "http.server.response.body.size")
+			}
 
 			gotDur := metricsByName["http.server.request.duration"]
 			metricdatatest.AssertEqual(t, metricdata.Metrics{

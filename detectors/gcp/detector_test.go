@@ -6,11 +6,15 @@ package gcp
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"go.opentelemetry.io/contrib/detectors/gcp/internal"
 )
@@ -42,6 +46,66 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster in AI zone",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "us-west4-ai2b",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-west4-ai2b"),
+				semconv.CloudRegion("us-west4"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with multi-part region",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "northamerica-northeast2-b",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("northamerica-northeast2-b"),
+				semconv.CloudRegion("northamerica-northeast2"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with malformed zone omits cloud.region",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:           "my-project",
+				cloudPlatform:       internal.GKE,
+				gkeHostID:           "1472385723456792345",
+				gkeClusterName:      "my-cluster",
+				gkeAvailabilityZone: "us-central1",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1"),
 				semconv.HostID("1472385723456792345"),
 			),
 		},
@@ -65,8 +129,59 @@ func TestDetect(t *testing.T) {
 				semconv.CloudPlatformGCPKubernetesEngine,
 				semconv.K8SClusterName("my-cluster"),
 				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
 				semconv.HostID("1472385723456792345"),
 				semconv.HostType("e2-standard-4"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with host.name enabled",
+			detector: &detector{
+				detector: &fakeGCPDetector{
+					projectID:           "my-project",
+					cloudPlatform:       internal.GKE,
+					gkeHostID:           "1472385723456792345",
+					gceHostName:         "my-gke-node-1234",
+					gkeClusterName:      "my-cluster",
+					gkeAvailabilityZone: "us-central1-c",
+				},
+				cfg: config{gkeHostName: true},
+			},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-gke-node-1234"),
+			),
+		},
+		{
+			desc: "zonal GKE cluster with host.name error",
+			detector: &detector{
+				detector: &fakeGCPDetector{
+					projectID:           "my-project",
+					cloudPlatform:       internal.GKE,
+					gkeHostID:           "1472385723456792345",
+					gceHostNameErr:      fmt.Errorf("instance/name unavailable"),
+					gkeClusterName:      "my-cluster",
+					gkeAvailabilityZone: "us-central1-c",
+				},
+				cfg: config{gkeHostName: true},
+			},
+			expectErr: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
 			),
 		},
 		{
@@ -209,6 +324,27 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudRun,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("123456"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run missing region omits cloud.resource_id",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:     "my-project",
+				cloudPlatform: internal.CloudRun,
+				faaSID:        "1472385723456792345",
+				faaSName:      "my-service",
+				faaSVersion:   "123456",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion(""),
 				semconv.FaaSName("my-service"),
 				semconv.FaaSVersion("123456"),
 				semconv.FaaSInstance("1472385723456792345"),
@@ -231,6 +367,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudRun,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/jobs/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.GCPCloudRunJobExecution("my-service-ekdih"),
 				semconv.GCPCloudRunJobTaskIndex(0),
@@ -254,6 +391,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudRun,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/jobs/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.GCPCloudRunJobExecution("my-service-ekdih"),
 				semconv.FaaSInstance("1472385723456792345"),
@@ -276,6 +414,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudFunctions,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//cloudfunctions.googleapis.com/projects/my-project/locations/us-central1/functions/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.FaaSVersion("123456"),
 				semconv.FaaSInstance("1472385723456792345"),
@@ -474,8 +613,67 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudRun,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/workerPools/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.FaaSVersion("123456"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run Worker Pool missing region omits cloud.resource_id",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:     "my-project",
+				cloudPlatform: internal.CloudRunWorkerPool,
+				faaSID:        "1472385723456792345",
+				faaSName:      "my-service",
+				faaSVersion:   "123456",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion(""),
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("123456"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run Instance",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:       "my-project",
+				cloudPlatform:   internal.CloudRunInstance,
+				faaSID:          "1472385723456792345",
+				faaSCloudRegion: "us-west1",
+				faaSName:        "my-instance",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion("us-west1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-west1/instances/my-instance"),
+				semconv.FaaSName("my-instance"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run Instance missing region omits cloud.resource_id",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:     "my-project",
+				cloudPlatform: internal.CloudRunInstance,
+				faaSID:        "1472385723456792345",
+				faaSName:      "my-instance",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion(""),
+				semconv.FaaSName("my-instance"),
 				semconv.FaaSInstance("1472385723456792345"),
 			),
 		},
@@ -564,6 +762,7 @@ func TestBareMetalSolutionEnv(t *testing.T) {
 	})
 
 	t.Run("partial BMS env vars do not trigger BMS resource or extra CloudPlatform probe", func(t *testing.T) {
+		t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
 		fake := &fakeGCPDetector{
 			projectID:                     "my-project",
 			cloudPlatform:                 internal.UnknownPlatform,
@@ -582,10 +781,12 @@ func TestNewDetectorWithOptions(t *testing.T) {
 	filter := func(k string) bool { return k == "env" }
 	d, ok := NewDetectorWithOptions(
 		WithGKEHostType(),
+		WithGKEHostName(),
 		WithGCEInstanceLabelKeyFilter(filter),
 	).(*detector)
 	assert.True(t, ok)
 	assert.True(t, d.cfg.gkeHostType)
+	assert.True(t, d.cfg.gkeHostName)
 	assert.NotNil(t, d.cfg.gceLabelKeyFilter)
 	assert.True(t, d.cfg.gceLabelKeyFilter("env"))
 	assert.False(t, d.cfg.gceLabelKeyFilter("other"))
@@ -593,27 +794,53 @@ func TestNewDetectorWithOptions(t *testing.T) {
 	defaultDetector, ok := NewDetector().(*detector)
 	assert.True(t, ok)
 	assert.False(t, defaultDetector.cfg.gkeHostType)
+	assert.False(t, defaultDetector.cfg.gkeHostName)
 	assert.Nil(t, defaultDetector.cfg.gceLabelKeyFilter)
+}
+
+func TestDetectCloudPlatformContextCancellation(t *testing.T) {
+	t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	fake := &fakeGCPDetector{
+		projectID: "my-project",
+		onCloudPlatform: func(context.Context) internal.Platform {
+			cancel()
+			return internal.UnknownPlatform
+		},
+	}
+	d := &detector{detector: fake}
+
+	res, err := d.Detect(ctx)
+	assert.ErrorIs(t, err, resource.ErrPartialResource)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Same(t, ctx, fake.cloudPlatformCtx)
+	assert.Equal(t, resource.NewWithAttributes(
+		semconv.SchemaURL,
+		semconv.CloudProviderGCP,
+		semconv.CloudAccountID("my-project"),
+	), res)
 }
 
 func TestDetectGKEHostTypeContextCancellation(t *testing.T) {
 	t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
 
+	ctx, cancel := context.WithCancel(t.Context())
 	fake := &fakeGCPDetector{
 		projectID:           "my-project",
-		cloudPlatform:       internal.GKE,
 		gkeHostID:           "1472385723456792345",
 		gkeHostType:         "e2-standard-4",
 		gkeClusterName:      "my-cluster",
 		gkeAvailabilityZone: "us-central1-c",
+		onCloudPlatform: func(context.Context) internal.Platform {
+			cancel()
+			return internal.GKE
+		},
 	}
 	d := &detector{
 		detector: fake,
 		cfg:      config{gkeHostType: true},
 	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
 
 	res, err := d.Detect(ctx)
 	assert.ErrorIs(t, err, resource.ErrPartialResource)
@@ -626,16 +853,121 @@ func TestDetectGKEHostTypeContextCancellation(t *testing.T) {
 		semconv.CloudPlatformGCPKubernetesEngine,
 		semconv.K8SClusterName("my-cluster"),
 		semconv.CloudAvailabilityZone("us-central1-c"),
+		semconv.CloudRegion("us-central1"),
 		semconv.HostID("1472385723456792345"),
 	), res)
+}
+
+func TestRegionFromZone(t *testing.T) {
+	for _, tc := range []struct {
+		zone   string
+		region string
+		ok     bool
+	}{
+		{zone: "us-central1-c", region: "us-central1", ok: true},
+		{zone: "europe-west3-c", region: "europe-west3", ok: true},
+		{zone: "northamerica-northeast2-b", region: "northamerica-northeast2", ok: true},
+		{zone: "us-west4-ai2b", region: "us-west4", ok: true},
+		{zone: "", ok: false},
+		{zone: "us", ok: false},
+		{zone: "us-central1", ok: false},
+		{zone: "-a", ok: false},
+		{zone: "-central1-c", ok: false},
+		{zone: "us-central1-", ok: false},
+		{zone: "us--c", ok: false},
+		{zone: "us--central1-c", ok: false},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			region, ok := regionFromZone(tc.zone)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.region, region)
+		})
+	}
+}
+
+func TestDetectGKEClusterLocation(t *testing.T) {
+	for _, tc := range []struct {
+		desc             string
+		clusterLocation  string
+		expectedResource *resource.Resource
+	}{
+		{
+			desc:            "zonal GKE cluster",
+			clusterLocation: "us-central1-c",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "zonal GKE cluster in AI zone",
+			clusterLocation: "us-west4-ai2b",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudAvailabilityZone("us-west4-ai2b"),
+				semconv.CloudRegion("us-west4"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+		{
+			desc:            "regional GKE cluster",
+			clusterLocation: "us-central1",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPKubernetesEngine,
+				semconv.K8SClusterName("my-cluster"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostID("1472385723456792345"),
+			),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			metadataResp := map[string]string{
+				"/computeMetadata/v1/project/project-id":                   "my-project",
+				"/computeMetadata/v1/instance/id":                          "1472385723456792345",
+				"/computeMetadata/v1/instance/zone":                        "projects/1234567890/zones/europe-west1-b",
+				"/computeMetadata/v1/instance/attributes/cluster-name":     "my-cluster",
+				"/computeMetadata/v1/instance/attributes/cluster-location": tc.clusterLocation,
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				v, ok := metadataResp[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(v))
+			}))
+			defer srv.Close()
+
+			t.Setenv("BMS_PROJECT_ID", "")
+			t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+			res, err := NewDetector().Detect(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedResource, res)
+		})
+	}
 }
 
 func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 	t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
 
+	ctx, cancel := context.WithCancel(t.Context())
 	fake := &fakeGCPDetector{
 		projectID:              "my-project",
-		cloudPlatform:          internal.GCE,
 		gceHostID:              "1472385723456792345",
 		gceHostName:            "my-gke-node-1234",
 		gceHostType:            "n1-standard1",
@@ -646,6 +978,10 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 		gcpGceInstanceLabels: map[string]string{
 			"env": "prod",
 		},
+		onCloudPlatform: func(context.Context) internal.Platform {
+			cancel()
+			return internal.GCE
+		},
 	}
 	d := &detector{
 		detector: fake,
@@ -653,9 +989,6 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 			gceLabelKeyFilter: func(string) bool { return true },
 		},
 	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
 
 	res, err := d.Detect(ctx)
 	assert.ErrorIs(t, err, resource.ErrPartialResource)
@@ -676,12 +1009,93 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 	), res)
 }
 
+func TestGCEDetectHostType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/computeMetadata/v1/instance/machine-type" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("projects/123456789012/machineTypes/e2-medium"))
+	}))
+	defer srv.Close()
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+	res, err := (&GCE{}).Detect(t.Context())
+	require.NoError(t, err)
+	v, ok := res.Set().Value(semconv.HostTypeKey)
+	require.True(t, ok)
+	assert.Equal(t, "e2-medium", v.AsString())
+}
+
+func TestDetectCanceledContext(t *testing.T) {
+	t.Setenv("GCE_METADATA_HOST", "")
+
+	fake := &fakeGCPDetector{
+		projectID:     "my-project",
+		cloudPlatform: internal.UnknownPlatform,
+	}
+	d := &detector{detector: fake}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	res, err := d.Detect(canceledCtx)
+	assert.Nil(t, res)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, fake.cloudPlatformCalls)
+
+	gceRes, gceErr := (&GCE{}).Detect(canceledCtx)
+	assert.Nil(t, gceRes)
+	assert.ErrorIs(t, gceErr, context.Canceled)
+
+	crRes, crErr := NewCloudRun().Detect(canceledCtx)
+	assert.Nil(t, crRes)
+	assert.ErrorIs(t, crErr, context.Canceled)
+
+	t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
+
+	res, err = d.Detect(t.Context())
+	assert.NoError(t, err)
+	assert.Equal(t, resource.NewWithAttributes(
+		semconv.SchemaURL,
+		semconv.CloudProviderGCP,
+		semconv.CloudAccountID("my-project"),
+	), res)
+}
+
+func TestDetectProjectIDContextCancellationNoDuplicateError(t *testing.T) {
+	t.Setenv("GCE_METADATA_HOST", "169.254.169.254")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	fake := &fakeGCPDetector{
+		onProjectID: func(ctx context.Context) (string, error) {
+			cancel()
+			return "", fmt.Errorf("project id lookup: %w", ctx.Err())
+		},
+		cloudPlatform: internal.UnknownPlatform,
+	}
+	d := &detector{detector: fake}
+
+	res, err := d.Detect(ctx)
+	assert.ErrorIs(t, err, resource.ErrPartialResource)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, strings.Count(err.Error(), context.Canceled.Error()), "expected single context.Canceled in error: %v", err)
+	assert.Equal(t, resource.NewWithAttributes(
+		semconv.SchemaURL,
+		semconv.CloudProviderGCP,
+	), res)
+}
+
 // fakeGCPDetector implements gcpDetector and uses fake values.
 type fakeGCPDetector struct {
 	err                             error
 	migErr                          error
 	gceLabelsErr                    error
+	gceHostNameErr                  error
 	cloudPlatformCalls              int
+	cloudPlatformCtx                context.Context
+	onProjectID                     func(context.Context) (string, error)
+	onCloudPlatform                 func(context.Context) internal.Platform
 	gkeHostTypeCtx                  context.Context
 	gceLabelsCtx                    context.Context
 	projectID                       string
@@ -717,19 +1131,26 @@ type fakeGCPDetector struct {
 	cloudRunJobTaskIndex            string
 }
 
-func (f *fakeGCPDetector) ProjectID() (string, error) {
+func (f *fakeGCPDetector) ProjectID(ctx context.Context) (string, error) {
+	if f.onProjectID != nil {
+		return f.onProjectID(ctx)
+	}
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.projectID, nil
 }
 
-func (f *fakeGCPDetector) CloudPlatform() internal.Platform {
+func (f *fakeGCPDetector) CloudPlatform(ctx context.Context) internal.Platform {
 	f.cloudPlatformCalls++
+	f.cloudPlatformCtx = ctx
+	if f.onCloudPlatform != nil {
+		return f.onCloudPlatform(ctx)
+	}
 	return f.cloudPlatform
 }
 
-func (f *fakeGCPDetector) GKEAvailabilityZoneOrRegion() (string, internal.LocationType, error) {
+func (f *fakeGCPDetector) GKEAvailabilityZoneOrRegion(_ context.Context) (string, internal.LocationType, error) {
 	if f.err != nil {
 		return "", internal.UndefinedLocation, f.err
 	}
@@ -739,14 +1160,14 @@ func (f *fakeGCPDetector) GKEAvailabilityZoneOrRegion() (string, internal.Locati
 	return f.gkeRegion, internal.Region, nil
 }
 
-func (f *fakeGCPDetector) GKEClusterName() (string, error) {
+func (f *fakeGCPDetector) GKEClusterName(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gkeClusterName, nil
 }
 
-func (f *fakeGCPDetector) GKEHostID() (string, error) {
+func (f *fakeGCPDetector) GKEHostID(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
@@ -771,112 +1192,115 @@ func (f *fakeGCPDetector) GKEHostName() (string, error) {
 	return f.gkeHostName, nil
 }
 
-func (f *fakeGCPDetector) FaaSName() (string, error) {
+func (f *fakeGCPDetector) FaaSName(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.faaSName, nil
 }
 
-func (f *fakeGCPDetector) FaaSVersion() (string, error) {
+func (f *fakeGCPDetector) FaaSVersion(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.faaSVersion, nil
 }
 
-func (f *fakeGCPDetector) FaaSID() (string, error) {
+func (f *fakeGCPDetector) FaaSID(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.faaSID, nil
 }
 
-func (f *fakeGCPDetector) FaaSCloudRegion() (string, error) {
+func (f *fakeGCPDetector) FaaSCloudRegion(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.faaSCloudRegion, nil
 }
 
-func (f *fakeGCPDetector) AppEngineFlexAvailabilityZoneAndRegion() (string, string, error) {
+func (f *fakeGCPDetector) AppEngineFlexAvailabilityZoneAndRegion(_ context.Context) (string, string, error) {
 	if f.err != nil {
 		return "", "", f.err
 	}
 	return f.appEngineAvailabilityZone, f.appEngineRegion, nil
 }
 
-func (f *fakeGCPDetector) AppEngineStandardAvailabilityZone() (string, error) {
+func (f *fakeGCPDetector) AppEngineStandardAvailabilityZone(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.appEngineAvailabilityZone, nil
 }
 
-func (f *fakeGCPDetector) AppEngineStandardCloudRegion() (string, error) {
+func (f *fakeGCPDetector) AppEngineStandardCloudRegion(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.appEngineRegion, nil
 }
 
-func (f *fakeGCPDetector) AppEngineServiceName() (string, error) {
+func (f *fakeGCPDetector) AppEngineServiceName(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.appEngineServiceName, nil
 }
 
-func (f *fakeGCPDetector) AppEngineServiceVersion() (string, error) {
+func (f *fakeGCPDetector) AppEngineServiceVersion(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.appEngineServiceVersion, nil
 }
 
-func (f *fakeGCPDetector) AppEngineServiceInstance() (string, error) {
+func (f *fakeGCPDetector) AppEngineServiceInstance(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.appEngineServiceInstance, nil
 }
 
-func (f *fakeGCPDetector) GCEAvailabilityZoneAndRegion() (string, string, error) {
+func (f *fakeGCPDetector) GCEAvailabilityZoneAndRegion(_ context.Context) (string, string, error) {
 	if f.err != nil {
 		return "", "", f.err
 	}
 	return f.gceAvailabilityZone, f.gceRegion, nil
 }
 
-func (f *fakeGCPDetector) GCEHostType() (string, error) {
+func (f *fakeGCPDetector) GCEHostType(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gceHostType, nil
 }
 
-func (f *fakeGCPDetector) GCEHostID() (string, error) {
+func (f *fakeGCPDetector) GCEHostID(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gceHostID, nil
 }
 
-func (f *fakeGCPDetector) GCEHostName() (string, error) {
+func (f *fakeGCPDetector) GCEHostName(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
+	}
+	if f.gceHostNameErr != nil {
+		return "", f.gceHostNameErr
 	}
 	return f.gceHostName, nil
 }
 
-func (f *fakeGCPDetector) GCEInstanceName() (string, error) {
+func (f *fakeGCPDetector) GCEInstanceName(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gcpGceInstanceName, nil
 }
 
-func (f *fakeGCPDetector) GCEInstanceHostname() (string, error) {
+func (f *fakeGCPDetector) GCEInstanceHostname(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
@@ -897,21 +1321,21 @@ func (f *fakeGCPDetector) GCEInstanceLabels(ctx context.Context) (map[string]str
 	return f.gcpGceInstanceLabels, nil
 }
 
-func (f *fakeGCPDetector) CloudRunJobExecution() (string, error) {
+func (f *fakeGCPDetector) CloudRunJobExecution(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.cloudRunJobExecution, nil
 }
 
-func (f *fakeGCPDetector) CloudRunJobTaskIndex() (string, error) {
+func (f *fakeGCPDetector) CloudRunJobTaskIndex(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.cloudRunJobTaskIndex, nil
 }
 
-func (f *fakeGCPDetector) GCEManagedInstanceGroup() (internal.ManagedInstanceGroup, error) {
+func (f *fakeGCPDetector) GCEManagedInstanceGroup(_ context.Context) (internal.ManagedInstanceGroup, error) {
 	if f.migErr != nil {
 		return internal.ManagedInstanceGroup{}, f.migErr
 	}
@@ -921,21 +1345,21 @@ func (f *fakeGCPDetector) GCEManagedInstanceGroup() (internal.ManagedInstanceGro
 	return f.gcpGceManagedInstanceGroup, nil
 }
 
-func (f *fakeGCPDetector) BareMetalSolutionInstanceID() (string, error) {
+func (f *fakeGCPDetector) BareMetalSolutionInstanceID(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gcpBareMetalSolutionInstanceID, nil
 }
 
-func (f *fakeGCPDetector) BareMetalSolutionCloudRegion() (string, error) {
+func (f *fakeGCPDetector) BareMetalSolutionCloudRegion(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
 	return f.gcpBareMetalSolutionCloudRegion, nil
 }
 
-func (f *fakeGCPDetector) BareMetalSolutionProjectID() (string, error) {
+func (f *fakeGCPDetector) BareMetalSolutionProjectID(_ context.Context) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}

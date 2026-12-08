@@ -29,7 +29,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -558,7 +558,7 @@ func TestMetrics(t *testing.T) {
 			attrs := []attribute.KeyValue{
 				attribute.String("http.request.method", "GET"),
 				attribute.Int64("http.response.status_code", tt.wantStatus),
-				attribute.String("network.protocol.name", "http"),
+
 				attribute.String("network.protocol.version", fmt.Sprintf("1.%d", r.ProtoMinor)),
 				attribute.String("server.address", "foobar"),
 				attribute.String("url.scheme", "http"),

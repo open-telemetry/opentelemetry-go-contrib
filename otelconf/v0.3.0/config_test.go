@@ -696,7 +696,7 @@ func TestCreateHeadersConfig(t *testing.T) {
 		{
 			name:        "invalid headerslist",
 			headersList: new("==="),
-			wantErr:     "invalid headers list: invalid key: \"\"",
+			wantErr:     "invalid headers list",
 		},
 		{
 			name: "empty header name",
@@ -721,4 +721,142 @@ func TestCreateHeadersConfig(t *testing.T) {
 			require.Equal(t, tt.wantHeaders, headersMap)
 		})
 	}
+}
+
+func TestCreateHeadersConfigErrorOmitsValues(t *testing.T) {
+	// Header values usually hold credentials, and the returned error is
+	// commonly logged.
+	for _, headersList := range []string{
+		"Authorization=Bearer s3cr3t",
+		"api-key=ok,Authorization=Basic s3cr3t",
+		"s3cr3t",
+		// A ':' instead of '=' puts the credential before the '='.
+		"Authorization: Basic s3cr3t==",
+		// An unescaped ',' in a value makes part of it look like a key.
+		"api-key=prefix,s3cr3t=bad value",
+	} {
+		t.Run(headersList, func(t *testing.T) {
+			_, err := createHeadersConfig(nil, &headersList)
+			require.EqualError(t, err, "invalid headers list")
+			assert.NotContains(t, err.Error(), "s3cr3t")
+		})
+	}
+}
+
+func TestParseYAMLRejectsNullResourceAttribute(t *testing.T) {
+	inputs := map[string]string{
+		"explicit null": `file_format: "0.3"
+resource:
+  attributes:
+    - null
+`,
+		"empty sequence item": `file_format: "0.3"
+resource:
+  attributes:
+    -
+`,
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(input))
+			require.ErrorContains(t, err, "null attribute is invalid")
+		})
+	}
+}
+
+func TestUnmarshalJSONRejectsNullResourceAttribute(t *testing.T) {
+	input := `{
+		"file_format": "0.3",
+		"resource": {
+			"attributes": [null]
+		}
+	}`
+
+	var cfg OpenTelemetryConfiguration
+	err := json.Unmarshal([]byte(input), &cfg)
+	require.ErrorContains(t, err, "null attribute is invalid")
+}
+
+func TestParseYAMLAllowsEmptyResourceAttributes(t *testing.T) {
+	inputs := map[string]string{
+		"omitted": `file_format: "0.3"
+resource: {}
+`,
+		"empty list": `file_format: "0.3"
+resource:
+  attributes: []
+`,
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(input))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestParseYAMLRejectsNullResourceAttributeAliasesAndMerges(t *testing.T) {
+	inputs := map[string]string{
+		"aliased resource": `file_format: "0.3"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource: *resource_defaults
+`,
+		"aliased attribute list": `file_format: "0.3"
+null_attributes: &null_attributes
+  - null
+resource:
+  attributes: *null_attributes
+`,
+		"non-string resource key": `file_format: "0.3"
+resource:
+  1: ignored
+  attributes:
+    - null
+`,
+		"merged attributes": `file_format: "0.3"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource:
+  <<: *resource_defaults
+`,
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(input))
+			require.ErrorContains(t, err, "null attribute is invalid")
+		})
+	}
+}
+
+func TestParseYAMLAllowsExplicitAttributesToOverrideMerge(t *testing.T) {
+	input := `file_format: "0.3"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource:
+  <<: *resource_defaults
+  attributes:
+    - name: service.name
+      value: demo
+`
+	_, err := ParseYAML([]byte(input))
+	require.NoError(t, err)
+}
+
+func TestParseYAMLAllowsEmptyResourceAttributeName(t *testing.T) {
+	input := `file_format: "0.3"
+resource:
+  attributes:
+    - name: ""
+      value: demo
+`
+
+	_, err := ParseYAML([]byte(input))
+	require.NoError(t, err)
 }
