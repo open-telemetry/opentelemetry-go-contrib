@@ -1100,7 +1100,7 @@ func TestHTTPClient_SpanName_LowercaseConfiguredMethod(t *testing.T) {
 	t.Setenv(knownHTTPMethodsEnv, "get")
 
 	client := HTTPClient{
-	methodLookup: newMethodLookup(),
+		methodLookup: newMethodLookup(),
 	}
 
 	req := &http.Request{Method: "get"}
