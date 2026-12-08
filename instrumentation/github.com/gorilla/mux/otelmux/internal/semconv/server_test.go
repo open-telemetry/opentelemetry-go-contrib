@@ -122,15 +122,14 @@ func TestHTTPServer_MetricAttributes(t *testing.T) {
 			},
 		},
 		{
-			name:       "lowercase method maps to _OTHER and preserves original",
+			name:       "lowercase method maps to _OTHER without original on metrics",
 			server:     "",
 			req:        reqLowerMethod,
 			statusCode: 200,
 			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
-				require.Len(t, attrs, 5)
+				require.Len(t, attrs, 4)
 				assert.ElementsMatch(t, []attribute.KeyValue{
 					attribute.String("http.request.method", "_OTHER"),
-					attribute.String("http.request.method_original", "get"),
 					attribute.String("url.scheme", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.Int64("http.response.status_code", 200),

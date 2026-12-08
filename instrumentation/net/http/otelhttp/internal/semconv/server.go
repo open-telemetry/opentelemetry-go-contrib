@@ -401,10 +401,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 		}
 	}
 
-	method, methodOriginal := n.method(req.Method)
-	if methodOriginal != (attribute.KeyValue{}) {
-		num++
-	}
+	method, _ := n.method(req.Method)
 
 	protoName, protoVersion := netProtocol(req.Proto)
 	if includeProtocolName(protoName, protoVersion) {
@@ -428,10 +425,6 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 	attributes = append(attributes,
 		method,
 		n.scheme(req.TLS != nil))
-
-	if methodOriginal != (attribute.KeyValue{}) {
-		attributes = append(attributes, methodOriginal)
-	}
 
 	if host != "" {
 		attributes = append(attributes, semconv.ServerAddress(host))
