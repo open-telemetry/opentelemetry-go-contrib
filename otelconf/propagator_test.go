@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -161,6 +162,36 @@ func TestPropagator(t *testing.T) {
 			gotFields := got.Fields()
 			slices.Sort(gotFields)
 			assert.Equal(t, tt.want, gotFields)
+		})
+	}
+}
+
+func TestPropagatorMapstructureRejectsOTTrace(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "lowercase", key: "ottrace"},
+		{name: "uppercase", key: "OTTRACE"},
+		{name: "mixed case", key: "OtTrace"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := map[string]any{
+				"composite": []any{
+					map[string]any{
+						tt.key: map[string]any{},
+					},
+				},
+			}
+
+			var cfg Propagator
+			err := mapstructure.Decode(input, &cfg)
+			assert.NoError(t, err)
+
+			_, err = newPropagator(&cfg)
+			assert.ErrorContains(t, err, "ottrace propagator is no longer supported")
 		})
 	}
 }
