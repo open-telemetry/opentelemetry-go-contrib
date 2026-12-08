@@ -571,7 +571,7 @@ func TestNewSDKDiagnosticLogger(t *testing.T) {
 			var output bytes.Buffer
 			var installedLogger logr.Logger
 
-			sdk, err := newSDKWithDiagnosticWriter(
+			sdk, err := newSDK(
 				&output,
 				func(logger logr.Logger) {
 					installedLogger = logger
@@ -720,6 +720,21 @@ func TestNewSDKWithEnvVarDoesNotModifyOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, full[1])
 	require.NoError(t, sdk.Shutdown(t.Context()))
+}
+
+func TestCreateSDKIgnoresEnvVar(t *testing.T) {
+	t.Setenv(envVarConfigFile, filepath.Join("testdata", "file_missing.yaml"))
+	t.Setenv(envVarConfigFileDeprecated, filepath.Join("testdata", "file_missing.yaml"))
+
+	sdk, err := CreateSDK(
+		WithContext(t.Context()),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider: &MeterProvider{},
+		}),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
+	assert.IsType(t, &sdkmetric.MeterProvider{}, sdk.MeterProvider())
 }
 
 func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfiguration {
