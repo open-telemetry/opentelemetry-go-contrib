@@ -28,6 +28,7 @@ func TestHTTPServer_MetricAttributes(t *testing.T) {
 	reqWithSPDY.Proto = "SPDY/3.1"
 	reqWithSPDY.ProtoMajor = 3
 	reqWithSPDY.ProtoMinor = 1
+	reqLowerMethod := httptest.NewRequestWithContext(t.Context(), "get", "http://example.com/path", http.NoBody)
 
 	tests := []struct {
 		name                 string
@@ -117,6 +118,22 @@ func TestHTTPServer_MetricAttributes(t *testing.T) {
 					attribute.String("url.scheme", "http"),
 					attribute.String("network.protocol.version", "1.1"),
 					attribute.String("http.route", "/path/abc123"),
+				}, attrs)
+			},
+		},
+		{
+			name:       "lowercase method maps to _OTHER and preserves original",
+			server:     "",
+			req:        reqLowerMethod,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 5)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "_OTHER"),
+					attribute.String("http.request.method_original", "get"),
+					attribute.String("url.scheme", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
 				}, attrs)
 			},
 		},

@@ -171,7 +171,7 @@ func TestSDKIntegration(t *testing.T) {
 			method:       "post",
 			path:         "/book/foo",
 			reqFunc:      nil,
-			wantSpanName: "POST /book/{title}",
+			wantSpanName: "HTTP /book/{title}",
 			wantMethod:   "_OTHER",
 			wantRoute:    "/book/{title}",
 		},
@@ -511,8 +511,8 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 		{
 			name:       "lowercase",
 			methods:    []string{"get"},
-			wantMethod: http.MethodGet,
-			wantSpan:   "GET",
+			wantMethod: "_OTHER",
+			wantSpan:   "HTTP",
 		},
 		{
 			name: "non-standard",
@@ -571,12 +571,14 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 				found = true
 				d, ok := m.Data.(metricdata.Histogram[float64])
 				require.True(t, ok)
-				require.Len(t, d.DataPoints, 1)
-				containsAttributes(t, d.DataPoints[0].Attributes, []attribute.KeyValue{
-					attribute.String("http.request.method", tt.wantMethod),
-				})
-				_, hasRoute := d.DataPoints[0].Attributes.Value("http.route")
-				assert.False(t, hasRoute, "http.route should not be set when route template is empty")
+				require.Len(t, d.DataPoints, len(tt.methods))
+				for _, dp := range d.DataPoints {
+					containsAttributes(t, dp.Attributes, []attribute.KeyValue{
+						attribute.String("http.request.method", tt.wantMethod),
+					})
+					_, hasRoute := dp.Attributes.Value("http.route")
+					assert.False(t, hasRoute, "http.route should not be set when route template is empty")
+				}
 			}
 			assert.True(t, found, "http.server.request.duration not recorded")
 		})

@@ -308,7 +308,10 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 // It returns "{method} {route}" when the request has a pattern,
 // or just "{method}" when no route is available.
 func (HTTPServer) SpanName(r *http.Request) string {
-	method := httpMethodSpanName(r.Method)
+	method := "HTTP"
+	if _, ok := methodLookup[r.Method]; ok {
+		method = r.Method
+	}
 
 	route := httpRoute(r.Pattern)
 	if route != "" {
@@ -397,6 +400,12 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 			num++
 		}
 	}
+
+	method, methodOriginal := n.method(req.Method)
+	if methodOriginal != (attribute.KeyValue{}) {
+		num++
+	}
+
 	protoName, protoVersion := netProtocol(req.Proto)
 	if includeProtocolName(protoName, protoVersion) {
 		num++
@@ -417,8 +426,12 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 
 	attributes := slices.Grow(additionalAttributes, num)
 	attributes = append(attributes,
-		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		method,
 		n.scheme(req.TLS != nil))
+
+	if methodOriginal != (attribute.KeyValue{}) {
+		attributes = append(attributes, methodOriginal)
+	}
 
 	if host != "" {
 		attributes = append(attributes, semconv.ServerAddress(host))
