@@ -26,7 +26,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "md=$(git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" "$PR_HEAD" -- '*.md' | tr '\n' ',' | xargs)" >> "$GITHUB_OUTPUT"
+          echo "md=$(git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" "$PR_HEAD" -- '*.md' | tr '\n' ',' | xargs)" >> $GITHUB_OUTPUT
 
   lint:
     name: lint markdown files
