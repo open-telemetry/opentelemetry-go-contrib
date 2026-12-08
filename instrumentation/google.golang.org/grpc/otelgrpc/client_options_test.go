@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -171,9 +172,9 @@ func TestNewClientOptionsDialTarget(t *testing.T) {
 		reader := sdkmetric.NewManualReader()
 		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-		// The resolver fails on its first resolution, so no address is ever
+		// The DNS resolver fails on its first resolution, so no address is ever
 		// produced and no connection is attempted.
-		r := manual.NewBuilderWithScheme("otelgrpc-test")
+		r := manual.NewBuilderWithScheme("dns")
 		r.BuildCallback = func(_ resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) {
 			cc.ReportError(errors.New("resolution failed"))
 		}
@@ -185,7 +186,7 @@ func TestNewClientOptionsDialTarget(t *testing.T) {
 			grpc.WithResolvers(r),
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 		)
-		conn, err := grpc.NewClient("otelgrpc-test:///myservice.example:443", opts...)
+		conn, err := grpc.NewClient("dns:///myservice.example:443", opts...)
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, conn.Close()) })
 
@@ -318,4 +319,114 @@ func TestNewClientOptionsWithUserOptions(t *testing.T) {
 		assert.Contains(t, attrs, semconv.ServerAddress(bufconnAddr))
 		assert.NotContains(t, attrs, semconv.ServerAddress(wantAddress))
 	})
+}
+
+// TestNewClientOptionsServerAddressFromTarget pins how server.address and
+// server.port are derived from the dial target, per the gRPC semantic
+// conventions: dns and passthrough endpoints are host[:port], unix endpoints
+// are socket names without a port, and any other target is recorded in full
+// without a port.
+func TestNewClientOptionsServerAddressFromTarget(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		// schemes registers a resolver for each scheme on the client, standing
+		// in for resolvers an application registers or imports (e.g. xds).
+		schemes  []string
+		wantAddr string
+		wantPort int // 0 means server.port must not be set.
+	}{
+		{name: "dns default scheme", target: "myservice.example:443", wantAddr: "myservice.example", wantPort: 443},
+		{name: "dns portless", target: "myservice.example", wantAddr: "myservice.example"},
+		{name: "dns with authority", target: "dns://8.8.8.8/grpc.io:50051", wantAddr: "grpc.io", wantPort: 50051},
+		{name: "dns empty host", target: "dns:///:443", wantAddr: "dns:///:443"},
+		{name: "passthrough", target: "passthrough:///myservice.example:443", wantAddr: "myservice.example", wantPort: 443},
+
+		{name: "unix absolute", target: "unix:///run/containerd/containerd.sock", wantAddr: "/run/containerd/containerd.sock"},
+		{name: "unix colon in path", target: "unix:///tmp/grpc:123", wantAddr: "/tmp/grpc:123"},
+		{name: "unix relative", target: "unix:grpc.sock", wantAddr: "grpc.sock"},
+		{name: "unix escaped hash", target: "unix:///tmp/grpc%23socket", wantAddr: "/tmp/grpc#socket"},
+		{name: "unix escaped question mark", target: "unix:///tmp/grpc%3Fsocket", wantAddr: "/tmp/grpc?socket"},
+		{name: "unix-abstract opaque", target: "unix-abstract:grpc.sock", wantAddr: "@grpc.sock"},
+		{name: "unix-abstract hierarchical", target: "unix-abstract:///grpc.sock", wantAddr: "@/grpc.sock"},
+
+		{name: "zk registered", target: "zk://zookeeper:2181/my-server", schemes: []string{"zk"}, wantAddr: "zk://zookeeper:2181/my-server"},
+		{name: "xds registered", target: "xds:///my-service:50051", schemes: []string{"xds"}, wantAddr: "xds:///my-service:50051"},
+		{name: "xds unregistered", target: "xds:///my-service:50051", wantAddr: "xds:///my-service:50051"},
+		{name: "xds portless registered", target: "xds:///svc", schemes: []string{"xds"}, wantAddr: "xds:///svc"},
+		{name: "xds portless unregistered", target: "xds:///svc", wantAddr: "xds:///svc"},
+		{name: "ipv4 list unregistered", target: "ipv4:198.51.100.123:50051,198.51.100.124:50051", wantAddr: "ipv4:198.51.100.123:50051,198.51.100.124:50051"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sr, tp := newRecorder()
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			refuse := func(context.Context, string) (net.Conn, error) {
+				return nil, errors.New("connection refused")
+			}
+			opts := append(otelgrpc.NewClientOptions(
+				otelgrpc.WithTracerProvider(tp),
+				otelgrpc.WithMeterProvider(mp),
+			),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithContextDialer(refuse),
+			)
+			// Always replace dns so no case performs a real DNS lookup.
+			for _, scheme := range append([]string{"dns"}, tt.schemes...) {
+				r := manual.NewBuilderWithScheme(scheme)
+				r.InitialState(resolver.State{Addresses: []resolver.Address{{Addr: "192.0.2.1:9"}}})
+				opts = append(opts, grpc.WithResolvers(r))
+			}
+
+			conn, err := grpc.NewClient(tt.target, opts...)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err = pb.NewTestServiceClient(conn).EmptyCall(ctx, &pb.Empty{})
+			require.Error(t, err)
+
+			spans := clientSpans(sr)
+			require.Len(t, spans, 1)
+			assertServerAddr(t, "span", attribute.NewSet(spans[0].Attributes()...), tt.wantAddr, tt.wantPort)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			var found bool
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != "rpc.client.call.duration" {
+						continue
+					}
+					hist, ok := m.Data.(metricdata.Histogram[float64])
+					require.True(t, ok)
+					for _, dp := range hist.DataPoints {
+						found = true
+						assertServerAddr(t, "metric", dp.Attributes, tt.wantAddr, tt.wantPort)
+					}
+				}
+			}
+			assert.True(t, found, "no rpc.client.call.duration data point")
+		})
+	}
+}
+
+func assertServerAddr(t *testing.T, where string, attrs attribute.Set, wantAddr string, wantPort int) {
+	t.Helper()
+	addr, ok := attrs.Value(semconv.ServerAddressKey)
+	if assert.True(t, ok, "%s: server.address missing", where) {
+		assert.Equal(t, wantAddr, addr.AsString(), "%s: server.address", where)
+	}
+	port, ok := attrs.Value(semconv.ServerPortKey)
+	if wantPort == 0 {
+		assert.False(t, ok, "%s: server.port must not be set, got %v", where, port.AsInt64())
+		return
+	}
+	if assert.True(t, ok, "%s: server.port missing", where) {
+		assert.Equal(t, int64(wantPort), port.AsInt64(), "%s: server.port", where)
+	}
 }

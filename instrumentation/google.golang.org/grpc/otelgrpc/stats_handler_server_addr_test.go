@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -55,57 +56,31 @@ func TestClientHandlerFallsBackToRemoteAddr(t *testing.T) {
 	assert.Contains(t, attrs, semconv.ServerPort(9090))
 }
 
-// TestClientHandlerUsesDialTargetWhenPresent verifies that when dialTargetContextKey
-// is seeded (as NewClientOptions interceptors will do), server.address is taken
-// from the dial target hostname on both success and failure paths.
+// TestClientHandlerUsesDialTargetWhenPresent verifies that when the client
+// interceptors seed dial target attributes, the handler records them on both
+// the success and failure paths and ignores the resolved RemoteAddr.
 func TestClientHandlerUsesDialTargetWhenPresent(t *testing.T) {
 	remoteAddr := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 9090}
+	seeded := []attribute.KeyValue{semconv.ServerAddress("myservice"), semconv.ServerPort(443)}
 
-	tests := []struct {
-		name        string
-		dialTarget  string
-		wantAddress string
-		wantPort    int
+	for _, tt := range []struct {
+		name       string
+		remoteAddr net.Addr
 	}{
-		{
-			name:        "dns canonical",
-			dialTarget:  "dns:///myservice:443",
-			wantAddress: "myservice",
-			wantPort:    443,
-		},
-		{
-			name:        "passthrough canonical",
-			dialTarget:  "passthrough:///myservice:443",
-			wantAddress: "myservice",
-			wantPort:    443,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name+"/failure/OutHeader absent", func(t *testing.T) {
+		{name: "failure/OutHeader absent"},
+		{name: "success/OutHeader fires but dial target wins", remoteAddr: remoteAddr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			h, sr := newClientHandlerForAddrTest(t)
-			ctx := context.WithValue(t.Context(), dialTargetContextKey{}, tt.dialTarget)
+			ctx := context.WithValue(t.Context(), dialTargetContextKey{}, seeded)
 
-			runRPC(ctx, t, h, nil)
+			runRPC(ctx, t, h, tt.remoteAddr)
 
 			spans := sr.Ended()
 			require.Len(t, spans, 1)
 			attrs := spans[0].Attributes()
-			assert.Contains(t, attrs, semconv.ServerAddress(tt.wantAddress))
-			assert.Contains(t, attrs, semconv.ServerPort(tt.wantPort))
-		})
-
-		t.Run(tt.name+"/success/OutHeader fires but hostname wins", func(t *testing.T) {
-			h, sr := newClientHandlerForAddrTest(t)
-			ctx := context.WithValue(t.Context(), dialTargetContextKey{}, tt.dialTarget)
-
-			runRPC(ctx, t, h, remoteAddr)
-
-			spans := sr.Ended()
-			require.Len(t, spans, 1)
-			attrs := spans[0].Attributes()
-			assert.Contains(t, attrs, semconv.ServerAddress(tt.wantAddress))
-			assert.Contains(t, attrs, semconv.ServerPort(tt.wantPort))
+			assert.Contains(t, attrs, semconv.ServerAddress("myservice"))
+			assert.Contains(t, attrs, semconv.ServerPort(443))
 			assert.NotContains(t, attrs, semconv.ServerAddress("192.0.2.1"))
 		})
 	}

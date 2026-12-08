@@ -25,35 +25,9 @@ func newLazyConn(t *testing.T, target string) *grpc.ClientConn {
 	return cc
 }
 
-// TestServerAddrAttrsFromEscapedDialTargets runs escaped dial targets through
-// gRPC's CanonicalTarget, which unescapes the endpoint, to pin the end result.
-func TestServerAddrAttrsFromEscapedDialTargets(t *testing.T) {
-	tests := []struct {
-		dialTarget string
-		want       []attribute.KeyValue
-	}{
-		{
-			dialTarget: "unix:///tmp/grpc%23socket",
-			want:       []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc#socket")},
-		},
-		{
-			dialTarget: "unix:///tmp/grpc%3Fsocket",
-			want:       []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc?socket")},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.dialTarget, func(t *testing.T) {
-			cc := newLazyConn(t, tt.dialTarget)
-			assert.Equal(t, tt.want, serverAddrAttrsFromCanonicalTarget(cc.CanonicalTarget()))
-		})
-	}
-}
-
 func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 	cc := newLazyConn(t, "myservice.example:443")
-	want := cc.CanonicalTarget()
-	require.Equal(t, "dns:///myservice.example:443", want)
+	want := []attribute.KeyValue{semconv.ServerAddress("myservice.example"), semconv.ServerPort(443)}
 
 	t.Run("unary", func(t *testing.T) {
 		var got any
@@ -78,133 +52,56 @@ func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 	})
 }
 
-func TestServerAddrAttrsFromCanonicalTarget(t *testing.T) {
+// TestServerAddrAttrsFromTarget covers the parser with explicit target and
+// canonical pairs. TestNewClientOptionsServerAddressFromTarget covers the same
+// rules end to end with the canonical targets gRPC produces.
+func TestServerAddrAttrsFromTarget(t *testing.T) {
+	addr := semconv.ServerAddress
+	port := semconv.ServerPort
 	tests := []struct {
-		name            string
-		canonicalTarget string
-		want            []attribute.KeyValue
+		name      string
+		target    string
+		canonical string
+		want      []attribute.KeyValue
 	}{
-		// passthrough scheme.
-		{
-			name:            "passthrough",
-			canonicalTarget: "passthrough:///127.0.0.1:7777",
-			want:            []attribute.KeyValue{semconv.ServerAddress("127.0.0.1"), semconv.ServerPort(7777)},
-		},
-		// dns scheme: empty authority.
-		{
-			name:            "dns empty authority",
-			canonicalTarget: "dns:///example.com:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("example.com"), semconv.ServerPort(443)},
-		},
-		// dns scheme: with authority.
-		{
-			name:            "dns with authority",
-			canonicalTarget: "dns://ns.example.com/example.com:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("example.com"), semconv.ServerPort(443)},
-		},
-		// dns scheme: plain host:port normalized by gRPC (e.g. "myservice:443" → "dns:///myservice:443").
-		{
-			name:            "dns normalized host:port",
-			canonicalTarget: "dns:///myservice:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("myservice"), semconv.ServerPort(443)},
-		},
-		// dns scheme: named port, non-numeric port omitted from attributes.
-		{
-			name:            "dns named port",
-			canonicalTarget: "dns:///svc:https",
-			want:            []attribute.KeyValue{semconv.ServerAddress("svc")},
-		},
-		// xds scheme: requires google.golang.org/grpc/xds to be imported in the
-		// client binary; without it grpc.NewClient produces "dns:///xds:///..." instead.
-		{
-			name:            "xds",
-			canonicalTarget: "xds:///my-service:50051",
-			want:            []attribute.KeyValue{semconv.ServerAddress("my-service"), semconv.ServerPort(50051)},
-		},
-		// Unix socket: absolute path, leading slash preserved.
-		{
-			name:            "unix absolute path",
-			canonicalTarget: "unix:///tmp/grpc.sock",
-			want:            []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc.sock")},
-		},
-		// unix-abstract scheme.
-		{
-			name:            "unix-abstract",
-			canonicalTarget: "unix-abstract:///grpc.sock",
-			want:            []attribute.KeyValue{semconv.ServerAddress("/grpc.sock")},
-		},
-		// passthrough bufconn: non-address endpoint, best-effort.
-		{
-			name:            "passthrough bufconn",
-			canonicalTarget: "passthrough:///bufnet",
-			want:            []attribute.KeyValue{semconv.ServerAddress("bufnet")},
-		},
-		// IPv6: dns scheme.
-		{
-			name:            "ipv6 dns",
-			canonicalTarget: "dns:///[::1]:8080",
-			want:            []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(8080)},
-		},
-		// IPv6: passthrough scheme.
-		{
-			name:            "ipv6 passthrough",
-			canonicalTarget: "passthrough:///[::1]:8080",
-			want:            []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(8080)},
-		},
-		// Canonical targets are already unescaped, so a literal "%" is part of
-		// the endpoint and must not be decoded again.
-		{
-			name:            "literal percent in endpoint",
-			canonicalTarget: "dns:///example%zz.com:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("example%zz.com"), semconv.ServerPort(443)},
-		},
-		// Unescaped "#" and "?" in a canonical unix path are part of the path,
-		// not a URL fragment or query.
-		{
-			name:            "unix path with hash",
-			canonicalTarget: "unix:///tmp/grpc#socket",
-			want:            []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc#socket")},
-		},
-		{
-			name:            "unix path with question mark",
-			canonicalTarget: "unix:///tmp/grpc?socket",
-			want:            []attribute.KeyValue{semconv.ServerAddress("/tmp/grpc?socket")},
-		},
-		// Fast path: bare host:port with no scheme — SplitHostPort succeeds directly.
-		{
-			name:            "bare host:port",
-			canonicalTarget: "127.0.0.1:7777",
-			want:            []attribute.KeyValue{semconv.ServerAddress("127.0.0.1"), semconv.ServerPort(7777)},
-		},
-		// Fast path: bare IPv6 address with numeric port.
-		{
-			name:            "bare ipv6:port",
-			canonicalTarget: "[::1]:8080",
-			want:            []attribute.KeyValue{semconv.ServerAddress("::1"), semconv.ServerPort(8080)},
-		},
-		// Empty host: no usable server address can be determined, so the
-		// semantic conventions require the full target and no port.
-		{
-			name:            "dns empty host",
-			canonicalTarget: "dns:///:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("dns:///:443")},
-		},
-		{
-			name:            "passthrough empty host",
-			canonicalTarget: "passthrough:///:443",
-			want:            []attribute.KeyValue{semconv.ServerAddress("passthrough:///:443")},
-		},
-		{
-			name:            "bare empty host",
-			canonicalTarget: ":443",
-			want:            []attribute.KeyValue{semconv.ServerAddress(":443")},
-		},
+		// dns and passthrough: host[:port] from the canonical endpoint.
+		{"dns", "dns:///example.com:443", "dns:///example.com:443", []attribute.KeyValue{addr("example.com"), port(443)}},
+		{"dns default scheme", "example.com:443", "dns:///example.com:443", []attribute.KeyValue{addr("example.com"), port(443)}},
+		{"dns with authority", "dns://ns.example.com/example.com:443", "dns://ns.example.com/example.com:443", []attribute.KeyValue{addr("example.com"), port(443)}},
+		{"dns portless", "example.com", "dns:///example.com", []attribute.KeyValue{addr("example.com")}},
+		{"dns named port", "svc:https", "dns:///svc:https", []attribute.KeyValue{addr("svc")}},
+		{"dns ipv6", "[::1]:8080", "dns:///[::1]:8080", []attribute.KeyValue{addr("::1"), port(8080)}},
+		{"dns bare ipv6", "::1", "dns:///::1", []attribute.KeyValue{addr("::1")}},
+		{"passthrough", "passthrough:///127.0.0.1:7777", "passthrough:///127.0.0.1:7777", []attribute.KeyValue{addr("127.0.0.1"), port(7777)}},
+		{"passthrough non-address endpoint", "passthrough:///bufnet", "passthrough:///bufnet", []attribute.KeyValue{addr("bufnet")}},
+		{"passthrough ipv6", "passthrough:///[::1]:8080", "passthrough:///[::1]:8080", []attribute.KeyValue{addr("::1"), port(8080)}},
+
+		// dns and passthrough endpoints without a usable host: full target.
+		{"dns empty host", "dns:///:443", "dns:///:443", []attribute.KeyValue{addr("dns:///:443")}},
+		{"passthrough empty host", "passthrough:///:443", "passthrough:///:443", []attribute.KeyValue{addr("passthrough:///:443")}},
+		{"bare empty host", ":443", "dns:///:443", []attribute.KeyValue{addr(":443")}},
+		{"unregistered scheme with path", "xds:///svc", "dns:///xds:///svc", []attribute.KeyValue{addr("xds:///svc")}},
+		{"unregistered address list", "ipv4:198.51.100.123:50051,198.51.100.124:50051", "dns:///ipv4:198.51.100.123:50051,198.51.100.124:50051", []attribute.KeyValue{addr("ipv4:198.51.100.123:50051,198.51.100.124:50051")}},
+
+		// unix and unix-abstract: socket name from the configured target, no port.
+		{"unix absolute", "unix:///tmp/grpc.sock", "unix:///tmp/grpc.sock", []attribute.KeyValue{addr("/tmp/grpc.sock")}},
+		{"unix colon in path", "unix:///tmp/grpc:123", "unix:///tmp/grpc:123", []attribute.KeyValue{addr("/tmp/grpc:123")}},
+		{"unix relative", "unix:grpc.sock", "unix:///grpc.sock", []attribute.KeyValue{addr("grpc.sock")}},
+		{"unix escaped hash", "unix:///tmp/grpc%23socket", "unix:///tmp/grpc#socket", []attribute.KeyValue{addr("/tmp/grpc#socket")}},
+		{"unix escaped question mark", "unix:///tmp/grpc%3Fsocket", "unix:///tmp/grpc?socket", []attribute.KeyValue{addr("/tmp/grpc?socket")}},
+		{"unix-abstract opaque", "unix-abstract:grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@grpc.sock")}},
+		{"unix-abstract hierarchical", "unix-abstract:///grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@/grpc.sock")}},
+		{"unix default scheme", "/tmp/grpc.sock", "unix:////tmp/grpc.sock", []attribute.KeyValue{addr("/tmp/grpc.sock")}},
+
+		// Any other scheme: full target, no port.
+		{"xds", "xds:///my-service:50051", "xds:///my-service:50051", []attribute.KeyValue{addr("xds:///my-service:50051")}},
+		{"xds with authority", "xds://authority.example/my-service", "xds://authority.example/my-service", []attribute.KeyValue{addr("xds://authority.example/my-service")}},
+		{"zk", "zk://zookeeper:2181/my-server", "zk://zookeeper:2181/my-server", []attribute.KeyValue{addr("zk://zookeeper:2181/my-server")}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := serverAddrAttrsFromCanonicalTarget(tt.canonicalTarget)
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want, serverAddrAttrsFromTarget(tt.target, tt.canonical))
 		})
 	}
 }

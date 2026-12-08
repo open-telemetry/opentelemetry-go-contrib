@@ -25,9 +25,9 @@ import (
 
 type gRPCContextKey struct{}
 
-// dialTargetContextKey carries the dial target seeded by client interceptors
-// so the stats handler can use the hostname for server.address instead of the
-// post-DNS IP from RemoteAddr.
+// dialTargetContextKey carries the server address attributes the client
+// interceptors derive from the dial target, so the stats handler can record
+// them instead of the resolved peer address from RemoteAddr.
 type dialTargetContextKey struct{}
 
 type gRPCContext struct {
@@ -290,8 +290,7 @@ func (c *config) handleRPC(
 	case *stats.Begin:
 		// Set server.address early from the dial target when available.
 		if rs.Client {
-			if target, ok := ctx.Value(dialTargetContextKey{}).(string); ok && target != "" {
-				attrs := serverAddrAttrsFromCanonicalTarget(target)
+			if attrs, ok := ctx.Value(dialTargetContextKey{}).([]attribute.KeyValue); ok && len(attrs) > 0 {
 				if span.IsRecording() {
 					span.SetAttributes(attrs...)
 				}
@@ -313,7 +312,7 @@ func (c *config) handleRPC(
 	case *stats.OutHeader:
 		// Only use the resolved IP from RemoteAddr when no dial target was seeded.
 		if rs.Client && rs.RemoteAddr != nil && (span.IsRecording() || gctx != nil) {
-			if target, ok := ctx.Value(dialTargetContextKey{}).(string); !ok || target == "" {
+			if seeded, ok := ctx.Value(dialTargetContextKey{}).([]attribute.KeyValue); !ok || len(seeded) == 0 {
 				attrs := serverAddrAttrs(rs.RemoteAddr.String())
 				if span.IsRecording() {
 					span.SetAttributes(attrs...)

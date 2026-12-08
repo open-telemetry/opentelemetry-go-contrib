@@ -8,6 +8,7 @@ package otelgrpc
 import (
 	"context"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -27,7 +28,16 @@ import (
 // Compared with using [NewClientHandler] alone, server.address and
 // server.port are taken from the dial target rather than the resolved peer
 // address, and are recorded even when a call fails before a connection is
-// established.
+// established. Following the gRPC semantic conventions, how the target is
+// read depends on the scheme of the resolver gRPC selects for it:
+//
+//   - dns and passthrough: the endpoint's host and, if numeric, its port
+//     ("dns:///example.com:443" records example.com and 443).
+//   - unix and unix-abstract: the socket name, without a port
+//     ("unix:///tmp/grpc.sock" records /tmp/grpc.sock). Abstract socket
+//     names are prefixed with "@", as gRPC dials them.
+//   - any other scheme (for example xds), or an endpoint without a usable
+//     host: the full target as configured, without a port.
 //
 // The returned options are not configuration surface: their number, order,
 // and kind may change. Combine them with other dial options using append, and
@@ -41,8 +51,9 @@ func NewClientOptions(opts ...Option) []grpc.DialOption {
 	}
 }
 
-// newUnaryClientInterceptor seeds the dial target into the context so the
-// client stats handler can record it. The stats API does not expose it.
+// newUnaryClientInterceptor seeds the server address attributes derived from
+// the dial target into the context so the client stats handler can record
+// them. The stats API does not expose the target.
 func newUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
@@ -52,7 +63,7 @@ func newUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 		invoker grpc.UnaryInvoker,
 		callOpts ...grpc.CallOption,
 	) error {
-		ctx = context.WithValue(ctx, dialTargetContextKey{}, cc.CanonicalTarget())
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, serverAddrAttrsFromTarget(cc.Target(), cc.CanonicalTarget()))
 		return invoker(ctx, method, req, reply, cc, callOpts...)
 	}
 }
@@ -68,50 +79,87 @@ func newStreamClientInterceptor() grpc.StreamClientInterceptor {
 		streamer grpc.Streamer,
 		callOpts ...grpc.CallOption,
 	) (grpc.ClientStream, error) {
-		ctx = context.WithValue(ctx, dialTargetContextKey{}, cc.CanonicalTarget())
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, serverAddrAttrsFromTarget(cc.Target(), cc.CanonicalTarget()))
 		return streamer(ctx, desc, cc, method, callOpts...)
 	}
 }
 
-// serverAddrAttrsFromCanonicalTarget extracts server address attributes from a
-// canonical gRPC target as returned by [google.golang.org/grpc.ClientConn.CanonicalTarget].
-// Canonical targets always have the form "scheme://[authority]/endpoint", e.g.:
+// serverAddrAttrsFromTarget returns the server address attributes for a client
+// dialed with target, following the gRPC semantic conventions.
 //
-//	passthrough:///127.0.0.1:7777   → ServerAddress("127.0.0.1"), ServerPort(7777)
-//	dns:///example.com:443          → ServerAddress("example.com"), ServerPort(443)
-//	dns://authority/example.com:443 → ServerAddress("example.com"), ServerPort(443)
-//	unix:///tmp/grpc.sock           → ServerAddress("/tmp/grpc.sock")
-//	dns:///:443                     → ServerAddress("dns:///:443")
-//
-// Per the gRPC semantic conventions, when no server address can be determined
-// from the target (e.g. an empty host), the full target is used and no port is
-// recorded.
-func serverAddrAttrsFromCanonicalTarget(target string) []attribute.KeyValue {
-	// Fast path: confirmed host:port with numeric port, no scheme involved.
-	if h, pStr, err := net.SplitHostPort(target); err == nil && h != "" {
-		if p, err := strconv.Atoi(pStr); err == nil {
-			return []attribute.KeyValue{
-				semconv.ServerAddress(h),
-				semconv.ServerPort(p),
+// canonical is [grpc.ClientConn.CanonicalTarget]. Its scheme names the
+// resolver gRPC selected, which cannot be derived from target alone: it
+// depends on registered resolvers and the default scheme. target is
+// [grpc.ClientConn.Target], the target as configured. It keeps what
+// canonicalization drops, such as relative Unix socket paths, and is what the
+// conventions mean by "the entire target string".
+func serverAddrAttrsFromTarget(target, canonical string) []attribute.KeyValue {
+	if scheme, rest, ok := strings.Cut(canonical, "://"); ok {
+		switch scheme {
+		case "dns", "passthrough":
+			// Canonical endpoints are already unescaped, so split on the fixed
+			// "authority/" prefix rather than re-parsing as a URL.
+			if _, ep, ok := strings.Cut(rest, "/"); ok {
+				if attrs := hostPortAttrs(ep); attrs != nil {
+					return attrs
+				}
+			}
+		case "unix", "unix-abstract":
+			if name := unixSocketName(scheme, target); name != "" {
+				return []attribute.KeyValue{semconv.ServerAddress(name)}
 			}
 		}
 	}
-	// Canonical targets carry an already-unescaped endpoint, so split on the
-	// fixed "scheme://authority/" prefix rather than re-parsing as a URL, which
-	// would misread "#", "?" and "%" in the endpoint.
-	if scheme, rest, ok := strings.Cut(target, "://"); ok {
-		if _, ep, ok := strings.Cut(rest, "/"); ok && ep != "" {
-			if scheme == "unix" || scheme == "unix-abstract" {
-				// Restore the leading "/" that is part of the socket path.
-				ep = "/" + ep
-			}
-			// An endpoint without a host (e.g. ":443") identifies no server.
-			if h, _, err := net.SplitHostPort(ep); err != nil || h != "" {
-				return serverAddrAttrs(ep)
-			}
-		}
-	}
+	// Any other resolver gives the endpoint its own meaning, e.g. a service
+	// registry path or an xDS listener name, so record the target in full.
 	return []attribute.KeyValue{semconv.ServerAddress(target)}
+}
+
+// hostPortAttrs returns the server address attributes for a dns or
+// passthrough endpoint of the form host[:port], or nil if ep has no usable
+// host.
+func hostPortAttrs(ep string) []attribute.KeyValue {
+	if ep == "" || strings.Contains(ep, "/") {
+		return nil
+	}
+	h, pStr, err := net.SplitHostPort(ep)
+	if err != nil {
+		// A host without a port, including a bare IPv6 address.
+		if !strings.Contains(ep, ":") || net.ParseIP(ep) != nil {
+			return []attribute.KeyValue{semconv.ServerAddress(ep)}
+		}
+		return nil
+	}
+	if h == "" {
+		return nil
+	}
+	p, err := strconv.Atoi(pStr)
+	if err != nil {
+		// Named ports such as "https" are not a server.port value.
+		return []attribute.KeyValue{semconv.ServerAddress(h)}
+	}
+	return []attribute.KeyValue{semconv.ServerAddress(h), semconv.ServerPort(p)}
+}
+
+// unixSocketName returns the socket name gRPC's Unix resolvers dial for
+// target, or "" if there is none.
+func unixSocketName(scheme, target string) string {
+	var name string
+	if u, err := url.Parse(target); err == nil && u.Scheme == scheme {
+		// Same reading as gRPC's Unix resolver: the URL path, else the opaque
+		// part ("unix:relative.sock").
+		name = u.Path
+		if name == "" {
+			name = u.Opaque
+		}
+	} else {
+		// The scheme came from the default scheme, so target is the endpoint.
+		name = target
+	}
+	if name != "" && scheme == "unix-abstract" {
+		return "@" + name
+	}
+	return name
 }
 
 // serverAddrAttrs returns the server address attributes for the hostport.
