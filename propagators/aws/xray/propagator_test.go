@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -130,6 +129,22 @@ func TestExtract(t *testing.T) {
 			name:      "ParentType without Parent: expect invalid context",
 			headerVal: "Root=1-abcdef12-1234567890abcdef12345678;ParentType=1234567890abcdef;Sampled=1",
 			wantValid: false,
+		},
+		{
+			name:        "Whitespace before Parent: expect valid sampled context",
+			headerVal:   "Root=1-abcdef12-1234567890abcdef12345678; Parent=1234567890abcdef;Sampled=1",
+			wantValid:   true,
+			wantTraceID: "abcdef121234567890abcdef12345678",
+			wantSpanID:  "1234567890abcdef",
+			wantSampled: true,
+		},
+		{
+			name:        "Whitespace around every part: expect valid sampled context",
+			headerVal:   "Root=1-abcdef12-1234567890abcdef12345678 ; Parent=1234567890abcdef\t; Sampled=1",
+			wantValid:   true,
+			wantTraceID: "abcdef121234567890abcdef12345678",
+			wantSpanID:  "1234567890abcdef",
+			wantSampled: true,
 		},
 		{
 			name:        "SampledBy without Sampled: expect valid unsampled context",
@@ -352,10 +367,14 @@ func BenchmarkPropagatorExtract(b *testing.B) {
 
 func BenchmarkPropagatorInject(b *testing.B) {
 	propagator := Propagator{}
-	tracer := otel.Tracer("test")
 
 	req, _ := http.NewRequestWithContext(b.Context(), http.MethodGet, "http://example.com", http.NoBody)
-	ctx, _ := tracer.Start(b.Context(), "Parent operation...")
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanID:     trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8},
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(b.Context(), sc)
 
 	b.ResetTimer()
 	for range b.N {

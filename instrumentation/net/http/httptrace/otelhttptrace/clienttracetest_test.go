@@ -487,6 +487,38 @@ func TestWithoutHeaders(t *testing.T) {
 	require.Empty(t, gotAttributes)
 }
 
+func TestHTTP2PseudoHeadersNotRecorded(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	defer ts.Close()
+
+	ctx, span := tp.Tracer("oteltest").Start(t.Context(), "root")
+	ctx = httptrace.WithClientTrace(
+		ctx,
+		otelhttptrace.NewClientTrace(ctx, otelhttptrace.WithoutSubSpans()),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/object?X-Goog-Signature=secret", http.NoBody)
+	require.NoError(t, err)
+	resp, err := ts.Client().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, 2, resp.ProtoMajor)
+	span.End()
+	require.Len(t, sr.Ended(), 1)
+
+	attrs := sr.Ended()[0].Attributes()
+	for _, kv := range attrs {
+		assert.NotContains(t, string(kv.Key), "http.request.header.:")
+	}
+	assert.Contains(t, attrs, attribute.Key("http.request.header.accept-encoding").String("gzip"))
+}
+
 func TestWithInsecureHeaders(t *testing.T) {
 	fixture := prepareClientTraceTest(t)
 
@@ -869,6 +901,98 @@ func TestClientTraceErrorAndInformationalBranches(t *testing.T) {
 
 			tc.run(t, ct, sr)
 			root.End()
+		})
+	}
+}
+
+func TestGot1xxResponseHeaderOptions(t *testing.T) {
+	headers := textproto.MIMEHeader{
+		"Set-Cookie": {"session=secret-session-value", "other=secret-second-value"},
+		"Link":       {"</style.css>; rel=preload"},
+	}
+
+	tests := []struct {
+		name       string
+		opts       []otelhttptrace.ClientTraceOption
+		spanName   string
+		wantMIME   []string
+		absentMIME []string
+		hasMIME    bool
+	}{
+		{
+			name:       "default redacts sensitive headers",
+			spanName:   "http.receive",
+			wantMIME:   []string{"Set-Cookie=****", "Link=</style.css>; rel=preload"},
+			absentMIME: []string{"secret-session-value", "secret-second-value"},
+			hasMIME:    true,
+		},
+		{
+			name:       "configured redaction is case insensitive",
+			opts:       []otelhttptrace.ClientTraceOption{otelhttptrace.WithRedactedHeaders("lInK")},
+			spanName:   "http.receive",
+			wantMIME:   []string{"Set-Cookie=****", "Link=****"},
+			absentMIME: []string{"secret-session-value", "secret-second-value", "style.css"},
+			hasMIME:    true,
+		},
+		{
+			name:     "WithoutHeaders omits MIME",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithoutHeaders()},
+			spanName: "http.receive",
+		},
+		{
+			name:     "WithoutHeaders omits MIME without subspans",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithoutHeaders(), otelhttptrace.WithoutSubSpans()},
+			spanName: "root",
+		},
+		{
+			name:     "WithInsecureHeaders explicitly includes raw values",
+			opts:     []otelhttptrace.ClientTraceOption{otelhttptrace.WithInsecureHeaders()},
+			spanName: "http.receive",
+			wantMIME: []string{"Set-Cookie=session=secret-session-value,other=secret-second-value", "Link=</style.css>; rel=preload"},
+			hasMIME:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+			ctx, root := tp.Tracer("test").Start(t.Context(), "root")
+			ct := otelhttptrace.NewClientTrace(ctx, append(tt.opts, otelhttptrace.WithTracerProvider(tp))...)
+
+			ct.GotFirstResponseByte()
+			require.NoError(t, ct.Got1xxResponse(http.StatusEarlyHints, headers))
+			ct.PutIdleConn(nil)
+			root.End()
+
+			span, ok := getSpanFromRecorder(sr, tt.spanName)
+			require.True(t, ok)
+			for _, event := range span.Events() {
+				if event.Name != "GOT 1xx" {
+					continue
+				}
+
+				var mime string
+				var hasMIME, hasStatus bool
+				for _, attr := range event.Attributes {
+					switch attr.Key {
+					case otelhttptrace.HTTPStatus:
+						hasStatus = attr.Value.AsInt64() == http.StatusEarlyHints
+					case otelhttptrace.HTTPHeaderMIME:
+						mime, hasMIME = attr.Value.AsString(), true
+					}
+				}
+				assert.True(t, hasStatus, "GOT 1xx event must retain its status")
+				assert.Equal(t, tt.hasMIME, hasMIME)
+				for _, value := range tt.wantMIME {
+					assert.Contains(t, mime, value)
+				}
+				for _, value := range tt.absentMIME {
+					assert.NotContains(t, mime, value)
+				}
+				return
+			}
+			t.Fatal("expected GOT 1xx event")
 		})
 	}
 }

@@ -149,6 +149,32 @@ func TestRemoteSamplerOptionsDefaults(t *testing.T) {
 	assert.NotZero(t, options.samplingRefreshInterval)
 }
 
+func TestRemoteSamplerNonPositiveRefreshInterval(t *testing.T) {
+	// time.NewTicker panics for a non-positive interval, so the sampler
+	// must never be configured with one.
+	for _, d := range []time.Duration{0, -time.Second} {
+		cfg := newConfig(WithSamplingRefreshInterval(d))
+		assert.Equal(t, defaultSamplingRefreshInterval, cfg.samplingRefreshInterval, "option %v", d)
+	}
+
+	// A non-positive value must be ignored, not overwrite an earlier valid one.
+	for _, d := range []time.Duration{0, -time.Second} {
+		cfg := newConfig(WithSamplingRefreshInterval(5*time.Second), WithSamplingRefreshInterval(d))
+		assert.Equal(t, 5*time.Second, cfg.samplingRefreshInterval, "option %v", d)
+	}
+
+	for _, v := range []string{"0", "-5"} {
+		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "pollingIntervalMs="+v)
+
+		_, errs := getEnvOptions()
+		require.Len(t, errs, 1, "pollingIntervalMs=%s", v)
+		assert.ErrorContains(t, errs[0], "pollingIntervalMs must be positive")
+
+		cfg := newConfig()
+		assert.Equal(t, defaultSamplingRefreshInterval, cfg.samplingRefreshInterval, "pollingIntervalMs=%s", v)
+	}
+}
+
 func initAgent(t *testing.T) (*testutils.MockAgent, *Sampler) {
 	agent, err := testutils.StartMockAgent()
 	require.NoError(t, err)
@@ -698,6 +724,50 @@ func TestHTTPSamplingStrategyFetcherPreservesQuery(t *testing.T) {
 	}
 }
 
+func TestDefaultSamplingStrategyFetcher_ResponseBodySizeLimit(t *testing.T) {
+	// Override the limit to 1 byte so any multi-byte response body exceeds it.
+	orig := maxResponseBodySize
+	maxResponseBodySize = 1
+	t.Cleanup(func() { maxResponseBodySize = orig })
+
+	// largeBody is larger than the 1-byte limit.
+	largeBody := []byte("xx")
+
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+	}{
+		{
+			name:        "success response body too large",
+			status:      http.StatusOK,
+			contentType: "application/json",
+		},
+		{
+			name:        "error response body too large",
+			status:      http.StatusServiceUnavailable,
+			contentType: "text/plain",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(largeBody)
+			}))
+			t.Cleanup(srv.Close)
+
+			fetcher := newHTTPSamplingStrategyFetcher(srv.URL)
+			_, err := fetcher.Fetch("client app")
+			assert.ErrorContains(t, err, "response body too large: exceeded 1 bytes")
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestEnvVarSettingForNewTracer(t *testing.T) {
 	type testConfig struct {
 		samplingServerURL       string
@@ -796,5 +866,32 @@ func TestEnvVarSettingForNewTracer(t *testing.T) {
 				require.Empty(t, opts)
 			})
 		}
+	})
+
+	t.Run("polling interval overflow uses default", func(t *testing.T) {
+		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "pollingIntervalMs=18446744073710")
+		_, errs := getEnvOptions()
+		require.NotEmpty(t, errs)
+		assert.ErrorContains(t, errs[0], "pollingIntervalMs")
+
+		cfg := newConfig()
+
+		assert.Equal(t, defaultSamplingRefreshInterval, cfg.samplingRefreshInterval)
+	})
+
+	t.Run("maximum valid polling interval", func(t *testing.T) {
+		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "pollingIntervalMs=9223372036854")
+
+		cfg := newConfig()
+
+		assert.Equal(t, time.Duration(9223372036854)*time.Millisecond, cfg.samplingRefreshInterval)
+	})
+
+	t.Run("explicit option overrides overflowing environment value", func(t *testing.T) {
+		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "pollingIntervalMs=18446744073710")
+
+		cfg := newConfig(WithSamplingRefreshInterval(5 * time.Second))
+
+		assert.Equal(t, 5*time.Second, cfg.samplingRefreshInterval)
 	})
 }

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"testing/slogtest"
@@ -25,7 +26,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/log/embedded"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 var now = time.Now()
@@ -474,6 +475,22 @@ func TestSlogtest(t *testing.T) {
 	})
 }
 
+func TestHandlerWithSourceWithoutPC(t *testing.T) {
+	r := new(recorder)
+	h := NewHandler("", WithLoggerProvider(r), WithSource(true))
+	record := slog.NewRecord(time.Time{}, slog.LevelInfo, "msg", 0)
+
+	require.NoError(t, h.Handle(t.Context(), record))
+	require.Len(t, r.Records, 1)
+	for _, key := range []string{
+		string(semconv.CodeFilePathKey),
+		string(semconv.CodeFunctionNameKey),
+		string(semconv.CodeLineNumberKey),
+	} {
+		assert.NotContains(t, r.Results()[0], key)
+	}
+}
+
 func TestNewHandlerConfiguration(t *testing.T) {
 	name := "name"
 	t.Run("Default", func(t *testing.T) {
@@ -687,4 +704,255 @@ func TestKVBufferKeyValuesConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestHandlerWithEmptyGroup(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		group string
+	}{
+		{name: "without group"},
+		{name: "with group", group: "outer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, withAttrs := range []bool{false, true} {
+				t.Run(fmt.Sprintf("WithAttrs=%t", withAttrs), func(t *testing.T) {
+					r := &recorder{}
+					var handler slog.Handler = NewHandler("test", WithLoggerProvider(r))
+					if tt.group != "" {
+						handler = handler.WithGroup(tt.group)
+					}
+					handler = handler.WithGroup("")
+					record := slog.NewRecord(time.Time{}, slog.LevelInfo, "message", 0)
+					attr := slog.String("key", "value")
+					if withAttrs {
+						handler = handler.WithAttrs([]slog.Attr{attr})
+					} else {
+						record.AddAttrs(attr)
+					}
+
+					err := handler.Handle(t.Context(), record)
+
+					require.NoError(t, err)
+					require.Len(t, r.Records, 1)
+					var attrs []attribute.KeyValue
+					r.Records[0].WalkAttributes(func(kv attribute.KeyValue) bool {
+						attrs = append(attrs, kv)
+						return true
+					})
+					want := attribute.String("key", "value")
+					if tt.group != "" {
+						want = attribute.Map(tt.group, want)
+					}
+					assert.Equal(t, []attribute.KeyValue{want}, attrs)
+				})
+			}
+		})
+	}
+}
+
+type groupLogValuer struct{}
+
+func (groupLogValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int("a", 1), slog.Int("b", 2))
+}
+
+type emptyLogValuer struct{}
+
+func (emptyLogValuer) LogValue() slog.Value { return slog.Value{} }
+
+type stringLogValuer struct{}
+
+func (stringLogValuer) LogValue() slog.Value { return slog.StringValue("value") }
+
+type nestedLogValuer struct{}
+
+func (nestedLogValuer) LogValue() slog.Value { return slog.AnyValue(groupLogValuer{}) }
+
+func TestHandlerResolvesEmptyKeyLogValuer(t *testing.T) {
+	t.Run("GroupIsInlined", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)))
+
+		l.Info("msg", slog.Any("", groupLogValuer{}))
+
+		require.Len(t, r.Records, 1)
+		got := r.Results()[0]
+		assert.NotContains(t, got, "", "a group with an empty key must be inlined")
+		assert.Equal(t, int64(1), got["a"])
+		assert.Equal(t, int64(2), got["b"])
+	})
+
+	t.Run("NestedGroupIsInlined", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)))
+
+		l.Info("msg", slog.Group("outer", slog.Any("", groupLogValuer{})))
+
+		require.Len(t, r.Records, 1)
+		assert.Equal(t, map[string]any{"a": int64(1), "b": int64(2)}, r.Results()[0]["outer"])
+	})
+
+	t.Run("EmptyAttrIsDropped", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)))
+
+		l.Info("msg", slog.Any("", emptyLogValuer{}))
+
+		require.Len(t, r.Records, 1)
+		assert.NotContains(t, r.Results()[0], "", "an empty Attr must be ignored")
+	})
+
+	t.Run("PlainValueIsForwarded", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)))
+
+		l.Info("msg", slog.Any("", stringLogValuer{}))
+
+		require.Len(t, r.Records, 1)
+		// The bridge forwards the value with its empty key; whether to keep it
+		// is up to the Logs API implementation (the SDK drops empty keys).
+		assert.Equal(t, "value", r.Results()[0][""], "a non-group value with an empty key must be forwarded unchanged")
+	})
+
+	t.Run("NestedLogValuerIsResolved", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)))
+
+		l.Info("msg", slog.Any("", nestedLogValuer{}))
+
+		require.Len(t, r.Records, 1)
+		got := r.Results()[0]
+		assert.NotContains(t, got, "", "a group with an empty key must be inlined")
+		assert.Equal(t, int64(1), got["a"])
+		assert.Equal(t, int64(2), got["b"])
+	})
+
+	t.Run("WithAttrs", func(t *testing.T) {
+		r := new(recorder)
+		l := slog.New(NewHandler("", WithLoggerProvider(r)).WithAttrs([]slog.Attr{slog.Any("", groupLogValuer{})}))
+
+		l.Info("msg")
+
+		require.Len(t, r.Records, 1)
+		got := r.Results()[0]
+		assert.NotContains(t, got, "", "a group with an empty key must be inlined")
+		assert.Equal(t, int64(1), got["a"])
+	})
+}
+
+type errorGroupLogValuer struct{ err error }
+
+func (v errorGroupLogValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.Any("failure", v.err))
+}
+
+// TestHandlerLazyGroupMatchesEagerGroup checks that an empty-key LogValuer
+// resolving to a group is handled exactly like the same group passed
+// directly, including how an error value inside it is treated.
+func TestHandlerLazyGroupMatchesEagerGroup(t *testing.T) {
+	err := errors.New("boom")
+	eager := slog.Attr{Value: slog.GroupValue(slog.Any("failure", err))}
+	lazy := slog.Any("", errorGroupLogValuer{err: err})
+
+	for _, tc := range []struct {
+		name string
+		log  func(h slog.Handler, attr slog.Attr) error
+	}{
+		{
+			name: "WithGroup",
+			log: func(h slog.Handler, attr slog.Attr) error {
+				record := slog.NewRecord(time.Time{}, slog.LevelInfo, "msg", 0)
+				record.AddAttrs(attr)
+				return h.WithGroup("outer").Handle(t.Context(), record)
+			},
+		},
+		{
+			name: "Group",
+			log: func(h slog.Handler, attr slog.Attr) error {
+				record := slog.NewRecord(time.Time{}, slog.LevelInfo, "msg", 0)
+				record.AddAttrs(slog.Group("outer", attr))
+				return h.Handle(t.Context(), record)
+			},
+		},
+		{
+			name: "WithAttrs",
+			log: func(h slog.Handler, attr slog.Attr) error {
+				record := slog.NewRecord(time.Time{}, slog.LevelInfo, "msg", 0)
+				return h.WithGroup("outer").WithAttrs([]slog.Attr{attr}).Handle(t.Context(), record)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := new(recorder)
+			h := NewHandler("", WithLoggerProvider(r))
+			require.NoError(t, tc.log(h, eager))
+			require.NoError(t, tc.log(h, lazy))
+
+			require.Len(t, r.Records, 2)
+			assert.Equal(t, r.Records[0].Err(), r.Records[1].Err(), "record errors should agree")
+			got := r.Results()
+			assert.Equal(t, got[0], got[1], "attributes should agree")
+		})
+	}
+}
+
+// TestHandlerRecordAttrsBufferSize converts records with attribute counts
+// around recordAttrsBufferSize, so that both the stack buffer and the heap
+// fallback are exercised.
+func TestHandlerRecordAttrsBufferSize(t *testing.T) {
+	for _, n := range []int{recordAttrsBufferSize - 1, recordAttrsBufferSize, recordAttrsBufferSize + 1, 40} {
+		firstErr := errors.New("first")
+		lastErr := errors.New("last")
+
+		// The record has n attributes: n-3 integers, two errors, and an
+		// empty-key group. The buffer is sized from the record's attribute
+		// count, before errors are promoted and groups flattened.
+		var attrs []slog.Attr
+		var want []attribute.KeyValue
+		for i := range n - 3 {
+			key := fmt.Sprintf("k%d", i)
+			attrs = append(attrs, slog.Int(key, i))
+			want = append(want, attribute.Int(key, i))
+		}
+		// An error-valued attribute is promoted to the record error (the last
+		// one wins), and an empty-key group is flattened.
+		attrs = slices.Insert(attrs, 1, slog.Any("err", firstErr))
+		attrs = append(attrs,
+			slog.Group("", slog.String("flat", "v")),
+			slog.Any("err", lastErr),
+		)
+		want = append(want, attribute.String("flat", "v"))
+		require.Len(t, attrs, n)
+
+		emit := func(t *testing.T, h slog.Handler, r *recorder) log.Record {
+			t.Helper()
+			slog.New(h).LogAttrs(t.Context(), slog.LevelInfo, "msg", attrs...)
+			require.Len(t, r.Records, 1)
+			return r.Records[0]
+		}
+
+		t.Run(fmt.Sprintf("NoGroup/%d", n), func(t *testing.T) {
+			r := new(recorder)
+			got := emit(t, NewHandler("", WithLoggerProvider(r)), r)
+			assert.Equal(t, want, collectAttrs(got))
+			assert.Equal(t, lastErr, got.Err())
+		})
+
+		t.Run(fmt.Sprintf("WithGroup/%d", n), func(t *testing.T) {
+			r := new(recorder)
+			got := emit(t, NewHandler("", WithLoggerProvider(r)).WithGroup("g"), r)
+			assert.Equal(t, []attribute.KeyValue{attribute.Map("g", want...)}, collectAttrs(got))
+			assert.Equal(t, lastErr, got.Err())
+		})
+	}
+}
+
+func collectAttrs(r log.Record) []attribute.KeyValue {
+	var out []attribute.KeyValue
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		out = append(out, kv)
+		return true
+	})
+	return out
 }

@@ -1,7 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package autodetect provides functionality to configures and use a set of
+// Package autodetect provides functionality to configure and use a set of
 // resource detectors at runtime.
 package autodetect
 
@@ -14,6 +14,8 @@ import (
 
 	"go.opentelemetry.io/otel/sdk/resource"
 
+	"go.opentelemetry.io/contrib/detectors/akamai"
+	alibabaecs "go.opentelemetry.io/contrib/detectors/alibaba/ecs"
 	"go.opentelemetry.io/contrib/detectors/aws/ec2/v2"
 	"go.opentelemetry.io/contrib/detectors/aws/ecs"
 	"go.opentelemetry.io/contrib/detectors/aws/eks"
@@ -22,18 +24,35 @@ import (
 	"go.opentelemetry.io/contrib/detectors/azure/azureaks"
 	"go.opentelemetry.io/contrib/detectors/azure/azurecontainerapps"
 	"go.opentelemetry.io/contrib/detectors/azure/azurevm"
+	"go.opentelemetry.io/contrib/detectors/consul"
+	"go.opentelemetry.io/contrib/detectors/digitalocean"
 	"go.opentelemetry.io/contrib/detectors/docker"
+	"go.opentelemetry.io/contrib/detectors/dynatrace"
 	"go.opentelemetry.io/contrib/detectors/gcp"
+	"go.opentelemetry.io/contrib/detectors/heroku"
 	"go.opentelemetry.io/contrib/detectors/hetzner"
+	"go.opentelemetry.io/contrib/detectors/ibmcloud/classic"
 	"go.opentelemetry.io/contrib/detectors/ibmcloud/vpc"
 	"go.opentelemetry.io/contrib/detectors/k8sapi"
 	"go.opentelemetry.io/contrib/detectors/kubeadm"
 	"go.opentelemetry.io/contrib/detectors/openshift"
+	"go.opentelemetry.io/contrib/detectors/openstack/nova"
 	"go.opentelemetry.io/contrib/detectors/oraclecloud"
+	"go.opentelemetry.io/contrib/detectors/scaleway"
+	"go.opentelemetry.io/contrib/detectors/tencent/cvm"
+	"go.opentelemetry.io/contrib/detectors/upcloud"
 	"go.opentelemetry.io/contrib/detectors/vultr"
 )
 
 var (
+	// IDAkamai is the ID for the Akamai detector that detects resource
+	// attributes on Akamai Connected Cloud compute instances (see
+	// akamai.NewResourceDetector for details).
+	IDAkamai = ID("akamai")
+	// IDAlibabaECS is the ID for the Alibaba Cloud ECS detector that detects
+	// resource attributes on Alibaba Cloud Elastic Compute Service (ECS)
+	// instances (see alibabaecs.NewResourceDetector for details).
+	IDAlibabaECS = ID("alibaba.ecs")
 	// IDAWSEC2 is the ID for the AWS EC2 detector that detects resource
 	// attributes on Amazon Web Services (AWS) EC2 instances (see
 	// ec2.NewResourceDetector for details).
@@ -66,14 +85,33 @@ var (
 	// attributes on Microsoft Azure virtual machines (see azurevm.New for
 	// details).
 	IDAzureVM = ID("azure.vm")
+	// IDConsul is the ID for the Consul detector that detects resource
+	// attributes from a Consul agent (see consul.NewResourceDetector for
+	// details).
+	IDConsul = ID("consul")
+	// IDDigitalOcean is the ID for the DigitalOcean detector that detects
+	// resource attributes on DigitalOcean Droplets (see
+	// digitalocean.NewResourceDetector for details).
+	IDDigitalOcean = ID("digitalocean")
+	// IDDynatrace is the ID for the Dynatrace detector that detects resource
+	// attributes from the enrichment files written by the Dynatrace OneAgent
+	// (see dynatrace.NewResourceDetector for details).
+	IDDynatrace = ID("dynatrace")
 	// IDGCP is the ID for the GCP detector that detects resource attributes on
 	// Google Cloud Platform (GCP) environments (see gcp.NewDetector for
 	// details).
 	IDGCP = ID("gcp")
+	// IDHeroku is the ID for the Heroku detector that detects resource
+	// attributes on Heroku dynos (see heroku.NewResourceDetector for details).
+	IDHeroku = ID("heroku")
 	// IDHetzner is the ID for the Hetzner Cloud detector that detects resource
 	// attributes on Hetzner Cloud servers (see hetzner.NewResourceDetector for
 	// details).
 	IDHetzner = ID("hetzner")
+	// IDIBMCloudClassic is the ID for the IBM Cloud Classic detector that
+	// detects resource attributes on IBM Cloud Classic Infrastructure
+	// (SoftLayer) instances (see classic.NewResourceDetector for details).
+	IDIBMCloudClassic = ID("ibmcloud.classic")
 	// IDIBMCloudVPC is the ID for the IBM Cloud VPC detector that detects
 	// resource attributes on IBM Cloud VPC virtual server instances (see
 	// vpc.NewResourceDetector for details).
@@ -94,6 +132,22 @@ var (
 	// attributes of OpenShift 4 clusters (see openshift.NewResourceDetector
 	// for details).
 	IDOpenShift = ID("openshift")
+	// IDOpenStackNova is the ID for the OpenStack Nova detector that detects
+	// resource attributes on OpenStack Nova compute instances (see
+	// nova.NewResourceDetector for details).
+	IDOpenStackNova = ID("openstack.nova")
+	// IDScaleway is the ID for the Scaleway detector that detects resource
+	// attributes on Scaleway Instances (see scaleway.NewResourceDetector for
+	// details).
+	IDScaleway = ID("scaleway")
+	// IDTencentCVM is the ID for the Tencent Cloud CVM detector that detects
+	// resource attributes on Tencent Cloud CVM instances (see
+	// cvm.NewResourceDetector for details).
+	IDTencentCVM = ID("tencent.cvm")
+	// IDUpCloud is the ID for the UpCloud detector that detects resource
+	// attributes on UpCloud Cloud Servers (see upcloud.NewResourceDetector for
+	// details).
+	IDUpCloud = ID("upcloud")
 	// IDVultr is the ID for the Vultr detector that detects resource attributes
 	// on Vultr Cloud Compute instances (see vultr.NewResourceDetector for
 	// details).
@@ -173,6 +227,9 @@ var (
 var (
 	registryMu sync.Mutex
 	registry   = map[ID]func() resource.Detector{
+		IDAkamai:     func() resource.Detector { return akamai.NewResourceDetector() },
+		IDAlibabaECS: func() resource.Detector { return alibabaecs.NewResourceDetector() },
+
 		IDAWSEC2:              ec2.NewResourceDetector,
 		IDAWSECS:              ecs.NewResourceDetector,
 		IDAWSEKS:              eks.NewResourceDetector,
@@ -187,17 +244,30 @@ var (
 			return azurevm.New()
 		},
 
+		IDConsul:       func() resource.Detector { return consul.NewResourceDetector() },
+		IDDigitalOcean: func() resource.Detector { return digitalocean.NewResourceDetector() },
+		IDDynatrace:    func() resource.Detector { return dynatrace.NewResourceDetector() },
+
 		IDGCP: gcp.NewDetector,
 
+		IDHeroku: func() resource.Detector { return heroku.NewResourceDetector() },
+
 		IDHetzner: func() resource.Detector { return hetzner.NewResourceDetector() },
+
+		IDIBMCloudClassic: func() resource.Detector { return classic.NewResourceDetector() },
 
 		IDIBMCloudVPC: func() resource.Detector { return vpc.NewResourceDetector() },
 
 		IDK8sAPI: func() resource.Detector { return k8sapi.NewResourceDetector() },
 
-		IDOracleCloud: func() resource.Detector { return oraclecloud.NewResourceDetector() },
-		IDKubeadm:     func() resource.Detector { return kubeadm.NewResourceDetector() },
-		IDOpenShift:   func() resource.Detector { return openshift.NewResourceDetector() },
+		IDKubeadm:       func() resource.Detector { return kubeadm.NewResourceDetector() },
+		IDOpenShift:     func() resource.Detector { return openshift.NewResourceDetector() },
+		IDOpenStackNova: func() resource.Detector { return nova.NewResourceDetector() },
+		IDOracleCloud:   func() resource.Detector { return oraclecloud.NewResourceDetector() },
+
+		IDScaleway:   func() resource.Detector { return scaleway.NewResourceDetector() },
+		IDTencentCVM: func() resource.Detector { return cvm.NewResourceDetector() },
+		IDUpCloud:    func() resource.Detector { return upcloud.NewResourceDetector() },
 
 		IDVultr: func() resource.Detector { return vultr.NewResourceDetector() },
 
