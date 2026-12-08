@@ -17,8 +17,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Support universe-prefixed (`u-*`) regions and zones when detecting `cloud.region` and `cloud.availability_zone` in `go.opentelemetry.io/contrib/detectors/gcp`. (#10539)
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
+- Fix a panic when converting a typed nil pointer error in `go.opentelemetry.io/contrib/bridges/otellogr`, `go.opentelemetry.io/contrib/bridges/otellogrus`, `go.opentelemetry.io/contrib/bridges/otelslog`, and `go.opentelemetry.io/contrib/bridges/otelzap`. It is now converted to an empty value. (#10448)
 - Sort the `aws.dynamodb.table_names` attribute for `BatchGetItem` and `BatchWriteItem` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, so identical requests no longer produce a different value on each call. (#10338)
 - Set the `http.route` attribute on server spans when `http.Request.Pattern` is populated during request handling (such as by `http.ServeMux`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10417)
+
+### Removed
+
+- Remove the deprecated `ReadBytesKey`, `ReadErrorKey`, `WroteBytesKey`, and `WriteErrorKey` constants from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
+  For whole-message byte counts, use the `http.request.body.size` and `http.response.body.size` attributes on the server span. The removed per-operation keys have no direct semantic-convention replacements. (#10458)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
@@ -104,6 +110,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Preserve unknown custom component configuration during JSON and YAML unmarshalling in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`. (#9982)
 - Add `ReadFrom` support to the internal response writer wrapper template shared by `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` and `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` to track copied bytes and the last non-nil error. (#9804)
 - The default span name formatter in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` upper-cases the request method before matching it against known methods, so a lowercase `get` request is named `GET <route>` instead of `HTTP <route>`, matching `http.request.method`. (#9939)
+- Omit the `network.protocol.name` attribute from HTTP client and server metrics when its value is `http`, while retaining it for non-HTTP protocols such as `spdy`, in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`, and `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10368)
 - Format the default server span name in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful` as `{method} {http.route}` when a route matches and `{method}` when no route matches, following the HTTP semantic conventions. (#10053)
 - Record HTTP error status codes as `error.type` for client metrics in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10358)
 - Updated `example/dice` app based on updated specifications for the reference application. (#8099)
