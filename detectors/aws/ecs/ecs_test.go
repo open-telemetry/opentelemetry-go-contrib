@@ -527,7 +527,6 @@ func TestDetectPartialV4(t *testing.T) {
 		semconv.CloudProviderAWS,
 		semconv.CloudPlatformAWSECS,
 		semconv.ContainerName("my-container"),
-		semconv.ContainerID("12345"),
 		semconv.CloudRegion("us-west-2"),
 		semconv.CloudAccountID("111122223333"),
 		semconv.AWSECSClusterARN("arn:aws:ecs:us-west-2:111122223333:cluster/default"),
@@ -540,25 +539,35 @@ func TestDetectPartialV4(t *testing.T) {
 
 	tests := []struct {
 		name              string
+		cgroupContainerID string
 		containerMetadata *metadata.ContainerMetadataV4
 		containerErr      error
 		expectedAttrs     []attribute.KeyValue
 		expectedErr       error
 	}{
 		{
-			name:          "container metadata v4 lookup error",
+			name:              "container metadata v4 lookup error",
+			cgroupContainerID: "12345",
+			containerErr:      errLookup,
+			expectedAttrs:     append([]attribute.KeyValue{semconv.ContainerID("12345")}, taskAttributes...),
+			expectedErr:       errLookup,
+		},
+		{
+			name:          "no cgroup container ID and container metadata v4 lookup error",
 			containerErr:  errLookup,
 			expectedAttrs: taskAttributes,
 			expectedErr:   errLookup,
 		},
 		{
-			name: "incomplete awslogs options",
+			name:              "incomplete awslogs options",
+			cgroupContainerID: "67890",
 			containerMetadata: &metadata.ContainerMetadataV4{
 				ContainerARN: containerARN,
 				LogDriver:    "awslogs",
 				// Empty AwsLogsGroup triggers errCannotRetrieveLogsGroupMetadataV4.
 			},
 			expectedAttrs: append([]attribute.KeyValue{
+				semconv.ContainerID("67890"),
 				semconv.CloudResourceID(containerARN),
 				semconv.AWSECSContainerARN(containerARN),
 			}, taskAttributes...),
@@ -570,7 +579,7 @@ func TestDetectPartialV4(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := new(MockDetectorUtils)
 			m.On("getContainerName").Return("my-container", nil)
-			m.On("getContainerID").Return("12345", nil)
+			m.On("getContainerID").Return(tt.cgroupContainerID, nil)
 			m.On("getContainerMetadataV4").Return(tt.containerMetadata, tt.containerErr)
 			m.On("getTaskMetadataV4").Return(taskMetadata, nil)
 
