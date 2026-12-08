@@ -373,11 +373,3 @@ func isConnectRedirectPattern(r *http.Request) bool {
 	}
 	return r.Pattern == cleaned+"/"
 }
-
-func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
-	var attributeForRequest []attribute.KeyValue
-	if h.metricAttributesFn != nil {
-		attributeForRequest = h.metricAttributesFn(r)
-	}
-	return attributeForRequest
-}
