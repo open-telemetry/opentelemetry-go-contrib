@@ -34,7 +34,7 @@ res, err := resource.New(
 )
 ```
 
-Use `eks.NewResourceDetectorWithOptions` to configure the detector with options such as `WithAttributeFilter`, `WithNodeEnvVar`, and `WithAWSConfig`.
+Use `eks.NewResourceDetectorWithOptions` to configure the detector with options such as `WithAttributeFilter`, `WithKeySelector`, `WithNodeEnvVar`, and `WithAWSConfig`.
 
 The detector identifies an EKS environment by verifying the presence of IAM Roles for Service Accounts (IRSA) tokens, EKS Pod Identity authorization tokens, EKS cluster version identifiers (`-eks-`), an EKS service account OIDC issuer (`oidc.eks.`), and the `kube-system/aws-auth` ConfigMap.
 

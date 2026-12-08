@@ -129,11 +129,12 @@ type nodeMetadata struct {
 }
 
 type config struct {
-	nodeEnvVar string
-	filter     attribute.Filter
-	awsConfig  *aws.Config
-	imdsClient imdsClient
-	ec2Client  ec2Client
+	nodeEnvVar  string
+	filter      attribute.Filter
+	keySelector func(attribute.Key) bool
+	awsConfig   *aws.Config
+	imdsClient  imdsClient
+	ec2Client   ec2Client
 }
 
 // Option configures the detector returned by [NewResourceDetectorWithOptions].
@@ -150,10 +151,15 @@ func (f optionFunc) apply(c *config) {
 // WithAttributeFilter sets a filter that controls which detected attributes
 // are included in the returned resource. Only attributes for which filter
 // returns true are included. By default all attributes are included.
-// The filter is also called with key-only attributes to skip lookups for
-// excluded attributes.
 func WithAttributeFilter(filter attribute.Filter) Option {
 	return optionFunc(func(c *config) { c.filter = filter })
+}
+
+// WithKeySelector sets a predicate that controls which attribute keys are
+// detected and emitted. Excluded keys skip metadata lookups such as IMDS,
+// Kubernetes Node, EC2, and ConfigMap queries. By default all keys are selected.
+func WithKeySelector(selector func(attribute.Key) bool) Option {
+	return optionFunc(func(c *config) { c.keySelector = selector })
 }
 
 // WithNodeEnvVar sets the environment variable name from which the Kubernetes
@@ -255,19 +261,21 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 		attributes = append(attributes, semconv.K8SClusterName(clusterName))
 	}
 
-	// Get containerID and append to attributes
-	containerID, err := detector.utils.getContainerID()
-	if err != nil {
-		return nil, err
-	}
-	if containerID != "" {
-		attributes = append(attributes, semconv.ContainerID(containerID))
+	if detector.wants(semconv.ContainerIDKey) {
+		// Get containerID and append to attributes
+		containerID, err := detector.utils.getContainerID()
+		if err != nil {
+			return nil, err
+		}
+		if containerID != "" {
+			attributes = append(attributes, semconv.ContainerID(containerID))
+		}
 	}
 
-	if detector.cfg.filter != nil {
+	if detector.cfg.keySelector != nil || detector.cfg.filter != nil {
 		filtered := attributes[:0]
 		for _, kv := range attributes {
-			if detector.cfg.filter(kv) {
+			if detector.wants(kv.Key) && (detector.cfg.filter == nil || detector.cfg.filter(kv)) {
 				filtered = append(filtered, kv)
 			}
 		}
@@ -279,7 +287,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 }
 
 func (detector *resourceDetector) wants(key attribute.Key) bool {
-	return detector.cfg.filter == nil || detector.cfg.filter(attribute.KeyValue{Key: key})
+	return detector.cfg.keySelector == nil || detector.cfg.keySelector(key)
 }
 
 func (detector *resourceDetector) needsEC2(meta nodeMetadata) bool {
@@ -329,6 +337,17 @@ func (detector *resourceDetector) getEC2Client(ctx context.Context, optFns ...fu
 }
 
 func (detector *resourceDetector) detectNodeMetadata(ctx context.Context) nodeMetadata {
+	if !detector.wants(semconv.CloudAccountIDKey) &&
+		!detector.wants(semconv.CloudAvailabilityZoneKey) &&
+		!detector.wants(semconv.CloudRegionKey) &&
+		!detector.wants(semconv.HostIDKey) &&
+		!detector.wants(semconv.HostImageIDKey) &&
+		!detector.wants(semconv.HostTypeKey) &&
+		!detector.wants(semconv.HostNameKey) &&
+		!detector.wants(semconv.K8SClusterNameKey) {
+		return nodeMetadata{}
+	}
+
 	var meta nodeMetadata
 
 	// 1. Try IMDS first with a bounded timeout.
@@ -343,7 +362,9 @@ func (detector *resourceDetector) detectNodeMetadata(ctx context.Context) nodeMe
 			meta.accountID = docOut.AccountID
 			meta.imageID = docOut.ImageID
 			meta.instanceType = docOut.InstanceType
-			meta.hostname = getHostnameFromIMDS(imdsCtx, imdsCl)
+			if detector.wants(semconv.HostNameKey) {
+				meta.hostname = getHostnameFromIMDS(imdsCtx, imdsCl)
+			}
 		}
 	}
 

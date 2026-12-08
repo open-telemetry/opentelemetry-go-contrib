@@ -295,11 +295,13 @@ func TestNewResourceDetector(t *testing.T) {
 
 func TestNewResourceDetectorWithOptions(t *testing.T) {
 	filter := func(attribute.KeyValue) bool { return true }
+	keySelector := func(attribute.Key) bool { return true }
 	awsCfg := aws.Config{Region: "us-east-2"}
 
 	detector := NewResourceDetectorWithOptions(
 		WithNodeEnvVar("CUSTOM_NODE_NAME"),
 		WithAttributeFilter(filter),
+		WithKeySelector(keySelector),
 		WithAWSConfig(awsCfg),
 	)
 	require.IsType(t, &resourceDetector{}, detector)
@@ -307,6 +309,7 @@ func TestNewResourceDetectorWithOptions(t *testing.T) {
 	cfg := detector.(*resourceDetector).cfg
 	assert.Equal(t, "CUSTOM_NODE_NAME", cfg.nodeEnvVar)
 	assert.NotNil(t, cfg.filter)
+	assert.NotNil(t, cfg.keySelector)
 	require.NotNil(t, cfg.awsConfig)
 	assert.Equal(t, "us-east-2", cfg.awsConfig.Region)
 }
@@ -779,7 +782,7 @@ func TestDetectWithOIDCIssuer(t *testing.T) {
 	}
 }
 
-func TestDetectFilterSkipsClusterNameLookups(t *testing.T) {
+func TestDetectKeySelectorSkipsLookups(t *testing.T) {
 	t.Setenv(kubernetesServiceHostEnvVar, "10.0.0.1")
 	t.Setenv(awsWebIdentityTokenFileEnvVar, "/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
 
@@ -806,8 +809,8 @@ func TestDetectFilterSkipsClusterNameLookups(t *testing.T) {
 		}
 		return m
 	}
-	noClusterName := WithAttributeFilter(func(kv attribute.KeyValue) bool {
-		return kv.Key != semconv.K8SClusterNameKey
+	noClusterName := WithKeySelector(func(k attribute.Key) bool {
+		return k != semconv.K8SClusterNameKey
 	})
 
 	t.Run("IMDS complete skips EC2 and ConfigMap", func(t *testing.T) {
@@ -845,26 +848,123 @@ func TestDetectFilterSkipsClusterNameLookups(t *testing.T) {
 		ec2Mock.AssertExpectations(t)
 		utils.AssertExpectations(t)
 	})
+
+	t.Run("excluding all node attributes skips IMDS, Node API, EC2, and ConfigMap", func(t *testing.T) {
+		t.Setenv(defaultNodeEnvVar, "ip-10-0-0-1.ec2.internal")
+
+		imdsMock := new(mockIMDSClient)
+		ec2Mock := new(mockEC2Client)
+		utils := new(MockDetectorUtils)
+		utils.On("getContainerID").Return("cid", nil)
+
+		onlyPlatformAndContainer := WithKeySelector(func(k attribute.Key) bool {
+			return k == semconv.CloudPlatformKey || k == semconv.ContainerIDKey
+		})
+
+		res, err := newTestDetector(t, utils, onlyPlatformAndContainer, withIMDSClient(imdsMock), withEC2Client(ec2Mock)).Detect(t.Context())
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []attribute.KeyValue{
+			semconv.CloudPlatformAWSEKS,
+			semconv.ContainerID("cid"),
+		}, res.Attributes())
+		imdsMock.AssertExpectations(t)
+		ec2Mock.AssertExpectations(t)
+		utils.AssertExpectations(t)
+	})
+
+	t.Run("excluding hostname skips IMDS hostname lookup and omits incidental IMDS attributes", func(t *testing.T) {
+		imdsMock := new(mockIMDSClient)
+		imdsMock.On("GetInstanceIdentityDocument", mock.Anything, mock.Anything).Return(
+			&imds.GetInstanceIdentityDocumentOutput{
+				InstanceIdentityDocument: imds.InstanceIdentityDocument{
+					InstanceID: "i-0123456789abcdef0",
+					Region:     "us-west-2",
+					AccountID:  "123456789012",
+				},
+			}, nil,
+		)
+		ec2Mock := new(mockEC2Client)
+		utils := new(MockDetectorUtils)
+
+		onlyHostID := WithKeySelector(func(k attribute.Key) bool {
+			return k == semconv.HostIDKey
+		})
+
+		res, err := newTestDetector(t, utils, onlyHostID, withIMDSClient(imdsMock), withEC2Client(ec2Mock)).Detect(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, []attribute.KeyValue{semconv.HostID("i-0123456789abcdef0")}, res.Attributes())
+		imdsMock.AssertExpectations(t)
+		ec2Mock.AssertExpectations(t)
+		utils.AssertExpectations(t)
+	})
 }
 
 func TestDetectWithAttributeFilter(t *testing.T) {
 	t.Setenv(kubernetesServiceHostEnvVar, "10.0.0.1")
 	t.Setenv(awsWebIdentityTokenFileEnvVar, "/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
 
-	utils := new(MockDetectorUtils)
-	utils.On("getConfigMap", cwConfigmapNS, cwConfigmapName).Return(map[string]string{"cluster.name": "filtered-cluster"}, nil)
-	utils.On("getContainerID").Return("cid", nil)
+	t.Run("key filter", func(t *testing.T) {
+		utils := new(MockDetectorUtils)
+		utils.On("getConfigMap", cwConfigmapNS, cwConfigmapName).Return(map[string]string{"cluster.name": "filtered-cluster"}, nil)
+		utils.On("getContainerID").Return("cid", nil)
 
-	detector := newTestDetector(t, utils, WithAttributeFilter(func(kv attribute.KeyValue) bool {
-		return kv.Key == semconv.K8SClusterNameKey
-	}))
-	res, err := detector.Detect(t.Context())
+		detector := newTestDetector(t, utils, WithAttributeFilter(func(kv attribute.KeyValue) bool {
+			return kv.Key == semconv.K8SClusterNameKey
+		}))
+		res, err := detector.Detect(t.Context())
 
-	require.NoError(t, err)
-	assert.Equal(t, []attribute.KeyValue{
-		semconv.K8SClusterName("filtered-cluster"),
-	}, res.Attributes())
-	utils.AssertExpectations(t)
+		require.NoError(t, err)
+		assert.Equal(t, []attribute.KeyValue{
+			semconv.K8SClusterName("filtered-cluster"),
+		}, res.Attributes())
+		utils.AssertExpectations(t)
+	})
+
+	t.Run("value filter still detects EC2 and ConfigMap attributes", func(t *testing.T) {
+		imdsMock := new(mockIMDSClient)
+		imdsMock.On("GetInstanceIdentityDocument", mock.Anything, mock.Anything).Return(
+			&imds.GetInstanceIdentityDocumentOutput{
+				InstanceIdentityDocument: imds.InstanceIdentityDocument{
+					InstanceID: "i-0123456789abcdef0",
+					Region:     "us-west-2",
+				},
+			}, nil,
+		)
+		imdsMock.On("GetMetadata", mock.Anything, mock.Anything).Return((*imds.GetMetadataOutput)(nil), errors.New("metadata unavailable"))
+
+		dnsName := "ip-10-0-0-1.ec2.internal"
+		ec2Mock := new(mockEC2Client)
+		ec2Mock.On("DescribeInstances", mock.Anything, mock.Anything).Return(&ec2.DescribeInstancesOutput{
+			Reservations: []types.Reservation{{
+				Instances: []types.Instance{{
+					PrivateDnsName: &dnsName,
+				}},
+			}},
+		}, nil)
+
+		utils := new(MockDetectorUtils)
+		utils.On("getConfigMap", cwConfigmapNS, cwConfigmapName).Return(map[string]string{"cluster.name": "prod"}, nil)
+		utils.On("getContainerID").Return("cid", nil)
+
+		detector := newTestDetector(t, utils,
+			withIMDSClient(imdsMock),
+			withEC2Client(ec2Mock),
+			WithAttributeFilter(func(kv attribute.KeyValue) bool {
+				return (kv.Key == semconv.K8SClusterNameKey && kv.Value.AsString() == "prod") ||
+					(kv.Key == semconv.HostNameKey && kv.Value.AsString() == dnsName)
+			}),
+		)
+		res, err := detector.Detect(t.Context())
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []attribute.KeyValue{
+			semconv.K8SClusterName("prod"),
+			semconv.HostNameKey.String(dnsName),
+		}, res.Attributes())
+		imdsMock.AssertExpectations(t)
+		ec2Mock.AssertExpectations(t)
+		utils.AssertExpectations(t)
+	})
 }
 
 func TestWithNodeEnvVar(t *testing.T) {

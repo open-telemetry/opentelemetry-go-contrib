@@ -21,6 +21,7 @@ if available:
   - container.id
 
 Use [NewResourceDetectorWithOptions] to configure the detector with options
-such as [WithAttributeFilter], [WithNodeEnvVar], and [WithAWSConfig].
+such as [WithAttributeFilter], [WithKeySelector], [WithNodeEnvVar], and
+[WithAWSConfig].
 */
 package eks
