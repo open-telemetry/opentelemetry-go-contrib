@@ -21,6 +21,7 @@ package jaegerremote
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +41,12 @@ const (
 	defaultSamplingMaxOperations            = 256
 	defaultSamplingOperationNameLateBinding = true
 )
+
+// maxResponseBodySize is the maximum number of bytes to read from a response
+// body. It is set to 4 MiB to mitigate excessive memory usage caused by a
+// misconfigured or malicious server.
+// This is a variable to allow tests to override it.
+var maxResponseBodySize int64 = 4 * 1024 * 1024
 
 // SamplingStrategyFetcher is used to fetch sampling strategy updates from remote server.
 type SamplingStrategyFetcher interface {
@@ -308,8 +315,11 @@ func (f *httpSamplingStrategyFetcher) Fetch(serviceName string) ([]byte, error) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxResponseBodySize))
 	if err != nil {
+		if maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return nil, fmt.Errorf("response body too large: exceeded %d bytes", maxBytesErr.Limit)
+		}
 		return nil, err
 	}
 
