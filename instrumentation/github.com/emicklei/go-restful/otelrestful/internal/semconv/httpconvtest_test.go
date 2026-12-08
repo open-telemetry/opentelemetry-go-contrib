@@ -28,7 +28,7 @@ import (
 )
 
 func TestNewTraceRequest(t *testing.T) {
-	serv := semconv.NewHTTPServer(nil)
+	serv := semconv.NewHTTPServer(nil, semconv.HTTPServerOptions{})
 	want := func(req testServerReq) []attribute.KeyValue {
 		return []attribute.KeyValue{
 			attribute.String("http.request.method", "GET"),
@@ -61,7 +61,6 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		attribute.String("http.request.method", "POST"),
 		attribute.Int64("http.response.status_code", 301),
 		attribute.String("key", "value"),
-		attribute.String("network.protocol.name", "http"),
 		attribute.String("network.protocol.version", "1.1"),
 		attribute.String("server.address", "stuff"),
 		attribute.String("url.scheme", "http"),
@@ -169,7 +168,7 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		{
 			name: "No Meter",
 			serverFunc: func(metric.MeterProvider) semconv.HTTPServer {
-				return semconv.NewHTTPServer(nil)
+				return semconv.NewHTTPServer(nil, semconv.HTTPServerOptions{})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				assert.Empty(t, rm.ScopeMetrics)
@@ -178,7 +177,7 @@ func TestNewServerRecordMetrics(t *testing.T) {
 		{
 			name: "With Meter",
 			serverFunc: func(mp metric.MeterProvider) semconv.HTTPServer {
-				return semconv.NewHTTPServer(mp.Meter("test"))
+				return semconv.NewHTTPServer(mp.Meter("test"), semconv.HTTPServerOptions{RecordRequestBodySize: true, RecordResponseBodySize: true})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				require.Len(t, rm.ScopeMetrics, 1)
@@ -285,7 +284,7 @@ func TestNewTraceRequest_Client(t *testing.T) {
 		attribute.Int("server.port", 8888),
 		attribute.String("network.protocol.version", "1.1"),
 	}
-	client := semconv.NewHTTPClient(nil)
+	client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 	assert.ElementsMatch(t, want, client.RequestTraceAttrs(req))
 }
 
@@ -315,7 +314,7 @@ func TestNewTraceResponse_Client(t *testing.T) {
 	}
 
 	for _, tt := range testcases {
-		client := semconv.NewHTTPClient(nil)
+		client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 		assert.ElementsMatch(t, tt.want, client.ResponseTraceAttrs(&tt.resp))
 	}
 }
@@ -338,6 +337,149 @@ func TestClientRequest(t *testing.T) {
 	assert.ElementsMatch(t, want, got)
 }
 
+func TestClientRequest_SensitiveQueryRedacted(t *testing.T) {
+	testCases := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{
+			name: "no query",
+			url:  "https://example.com/foo",
+			want: "https://example.com/foo",
+		},
+		{
+			name: "no sensitive parameters",
+			url:  "https://example.com/foo?stuff=morestuff&other=1",
+			want: "https://example.com/foo?stuff=morestuff&other=1",
+		},
+		{
+			name: "aws sigv4 presigned url",
+			url:  "https://bucket.s3.amazonaws.com/key?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAEXAMPLE%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Security-Token=token&X-Amz-Signature=abc123",
+			want: "https://bucket.s3.amazonaws.com/key?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=REDACTED&X-Amz-Security-Token=REDACTED&X-Amz-Signature=REDACTED",
+		},
+		{
+			name: "azure sas token",
+			url:  "https://example.com/container/blob?sv=2024-11-04&sig=abc%2F123%3D&se=2026-01-01",
+			want: "https://example.com/container/blob?sv=2024-11-04&sig=REDACTED&se=2026-01-01",
+		},
+		{
+			name: "gcs signed url",
+			url:  "https://storage.googleapis.com/bucket/object?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=abc123",
+			want: "https://storage.googleapis.com/bucket/object?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=REDACTED",
+		},
+		{
+			name: "matching is case sensitive",
+			url:  "https://example.com/foo?SIG=abc&Sig=def&x-amz-signature=ghi",
+			want: "https://example.com/foo?SIG=abc&Sig=def&x-amz-signature=ghi",
+		},
+		{
+			name: "key without value is preserved",
+			url:  "https://example.com/foo?sig&stuff=morestuff",
+			want: "https://example.com/foo?sig&stuff=morestuff",
+		},
+		{
+			name: "percent-encoded key",
+			url:  "https://example.com/foo?%73ig=abc&X-Amz-%53ignature=def&stuff=morestuff",
+			want: "https://example.com/foo?%73ig=REDACTED&X-Amz-%53ignature=REDACTED&stuff=morestuff",
+		},
+		{
+			name: "semicolon separator",
+			url:  "https://example.com/foo?a=1;sig=abc&stuff=morestuff;X-Amz-Signature=def",
+			want: "https://example.com/foo?a=1;sig=REDACTED&stuff=morestuff;X-Amz-Signature=REDACTED",
+		},
+		{
+			name: "semicolon inside sensitive value",
+			url:  "https://example.com/foo?sig=prefix;SECRET_SUFFIX&other=1",
+			want: "https://example.com/foo?sig=REDACTED&other=1",
+		},
+		{
+			name: "question mark separator",
+			url:  "https://example.com/foo?a=1?sig=abc&stuff=morestuff",
+			want: "https://example.com/foo?a=1?sig=REDACTED&stuff=morestuff",
+		},
+		{
+			name: "empty value is redacted",
+			url:  "https://example.com/foo?sig=&stuff=morestuff",
+			want: "https://example.com/foo?sig=REDACTED&stuff=morestuff",
+		},
+		{
+			name: "repeated key",
+			url:  "https://example.com/foo?sig=abc&sig=def",
+			want: "https://example.com/foo?sig=REDACTED&sig=REDACTED",
+		},
+		{
+			name: "userinfo is also removed",
+			url:  "https://user:password@example.com/foo?sig=abc",
+			want: "https://example.com/foo?sig=REDACTED",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, nil)
+			rawQuery, user := req.URL.RawQuery, req.URL.User
+
+			got := semconv.HTTPClient{}.RequestTraceAttrs(req)
+			assert.Contains(t, got, attribute.String("url.full", tc.want))
+			// The request that is sent must not be modified.
+			assert.Equal(t, rawQuery, req.URL.RawQuery)
+			assert.Equal(t, user, req.URL.User)
+		})
+	}
+}
+
+func TestClientRequest_SensitiveOpaqueQueryRedacted(t *testing.T) {
+	testCases := []struct {
+		name     string
+		opaque   string
+		rawQuery string
+		want     string
+	}{
+		{
+			name:   "query in opaque",
+			opaque: "//example.com/foo?sig=abc&stuff=morestuff",
+			want:   "https://example.com/foo?sig=REDACTED&stuff=morestuff",
+		},
+		{
+			name:     "query in opaque and raw query",
+			opaque:   "//example.com/foo?sig=abc",
+			rawQuery: "X-Amz-Signature=def&other=1",
+			want:     "https://example.com/foo?sig=REDACTED&other=1",
+		},
+		{
+			name:     "sensitive value spans opaque and raw query",
+			opaque:   "//example.com/foo?sig=prefix",
+			rawQuery: "SECRET_SUFFIX&other=1",
+			want:     "https://example.com/foo?sig=REDACTED&other=1",
+		},
+		{
+			name:     "sensitive key only in raw query",
+			opaque:   "//example.com/foo?a=1",
+			rawQuery: "sig=abc&other=1",
+			want:     "https://example.com/foo?a=1?sig=REDACTED&other=1",
+		},
+		{
+			name:   "no sensitive parameters in opaque",
+			opaque: "//example.com/foo?stuff=morestuff",
+			want:   "https://example.com/foo?stuff=morestuff",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/", nil)
+			req.URL.Opaque, req.URL.RawQuery = tc.opaque, tc.rawQuery
+
+			got := semconv.HTTPClient{}.RequestTraceAttrs(req)
+			assert.Contains(t, got, attribute.String("url.full", tc.want))
+			// The request that is sent must not be modified.
+			assert.Equal(t, tc.opaque, req.URL.Opaque)
+			assert.Equal(t, tc.rawQuery, req.URL.RawQuery)
+		})
+	}
+}
+
 func TestClientResponse(t *testing.T) {
 	testcases := []struct {
 		resp http.Response
@@ -354,49 +496,57 @@ func TestClientResponse(t *testing.T) {
 }
 
 func TestNewClientRecordMetrics(t *testing.T) {
-	currAttrs := attribute.NewSet(
+	expectedScopeMetrics := func(attrs attribute.Set) metricdata.ScopeMetrics {
+		return metricdata.ScopeMetrics{
+			Scope: instrumentation.Scope{
+				Name: "test",
+			},
+			Metrics: []metricdata.Metrics{
+				{
+					Name:        "http.client.request.body.size",
+					Description: "Size of HTTP client request bodies.",
+					Unit:        "By",
+					Data: metricdata.Histogram[int64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[int64]{
+							{
+								Attributes: attrs,
+							},
+						},
+					},
+				},
+				{
+					Name:        "http.client.request.duration",
+					Description: "Duration of HTTP client requests.",
+					Unit:        "s",
+					Data: metricdata.Histogram[float64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[float64]{
+							{
+								Attributes: attrs,
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	defaultAttrs := attribute.NewSet(
 		attribute.String("http.request.method", "POST"),
 		attribute.Int64("http.response.status_code", 301),
-		attribute.String("network.protocol.name", "http"),
 		attribute.String("network.protocol.version", "1.1"),
 		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 80),
+	)
+	optInSchemeAttrs := attribute.NewSet(
+		attribute.String("http.request.method", "POST"),
+		attribute.Int64("http.response.status_code", 301),
+		attribute.String("network.protocol.version", "1.1"),
+		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 80),
 		attribute.String("url.scheme", "http"),
 	)
-
-	// the HTTPClient version
-	expectedCurrentScopeMetric := metricdata.ScopeMetrics{
-		Scope: instrumentation.Scope{
-			Name: "test",
-		},
-		Metrics: []metricdata.Metrics{
-			{
-				Name:        "http.client.request.body.size",
-				Description: "Size of HTTP client request bodies.",
-				Unit:        "By",
-				Data: metricdata.Histogram[int64]{
-					Temporality: metricdata.CumulativeTemporality,
-					DataPoints: []metricdata.HistogramDataPoint[int64]{
-						{
-							Attributes: currAttrs,
-						},
-					},
-				},
-			},
-			{
-				Name:        "http.client.request.duration",
-				Description: "Duration of HTTP client requests.",
-				Unit:        "s",
-				Data: metricdata.Histogram[float64]{
-					Temporality: metricdata.CumulativeTemporality,
-					DataPoints: []metricdata.HistogramDataPoint[float64]{
-						{
-							Attributes: currAttrs,
-						},
-					},
-				},
-			},
-		},
-	}
 
 	tests := []struct {
 		name       string
@@ -406,7 +556,7 @@ func TestNewClientRecordMetrics(t *testing.T) {
 		{
 			name: "No environment variable set, and no Meter",
 			clientFunc: func(metric.MeterProvider) semconv.HTTPClient {
-				return semconv.NewHTTPClient(nil)
+				return semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				assert.Empty(t, rm.ScopeMetrics)
@@ -415,13 +565,30 @@ func TestNewClientRecordMetrics(t *testing.T) {
 		{
 			name: "With Meter",
 			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
-				return semconv.NewHTTPClient(mp.Meter("test"))
+				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
+					RecordRequestBodySize: true,
+				})
 			},
 			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
 				require.Len(t, rm.ScopeMetrics, 1)
 
 				require.Len(t, rm.ScopeMetrics[0].Metrics, 2)
-				metricdatatest.AssertEqual(t, expectedCurrentScopeMetric, rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
+				metricdatatest.AssertEqual(t, expectedScopeMetrics(defaultAttrs), rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
+			},
+		},
+		{
+			name: "With Meter and url.scheme opt-in",
+			clientFunc: func(mp metric.MeterProvider) semconv.HTTPClient {
+				return semconv.NewHTTPClient(mp.Meter("test"), semconv.HTTPClientOptions{
+					RecordRequestBodySize: true,
+					RecordURLScheme:       true,
+				})
+			},
+			wantFunc: func(t *testing.T, rm metricdata.ResourceMetrics) {
+				require.Len(t, rm.ScopeMetrics, 1)
+
+				require.Len(t, rm.ScopeMetrics[0].Metrics, 2)
+				metricdatatest.AssertEqual(t, expectedScopeMetrics(optInSchemeAttrs), rm.ScopeMetrics[0], metricdatatest.IgnoreTimestamp(), metricdatatest.IgnoreValue())
 			},
 		},
 	}

@@ -123,6 +123,21 @@ func (j *TraceContextPropagator) UnmarshalJSON(b []byte) error {
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
+func (j *ExperimentalAWSEC2ResourceDetector) UnmarshalJSON(b []byte) error {
+	type plain ExperimentalAWSEC2ResourceDetector
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if p == nil {
+		*j = ExperimentalAWSEC2ResourceDetector{}
+	} else {
+		*j = ExperimentalAWSEC2ResourceDetector(p)
+	}
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
 func (j *ExperimentalGCPResourceDetector) UnmarshalJSON(b []byte) error {
 	type plain ExperimentalGCPResourceDetector
 	var p plain
@@ -163,6 +178,21 @@ func (j *ExperimentalAWSEKSResourceDetector) UnmarshalJSON(b []byte) error {
 		*j = ExperimentalAWSEKSResourceDetector{}
 	} else {
 		*j = ExperimentalAWSEKSResourceDetector(p)
+	}
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *ExperimentalAWSLambdaResourceDetector) UnmarshalJSON(b []byte) error {
+	type plain ExperimentalAWSLambdaResourceDetector
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if p == nil {
+		*j = ExperimentalAWSLambdaResourceDetector{}
+	} else {
+		*j = ExperimentalAWSLambdaResourceDetector(p)
 	}
 	return nil
 }
@@ -252,9 +282,11 @@ func (j *ExperimentalResourceDetector) UnmarshalJSON(b []byte) error {
 	type Plain ExperimentalResourceDetector
 	type shadow struct {
 		Plain
+		AWSEC2    json.RawMessage `json:"aws.ec2"`
 		GCP       json.RawMessage `json:"gcp"`
 		AWSECS    json.RawMessage `json:"aws.ecs"`
 		AWSEKS    json.RawMessage `json:"aws.eks"`
+		AWSLambda json.RawMessage `json:"aws.lambda"`
 		AzureVM   json.RawMessage `json:"azure.vm"`
 		Container json.RawMessage `json:"container"`
 		Host      json.RawMessage `json:"host"`
@@ -264,6 +296,17 @@ func (j *ExperimentalResourceDetector) UnmarshalJSON(b []byte) error {
 	var sh shadow
 	if err := json.Unmarshal(b, &sh); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	if sh.AWSEC2 != nil {
+		var c ExperimentalAWSEC2ResourceDetector
+		if err := json.Unmarshal(sh.AWSEC2, &c); err != nil {
+			return errors.Join(newErrUnmarshal(j), err)
+		}
+		if c == nil {
+			c = ExperimentalAWSEC2ResourceDetector{}
+		}
+		sh.Plain.AWSEC2 = c
 	}
 
 	if sh.GCP != nil {
@@ -297,6 +340,17 @@ func (j *ExperimentalResourceDetector) UnmarshalJSON(b []byte) error {
 			c = ExperimentalAWSEKSResourceDetector{}
 		}
 		sh.Plain.AWSEKS = c
+	}
+
+	if sh.AWSLambda != nil {
+		var c ExperimentalAWSLambdaResourceDetector
+		if err := json.Unmarshal(sh.AWSLambda, &c); err != nil {
+			return errors.Join(newErrUnmarshal(j), err)
+		}
+		if c == nil {
+			c = ExperimentalAWSLambdaResourceDetector{}
+		}
+		sh.Plain.AWSLambda = c
 	}
 
 	if sh.AzureVM != nil {
@@ -341,6 +395,31 @@ func (j *ExperimentalResourceDetector) UnmarshalJSON(b []byte) error {
 		}
 		sh.Plain.Service = c
 	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	for _, key := range []string{
+		"aws.ec2",
+		"gcp",
+		"aws.ecs",
+		"aws.lambda",
+		"aws.eks",
+		"azure.vm",
+		"container",
+		"host",
+		"process",
+		"service",
+	} {
+		delete(raw, key)
+	}
+
+	if len(raw) > 0 {
+		sh.AdditionalProperties = raw
+	}
+
 	*j = ExperimentalResourceDetector(sh.Plain)
 	return nil
 }
@@ -365,7 +444,46 @@ func (j *PushMetricExporter) UnmarshalJSON(b []byte) error {
 		}
 		sh.Plain.Console = &c
 	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	delete(raw, "console")
+	delete(raw, "otlp_file/development")
+	delete(raw, "otlp_grpc")
+	delete(raw, "otlp_http")
+
+	if len(raw) > 0 {
+		sh.AdditionalProperties = raw
+	}
+
 	*j = PushMetricExporter(sh.Plain)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *PullMetricExporter) UnmarshalJSON(b []byte) error {
+	type Plain PullMetricExporter
+
+	var plain Plain
+	if err := json.Unmarshal(b, &plain); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	delete(raw, "prometheus/development")
+
+	if len(raw) > 0 {
+		plain.AdditionalProperties = raw
+	}
+
+	*j = PullMetricExporter(plain)
 	return nil
 }
 
@@ -388,6 +506,20 @@ func (j *SpanExporter) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		sh.Plain.Console = c
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	delete(raw, "console")
+	delete(raw, "otlp_file/development")
+	delete(raw, "otlp_grpc")
+	delete(raw, "otlp_http")
+
+	if len(raw) > 0 {
+		sh.AdditionalProperties = raw
 	}
 	*j = SpanExporter(sh.Plain)
 	return nil
@@ -412,6 +544,20 @@ func (j *LogRecordExporter) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		sh.Plain.Console = c
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	delete(raw, "console")
+	delete(raw, "otlp_file/development")
+	delete(raw, "otlp_grpc")
+	delete(raw, "otlp_http")
+
+	if len(raw) > 0 {
+		sh.AdditionalProperties = raw
 	}
 	*j = LogRecordExporter(sh.Plain)
 	return nil
@@ -482,6 +628,22 @@ func (j *TextMapPropagator) UnmarshalJSON(b []byte) error {
 		sh.Plain.Tracecontext = p
 	}
 
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+
+	delete(raw, "b3")
+	delete(raw, "b3multi")
+	delete(raw, "baggage")
+	delete(raw, "jaeger")
+	delete(raw, "ottrace")
+	delete(raw, "tracecontext")
+
+	if len(raw) > 0 {
+		sh.AdditionalProperties = raw
+	}
+
 	*j = TextMapPropagator(sh.Plain)
 	return nil
 }
@@ -533,6 +695,56 @@ func (j *BatchSpanProcessor) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*j = BatchSpanProcessor(sh.Plain)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *LogRecordProcessor) UnmarshalJSON(b []byte) error {
+	type Plain LogRecordProcessor
+	var plain Plain
+
+	if err := json.Unmarshal(b, &plain); err != nil {
+		return err
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+
+	delete(raw, "batch")
+	delete(raw, "simple")
+
+	if len(raw) > 0 {
+		plain.AdditionalProperties = raw
+	}
+
+	*j = LogRecordProcessor(plain)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *SpanProcessor) UnmarshalJSON(b []byte) error {
+	type Plain SpanProcessor
+	var plain Plain
+
+	if err := json.Unmarshal(b, &plain); err != nil {
+		return err
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+
+	delete(raw, "batch")
+	delete(raw, "simple")
+
+	if len(raw) > 0 {
+		plain.AdditionalProperties = raw
+	}
+
+	*j = SpanProcessor(plain)
 	return nil
 }
 
@@ -628,7 +840,7 @@ func (j *OpenTelemetryConfiguration) UnmarshalJSON(b []byte) error {
 	} else {
 		// Configure if the SDK is disabled or not.
 		// If omitted or null, false is used.
-		sh.Plain.Disabled = ptr(false)
+		sh.Plain.Disabled = new(false)
 	}
 
 	if sh.LogLevel != nil {
@@ -638,7 +850,7 @@ func (j *OpenTelemetryConfiguration) UnmarshalJSON(b []byte) error {
 	} else {
 		// Configure the log level of the internal logger used by the SDK.
 		// If omitted, info is used.
-		sh.Plain.LogLevel = ptr(SeverityNumberInfo)
+		sh.Plain.LogLevel = new(SeverityNumberInfo)
 	}
 
 	*j = OpenTelemetryConfiguration(sh.Plain)
@@ -702,96 +914,56 @@ func (j *SpanLimits) UnmarshalJSON(value []byte) error {
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *OTLPHttpMetricExporter) UnmarshalJSON(b []byte) error {
 	type Plain OTLPHttpMetricExporter
-	type shadow struct {
-		Plain
-		Endpoint json.RawMessage `json:"endpoint"`
-	}
-	var sh shadow
-	if err := json.Unmarshal(b, &sh); err != nil {
+	var plain Plain
+	if err := json.Unmarshal(b, &plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
-	if sh.Endpoint == nil {
-		return newErrRequired(j, "endpoint")
-	}
-	if err := json.Unmarshal(sh.Endpoint, &sh.Plain.Endpoint); err != nil {
-		return err
-	}
-	if sh.Timeout != nil && 0 > *sh.Timeout {
+	if plain.Timeout != nil && 0 > *plain.Timeout {
 		return newErrGreaterOrEqualZero("timeout")
 	}
-	*j = OTLPHttpMetricExporter(sh.Plain)
+	*j = OTLPHttpMetricExporter(plain)
 	return nil
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *OTLPGrpcMetricExporter) UnmarshalJSON(b []byte) error {
 	type Plain OTLPGrpcMetricExporter
-	type shadow struct {
-		Plain
-		Endpoint json.RawMessage `json:"endpoint"`
-	}
-	var sh shadow
-	if err := json.Unmarshal(b, &sh); err != nil {
+	var plain Plain
+	if err := json.Unmarshal(b, &plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
-	if sh.Endpoint == nil {
-		return newErrRequired(j, "endpoint")
-	}
-	if err := json.Unmarshal(sh.Endpoint, &sh.Plain.Endpoint); err != nil {
-		return err
-	}
-	if sh.Timeout != nil && 0 > *sh.Timeout {
+	if plain.Timeout != nil && 0 > *plain.Timeout {
 		return newErrGreaterOrEqualZero("timeout")
 	}
-	*j = OTLPGrpcMetricExporter(sh.Plain)
+	*j = OTLPGrpcMetricExporter(plain)
 	return nil
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *OTLPHttpExporter) UnmarshalJSON(b []byte) error {
 	type Plain OTLPHttpExporter
-	type shadow struct {
-		Plain
-		Endpoint json.RawMessage `json:"endpoint"`
-	}
-	var sh shadow
-	if err := json.Unmarshal(b, &sh); err != nil {
+	var plain Plain
+	if err := json.Unmarshal(b, &plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
-	if sh.Endpoint == nil {
-		return newErrRequired(j, "endpoint")
-	}
-	if err := json.Unmarshal(sh.Endpoint, &sh.Plain.Endpoint); err != nil {
-		return err
-	}
-	if sh.Timeout != nil && 0 > *sh.Timeout {
+	if plain.Timeout != nil && 0 > *plain.Timeout {
 		return newErrGreaterOrEqualZero("timeout")
 	}
-	*j = OTLPHttpExporter(sh.Plain)
+	*j = OTLPHttpExporter(plain)
 	return nil
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *OTLPGrpcExporter) UnmarshalJSON(b []byte) error {
 	type Plain OTLPGrpcExporter
-	type shadow struct {
-		Plain
-		Endpoint json.RawMessage `json:"endpoint"`
-	}
-	var sh shadow
-	if err := json.Unmarshal(b, &sh); err != nil {
+	var plain Plain
+	if err := json.Unmarshal(b, &plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
-	if sh.Endpoint == nil {
-		return newErrRequired(j, "endpoint")
-	}
-	if err := json.Unmarshal(sh.Endpoint, &sh.Plain.Endpoint); err != nil {
-		return err
-	}
-	if sh.Timeout != nil && 0 > *sh.Timeout {
+	if plain.Timeout != nil && 0 > *plain.Timeout {
 		return newErrGreaterOrEqualZero("timeout")
 	}
-	*j = OTLPGrpcExporter(sh.Plain)
+	*j = OTLPGrpcExporter(plain)
 	return nil
 }
 

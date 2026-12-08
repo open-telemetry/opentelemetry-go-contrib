@@ -8,9 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	lognoop "go.opentelemetry.io/otel/log/noop"
@@ -22,6 +26,7 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"go.yaml.in/yaml/v3"
 
+	"go.opentelemetry.io/contrib/otelconf/internal/diaglogger"
 	"go.opentelemetry.io/contrib/otelconf/internal/testtls"
 )
 
@@ -368,6 +373,34 @@ func TestNewSDK(t *testing.T) {
 			wantPropagator:     propagation.NewCompositeTextMapPropagator(),
 		},
 		{
+			name: "invalid-log-level",
+			cfg: []ConfigurationOption{
+				WithContext(t.Context()),
+				WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+					LogLevel: new(SeverityNumber("invalid")),
+				}),
+			},
+			wantTracerProvider: tracenoop.NewTracerProvider(),
+			wantMeterProvider:  metricnoop.NewMeterProvider(),
+			wantLoggerProvider: lognoop.NewLoggerProvider(),
+			wantPropagator:     propagation.NewCompositeTextMapPropagator(),
+			wantErr:            newErrInvalid(`unsupported log_level "invalid"`),
+		},
+		{
+			name: "empty-log-level",
+			cfg: []ConfigurationOption{
+				WithContext(t.Context()),
+				WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+					LogLevel: new(SeverityNumber("")),
+				}),
+			},
+			wantTracerProvider: tracenoop.NewTracerProvider(),
+			wantMeterProvider:  metricnoop.NewMeterProvider(),
+			wantLoggerProvider: lognoop.NewLoggerProvider(),
+			wantPropagator:     propagation.NewCompositeTextMapPropagator(),
+			wantErr:            newErrInvalid(`unsupported log_level ""`),
+		},
+		{
 			name: "with-configuration",
 			cfg: []ConfigurationOption{
 				WithContext(t.Context()),
@@ -388,7 +421,7 @@ func TestNewSDK(t *testing.T) {
 			cfg: []ConfigurationOption{
 				WithContext(t.Context()),
 				WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
-					Disabled:       ptr(true),
+					Disabled:       new(true),
 					TracerProvider: &TracerProvider{},
 					MeterProvider:  &MeterProvider{},
 					LoggerProvider: &LoggerProvider{},
@@ -400,15 +433,162 @@ func TestNewSDK(t *testing.T) {
 			wantPropagator:     propagation.NewCompositeTextMapPropagator(),
 		},
 	}
+
 	for _, tt := range tests {
-		sdk, err := NewSDK(tt.cfg...)
-		require.Equal(t, tt.wantErr, err)
-		assert.IsType(t, tt.wantTracerProvider, sdk.TracerProvider())
-		assert.IsType(t, tt.wantMeterProvider, sdk.MeterProvider())
-		assert.IsType(t, tt.wantLoggerProvider, sdk.LoggerProvider())
-		assert.IsType(t, tt.wantPropagator, sdk.Propagator())
-		require.Equal(t, tt.wantShutdownErr, sdk.Shutdown(t.Context()))
+		t.Run(tt.name, func(t *testing.T) {
+			sdk, err := NewSDK(tt.cfg...)
+
+			if tt.wantErr != nil {
+				require.Equal(t, tt.wantErr, err)
+
+				// NewSDK returns noopSDK when configuration is invalid.
+				assert.IsType(t, tracenoop.NewTracerProvider(), sdk.TracerProvider())
+				assert.IsType(t, metricnoop.NewMeterProvider(), sdk.MeterProvider())
+				assert.IsType(t, lognoop.NewLoggerProvider(), sdk.LoggerProvider())
+				assert.IsType(t, propagation.NewCompositeTextMapPropagator(), sdk.Propagator())
+				require.NoError(t, sdk.Shutdown(t.Context()))
+				return
+			}
+
+			require.NoError(t, err)
+			assert.IsType(t, tt.wantTracerProvider, sdk.TracerProvider())
+			assert.IsType(t, tt.wantMeterProvider, sdk.MeterProvider())
+			assert.IsType(t, tt.wantLoggerProvider, sdk.LoggerProvider())
+			assert.IsType(t, tt.wantPropagator, sdk.Propagator())
+			require.Equal(t, tt.wantShutdownErr, sdk.Shutdown(t.Context()))
+		})
 	}
+}
+
+func TestNewSDKDiagnosticLogger(t *testing.T) {
+	tests := []struct {
+		name            string
+		logLevel        *SeverityNumber
+		wantInfoEnabled bool
+	}{
+		{
+			name:            "explicit warn level",
+			logLevel:        new(SeverityNumberWarn),
+			wantInfoEnabled: false,
+		},
+		{
+			name:            "omitted level defaults to info",
+			wantInfoEnabled: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			var installedLogger logr.Logger
+
+			sdk, err := newSDK(
+				&output,
+				func(logger logr.Logger) {
+					installedLogger = logger
+				},
+				WithContext(t.Context()),
+				WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+					LogLevel: tt.logLevel,
+				}),
+			)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantInfoEnabled, installedLogger.V(4).Enabled())
+			assert.True(t, installedLogger.V(1).Enabled())
+
+			installedLogger.V(4).Info("info marker")
+			installedLogger.V(1).Info("warn marker")
+
+			got := output.String()
+			assert.Equal(t, tt.wantInfoEnabled, strings.Contains(got, "info marker"))
+			assert.Contains(t, got, "warn marker")
+
+			require.NoError(t, sdk.Shutdown(t.Context()))
+		})
+	}
+}
+
+func TestNewSDKGlobalDiagnosticLogger(t *testing.T) {
+	const childProcessEnv = "OTELCONF_GLOBAL_LOGGER_TEST"
+
+	if os.Getenv(childProcessEnv) == "1" {
+		level := os.Getenv("OTELCONF_TEST_LOG_LEVEL")
+
+		var opts []ConfigurationOption
+		if level != "" {
+			opts = append(opts, WithOpenTelemetryConfiguration(
+				OpenTelemetryConfiguration{
+					LogLevel: new(SeverityNumber(level)),
+				},
+			))
+		}
+
+		sdk, err := NewSDK(opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := sdk.Shutdown(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+
+		sdktrace.NewTracerProvider()
+
+		return
+	}
+
+	tests := []struct {
+		name     string
+		level    string
+		wantInfo bool
+	}{
+		{
+			name:     "explicit warn level",
+			level:    "warn",
+			wantInfo: false,
+		},
+		{
+			name:     "default info level",
+			wantInfo: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.CommandContext(
+				t.Context(),
+				os.Args[0],
+				"-test.v",
+				"-test.run=^TestNewSDKGlobalDiagnosticLogger$",
+			)
+
+			cmd.Env = append(os.Environ(),
+				childProcessEnv+"=1",
+				"OTELCONF_TEST_LOG_LEVEL="+tt.level,
+			)
+
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(output))
+
+			if tt.wantInfo {
+				assert.Contains(t, string(output), `"msg":"TracerProvider created"`)
+			} else {
+				assert.NotContains(t, string(output), `"msg":"TracerProvider created"`)
+			}
+		})
+	}
+}
+
+func TestWriterCapture(t *testing.T) {
+	var output bytes.Buffer
+
+	logger, err := diaglogger.New("info", &output)
+	require.NoError(t, err)
+
+	logger.Info("capture test")
+	require.Contains(t, output.String(), "capture test")
 }
 
 func TestNewSDKWithEnvVar(t *testing.T) {
@@ -418,19 +598,52 @@ func TestNewSDKWithEnvVar(t *testing.T) {
 			TracerProvider: nil,
 		}),
 	}
-	// test a non existent file
-	t.Setenv(envVarConfigFile, filepath.Join("..", "testdata", "file_missing.yaml"))
+
+	// Test a non-existent file.
+	t.Setenv(envVarConfigFile, filepath.Join("testdata", "file_missing.yaml"))
 	_, err := NewSDK(cfg...)
 	require.Error(t, err)
-	// test a file that causes a parse error
+
+	// Test a file that causes a parse error.
 	t.Setenv(envVarConfigFile, filepath.Join("..", "testdata", "v1.0.0_invalid_nil_name.yaml"))
 	_, err = NewSDK(cfg...)
 	require.Error(t, err)
 	require.ErrorIs(t, err, newErrRequired(&NameStringValuePair{}, "name"))
-	// test a valid file, error is returned from the SDK instantiation
-	t.Setenv(envVarConfigFile, filepath.Join("..", "testdata", "v1.0.0.yaml"))
+
+	// Clear the current variable before testing the deprecated variable.
+	require.NoError(t, os.Unsetenv(envVarConfigFile))
+
+	// Validate that the deprecated environment variable is still supported.
+	t.Setenv("OTEL_EXPERIMENTAL_CONFIG_FILE", filepath.Join("..", "testdata", "v1.0.0_invalid_nil_name.yaml"))
 	_, err = NewSDK(cfg...)
-	require.ErrorIs(t, err, newErrInvalid("otlp_file/development"))
+	require.ErrorIs(t, err, newErrRequired(&NameStringValuePair{}, "name"))
+}
+
+func TestNewSDKWithEnvVarDoesNotModifyOptions(t *testing.T) {
+	t.Setenv(envVarConfigFile, filepath.Join("..", "testdata", "valid_empty.yaml"))
+
+	opts := make([]ConfigurationOption, 1, 2)
+	opts[0] = WithContext(t.Context())
+	full := opts[:2]
+
+	sdk, err := NewSDK(opts...)
+	require.NoError(t, err)
+	assert.Nil(t, full[1])
+	require.NoError(t, sdk.Shutdown(t.Context()))
+}
+
+func TestCreateSDKIgnoresEnvVar(t *testing.T) {
+	t.Setenv(envVarConfigFile, filepath.Join("testdata", "file_missing.yaml"))
+
+	sdk, err := CreateSDK(
+		WithContext(t.Context()),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider: &MeterProvider{},
+		}),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
+	assert.IsType(t, &sdkmetric.MeterProvider{}, sdk.MeterProvider())
 }
 
 func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfiguration {
@@ -438,11 +651,11 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 	material.ClientCertPath = filepath.ToSlash(material.ClientCertPath)
 	material.ClientKeyPath = filepath.ToSlash(material.ClientKeyPath)
 	return &OpenTelemetryConfiguration{
-		Disabled:   ptr(false),
+		Disabled:   new(false),
 		FileFormat: "1.0-rc.2",
 		AttributeLimits: &AttributeLimits{
-			AttributeCountLimit:       ptr(128),
-			AttributeValueLengthLimit: ptr(4096),
+			AttributeCountLimit:       new(128),
+			AttributeValueLengthLimit: new(4096),
 		},
 		InstrumentationDevelopment: &ExperimentalInstrumentation{
 			Cpp: ExperimentalLanguageSpecificInstrumentation{
@@ -519,49 +732,49 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 				},
 			},
 		},
-		LogLevel: ptr(SeverityNumberInfo),
+		LogLevel: new(SeverityNumberInfo),
 		LoggerProvider: &LoggerProvider{
 			LoggerConfiguratorDevelopment: &ExperimentalLoggerConfigurator{
 				DefaultConfig: &ExperimentalLoggerConfig{
-					Disabled: ptr(true),
+					Disabled: new(true),
 				},
 				Loggers: []ExperimentalLoggerMatcherAndConfig{
 					{
 						Config: ExperimentalLoggerConfig{
-							Disabled: ptr(false),
+							Disabled: new(false),
 						},
 						Name: "io.opentelemetry.contrib.*",
 					},
 				},
 			},
 			Limits: &LogRecordLimits{
-				AttributeCountLimit:       ptr(128),
-				AttributeValueLengthLimit: ptr(4096),
+				AttributeCountLimit:       new(128),
+				AttributeValueLengthLimit: new(4096),
 			},
 			Processors: []LogRecordProcessor{
 				{
 					Batch: &BatchLogRecordProcessor{
-						ExportTimeout: ptr(30000),
+						ExportTimeout: new(30000),
 						Exporter: LogRecordExporter{
 							OTLPHttp: &OTLPHttpExporter{
 								Tls: &HttpTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
 								},
-								Compression: ptr("gzip"),
-								Encoding:    ptr(OTLPHttpEncodingProtobuf),
-								Endpoint:    ptr("http://localhost:4318/v1/logs"),
+								Compression: new("gzip"),
+								Encoding:    new(OTLPHttpEncodingProtobuf),
+								Endpoint:    new("http://localhost:4318/v1/logs"),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList: ptr("api-key=1234"),
-								Timeout:     ptr(10000),
+								HeadersList: new("api-key=1234"),
+								Timeout:     new(10000),
 							},
 						},
-						MaxExportBatchSize: ptr(512),
-						MaxQueueSize:       ptr(2048),
-						ScheduleDelay:      ptr(5000),
+						MaxExportBatchSize: new(512),
+						MaxQueueSize:       new(2048),
+						ScheduleDelay:      new(5000),
 					},
 				},
 				{
@@ -569,18 +782,18 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 						Exporter: LogRecordExporter{
 							OTLPGrpc: &OTLPGrpcExporter{
 								Tls: &GrpcTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
-									Insecure: ptr(false),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
+									Insecure: new(false),
 								},
-								Compression: ptr("gzip"),
-								Endpoint:    ptr("http://localhost:4317"),
+								Compression: new("gzip"),
+								Endpoint:    new("http://localhost:4317"),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList: ptr("api-key=1234"),
-								Timeout:     ptr(10000),
+								HeadersList: new("api-key=1234"),
+								Timeout:     new(10000),
 							},
 						},
 					},
@@ -589,7 +802,7 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Batch: &BatchLogRecordProcessor{
 						Exporter: LogRecordExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileExporter{
-								OutputStream: ptr("file:///var/log/logs.jsonl"),
+								OutputStream: new("file:///var/log/logs.jsonl"),
 							},
 						},
 					},
@@ -598,7 +811,7 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Batch: &BatchLogRecordProcessor{
 						Exporter: LogRecordExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileExporter{
-								OutputStream: ptr("stdout"),
+								OutputStream: new("stdout"),
 							},
 						},
 					},
@@ -613,15 +826,15 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 			},
 		},
 		MeterProvider: &MeterProvider{
-			ExemplarFilter: ptr(ExemplarFilter("trace_based")),
+			ExemplarFilter: new(ExemplarFilter("trace_based")),
 			MeterConfiguratorDevelopment: &ExperimentalMeterConfigurator{
 				DefaultConfig: &ExperimentalMeterConfig{
-					Disabled: ptr(true),
+					Disabled: new(true),
 				},
 				Meters: []ExperimentalMeterMatcherAndConfig{
 					{
 						Config: ExperimentalMeterConfig{
-							Disabled: ptr(false),
+							Disabled: new(false),
 						},
 						Name: "io.opentelemetry.contrib.*",
 					},
@@ -636,25 +849,25 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 							},
 						},
 						CardinalityLimits: &CardinalityLimits{
-							Default:                 ptr(2000),
-							Counter:                 ptr(2000),
-							Gauge:                   ptr(2000),
-							Histogram:               ptr(2000),
-							ObservableCounter:       ptr(2000),
-							ObservableGauge:         ptr(2000),
-							ObservableUpDownCounter: ptr(2000),
-							UpDownCounter:           ptr(2000),
+							Default:                 new(2000),
+							Counter:                 new(2000),
+							Gauge:                   new(2000),
+							Histogram:               new(2000),
+							ObservableCounter:       new(2000),
+							ObservableGauge:         new(2000),
+							ObservableUpDownCounter: new(2000),
+							UpDownCounter:           new(2000),
 						},
 						Exporter: PullMetricExporter{
 							PrometheusDevelopment: &ExperimentalPrometheusMetricExporter{
-								Host:                ptr("localhost"),
-								Port:                ptr(9464),
-								TranslationStrategy: ptr(ExperimentalPrometheusTranslationStrategyUnderscoreEscapingWithSuffixes),
+								Host:                new("localhost"),
+								Port:                new(9464),
+								TranslationStrategy: new(ExperimentalPrometheusTranslationStrategyUnderscoreEscapingWithSuffixes),
 								WithResourceConstantLabels: &IncludeExclude{
 									Excluded: []string{"service.attr1"},
 									Included: []string{"service*"},
 								},
-								WithoutScopeInfo: ptr(false),
+								WithoutScopeInfo: new(false),
 							},
 						},
 					},
@@ -669,36 +882,36 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 							},
 						},
 						CardinalityLimits: &CardinalityLimits{
-							Default:                 ptr(2000),
-							Counter:                 ptr(2000),
-							Gauge:                   ptr(2000),
-							Histogram:               ptr(2000),
-							ObservableCounter:       ptr(2000),
-							ObservableGauge:         ptr(2000),
-							ObservableUpDownCounter: ptr(2000),
-							UpDownCounter:           ptr(2000),
+							Default:                 new(2000),
+							Counter:                 new(2000),
+							Gauge:                   new(2000),
+							Histogram:               new(2000),
+							ObservableCounter:       new(2000),
+							ObservableGauge:         new(2000),
+							ObservableUpDownCounter: new(2000),
+							UpDownCounter:           new(2000),
 						},
 						Exporter: PushMetricExporter{
 							OTLPHttp: &OTLPHttpMetricExporter{
 								Tls: &HttpTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
 								},
-								Compression:                 ptr("gzip"),
-								DefaultHistogramAggregation: ptr(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-								Endpoint:                    ptr("http://localhost:4318/v1/metrics"),
-								Encoding:                    ptr(OTLPHttpEncodingProtobuf),
+								Compression:                 new("gzip"),
+								DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+								Endpoint:                    new("http://localhost:4318/v1/metrics"),
+								Encoding:                    new(OTLPHttpEncodingProtobuf),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList:           ptr("api-key=1234"),
-								TemporalityPreference: ptr(ExporterTemporalityPreferenceDelta),
-								Timeout:               ptr(10000),
+								HeadersList:           new("api-key=1234"),
+								TemporalityPreference: new(ExporterTemporalityPreferenceDelta),
+								Timeout:               new(10000),
 							},
 						},
-						Interval: ptr(60000),
-						Timeout:  ptr(30000),
+						Interval: new(60000),
+						Timeout:  new(30000),
 					},
 				},
 				{
@@ -706,20 +919,20 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 						Exporter: PushMetricExporter{
 							OTLPGrpc: &OTLPGrpcMetricExporter{
 								Tls: &GrpcTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
-									Insecure: ptr(false),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
+									Insecure: new(false),
 								},
-								Compression:                 ptr("gzip"),
-								DefaultHistogramAggregation: ptr(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-								Endpoint:                    ptr("http://localhost:4317"),
+								Compression:                 new("gzip"),
+								DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+								Endpoint:                    new("http://localhost:4317"),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList:           ptr("api-key=1234"),
-								TemporalityPreference: ptr(ExporterTemporalityPreferenceDelta),
-								Timeout:               ptr(10000),
+								HeadersList:           new("api-key=1234"),
+								TemporalityPreference: new(ExporterTemporalityPreferenceDelta),
+								Timeout:               new(10000),
 							},
 						},
 					},
@@ -728,9 +941,9 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Periodic: &PeriodicMetricReader{
 						Exporter: PushMetricExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileMetricExporter{
-								OutputStream:                ptr("file:///var/log/metrics.jsonl"),
-								DefaultHistogramAggregation: ptr(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-								TemporalityPreference:       ptr(ExporterTemporalityPreferenceDelta),
+								OutputStream:                new("file:///var/log/metrics.jsonl"),
+								DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+								TemporalityPreference:       new(ExporterTemporalityPreferenceDelta),
 							},
 						},
 					},
@@ -739,9 +952,9 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Periodic: &PeriodicMetricReader{
 						Exporter: PushMetricExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileMetricExporter{
-								OutputStream:                ptr("stdout"),
-								DefaultHistogramAggregation: ptr(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-								TemporalityPreference:       ptr(ExporterTemporalityPreferenceDelta),
+								OutputStream:                new("stdout"),
+								DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+								TemporalityPreference:       new(ExporterTemporalityPreferenceDelta),
 							},
 						},
 					},
@@ -757,27 +970,27 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 			Views: []View{
 				{
 					Selector: ViewSelector{
-						InstrumentName: ptr("my-instrument"),
-						InstrumentType: ptr(InstrumentTypeHistogram),
-						MeterName:      ptr("my-meter"),
-						MeterSchemaUrl: ptr("https://opentelemetry.io/schemas/1.16.0"),
-						MeterVersion:   ptr("1.0.0"),
-						Unit:           ptr("ms"),
+						InstrumentName: new("my-instrument"),
+						InstrumentType: new(InstrumentTypeHistogram),
+						MeterName:      new("my-meter"),
+						MeterSchemaUrl: new("https://opentelemetry.io/schemas/1.16.0"),
+						MeterVersion:   new("1.0.0"),
+						Unit:           new("ms"),
 					},
 					Stream: ViewStream{
 						Aggregation: &Aggregation{
 							ExplicitBucketHistogram: &ExplicitBucketHistogramAggregation{
 								Boundaries:   []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000},
-								RecordMinMax: ptr(true),
+								RecordMinMax: new(true),
 							},
 						},
-						AggregationCardinalityLimit: ptr(2000),
+						AggregationCardinalityLimit: new(2000),
 						AttributeKeys: &IncludeExclude{
 							Included: []string{"key1", "key2"},
 							Excluded: []string{"key3"},
 						},
-						Description: ptr("new_description"),
-						Name:        ptr("new_instrument_name"),
+						Description: new("new_description"),
+						Name:        new("new_instrument_name"),
 					},
 				},
 			},
@@ -803,21 +1016,21 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Ottrace: OpenTracingPropagator{},
 				},
 			},
-			CompositeList: ptr("tracecontext,baggage,b3,b3multi,jaeger,ottrace,xray"),
+			CompositeList: new("tracecontext,baggage,b3,b3multi,jaeger,ottrace,xray"),
 		},
 		Resource: &Resource{
 			Attributes: []AttributeNameValue{
 				{Name: "service.name", Value: "unknown_service"},
-				{Name: "string_key", Type: ptr(AttributeTypeString), Value: "value"},
-				{Name: "bool_key", Type: ptr(AttributeTypeBool), Value: true},
-				{Name: "int_key", Type: ptr(AttributeTypeInt), Value: 1},
-				{Name: "double_key", Type: ptr(AttributeTypeDouble), Value: 1.1},
-				{Name: "string_array_key", Type: ptr(AttributeTypeStringArray), Value: []any{"value1", "value2"}},
-				{Name: "bool_array_key", Type: ptr(AttributeTypeBoolArray), Value: []any{true, false}},
-				{Name: "int_array_key", Type: ptr(AttributeTypeIntArray), Value: []any{1, 2}},
-				{Name: "double_array_key", Type: ptr(AttributeTypeDoubleArray), Value: []any{1.1, 2.2}},
+				{Name: "string_key", Type: new(AttributeTypeString), Value: "value"},
+				{Name: "bool_key", Type: new(AttributeTypeBool), Value: true},
+				{Name: "int_key", Type: new(AttributeTypeInt), Value: 1},
+				{Name: "double_key", Type: new(AttributeTypeDouble), Value: 1.1},
+				{Name: "string_array_key", Type: new(AttributeTypeStringArray), Value: []any{"value1", "value2"}},
+				{Name: "bool_array_key", Type: new(AttributeTypeBoolArray), Value: []any{true, false}},
+				{Name: "int_array_key", Type: new(AttributeTypeIntArray), Value: []any{1, 2}},
+				{Name: "double_array_key", Type: new(AttributeTypeDoubleArray), Value: []any{1.1, 2.2}},
 			},
-			AttributesList: ptr("service.namespace=my-namespace,service.version=1.0.0"),
+			AttributesList: new("service.namespace=my-namespace,service.version=1.0.0"),
 			DetectionDevelopment: &ExperimentalResourceDetection{
 				Attributes: &IncludeExclude{
 					Excluded: []string{"process.command_args"},
@@ -834,12 +1047,12 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 		TracerProvider: &TracerProvider{
 			TracerConfiguratorDevelopment: &ExperimentalTracerConfigurator{
 				DefaultConfig: &ExperimentalTracerConfig{
-					Disabled: ptr(true),
+					Disabled: new(true),
 				},
 				Tracers: []ExperimentalTracerMatcherAndConfig{
 					{
 						Config: ExperimentalTracerConfig{
-							Disabled: ptr(false),
+							Disabled: new(false),
 						},
 						Name: "io.opentelemetry.contrib.*",
 					},
@@ -847,37 +1060,37 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 			},
 
 			Limits: &SpanLimits{
-				AttributeCountLimit:       ptr(128),
-				AttributeValueLengthLimit: ptr(4096),
-				EventCountLimit:           ptr(128),
-				EventAttributeCountLimit:  ptr(128),
-				LinkCountLimit:            ptr(128),
-				LinkAttributeCountLimit:   ptr(128),
+				AttributeCountLimit:       new(128),
+				AttributeValueLengthLimit: new(4096),
+				EventCountLimit:           new(128),
+				EventAttributeCountLimit:  new(128),
+				LinkCountLimit:            new(128),
+				LinkAttributeCountLimit:   new(128),
 			},
 			Processors: []SpanProcessor{
 				{
 					Batch: &BatchSpanProcessor{
-						ExportTimeout: ptr(30000),
+						ExportTimeout: new(30000),
 						Exporter: SpanExporter{
 							OTLPHttp: &OTLPHttpExporter{
 								Tls: &HttpTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
 								},
-								Compression: ptr("gzip"),
-								Encoding:    ptr(OTLPHttpEncodingProtobuf),
-								Endpoint:    ptr("http://localhost:4318/v1/traces"),
+								Compression: new("gzip"),
+								Encoding:    new(OTLPHttpEncodingProtobuf),
+								Endpoint:    new("http://localhost:4318/v1/traces"),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList: ptr("api-key=1234"),
-								Timeout:     ptr(10000),
+								HeadersList: new("api-key=1234"),
+								Timeout:     new(10000),
 							},
 						},
-						MaxExportBatchSize: ptr(512),
-						MaxQueueSize:       ptr(2048),
-						ScheduleDelay:      ptr(5000),
+						MaxExportBatchSize: new(512),
+						MaxQueueSize:       new(2048),
+						ScheduleDelay:      new(5000),
 					},
 				},
 				{
@@ -885,18 +1098,18 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 						Exporter: SpanExporter{
 							OTLPGrpc: &OTLPGrpcExporter{
 								Tls: &GrpcTls{
-									CaFile:   ptr(material.CACertPath),
-									CertFile: ptr(material.ClientCertPath),
-									KeyFile:  ptr(material.ClientKeyPath),
-									Insecure: ptr(false),
+									CaFile:   new(material.CACertPath),
+									CertFile: new(material.ClientCertPath),
+									KeyFile:  new(material.ClientKeyPath),
+									Insecure: new(false),
 								},
-								Compression: ptr("gzip"),
-								Endpoint:    ptr("http://localhost:4317"),
+								Compression: new("gzip"),
+								Endpoint:    new("http://localhost:4317"),
 								Headers: []NameStringValuePair{
-									{Name: "api-key", Value: ptr("1234")},
+									{Name: "api-key", Value: new("1234")},
 								},
-								HeadersList: ptr("api-key=1234"),
-								Timeout:     ptr(10000),
+								HeadersList: new("api-key=1234"),
+								Timeout:     new(10000),
 							},
 						},
 					},
@@ -905,7 +1118,7 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Batch: &BatchSpanProcessor{
 						Exporter: SpanExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileExporter{
-								OutputStream: ptr("file:///var/log/traces.jsonl"),
+								OutputStream: new("file:///var/log/traces.jsonl"),
 							},
 						},
 					},
@@ -914,7 +1127,7 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					Batch: &BatchSpanProcessor{
 						Exporter: SpanExporter{
 							OTLPFileDevelopment: &ExperimentalOTLPFileExporter{
-								OutputStream: ptr("stdout"),
+								OutputStream: new("stdout"),
 							},
 						},
 					},
@@ -943,7 +1156,7 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 					},
 					Root: &Sampler{
 						TraceIDRatioBased: &TraceIDRatioBasedSampler{
-							Ratio: ptr(0.0001),
+							Ratio: new(0.0001),
 						},
 					},
 				},
@@ -953,60 +1166,60 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 }
 
 var v100OpenTelemetryConfigEnvParsing = OpenTelemetryConfiguration{
-	Disabled:   ptr(false),
+	Disabled:   new(false),
 	FileFormat: "1.0",
-	LogLevel:   ptr(SeverityNumberInfo),
+	LogLevel:   new(SeverityNumberInfo),
 	AttributeLimits: &AttributeLimits{
-		AttributeCountLimit:       ptr(128),
-		AttributeValueLengthLimit: ptr(4096),
+		AttributeCountLimit:       new(128),
+		AttributeValueLengthLimit: new(4096),
 	},
 	Resource: &Resource{
 		Attributes: []AttributeNameValue{
 			{Name: "service.name", Value: "unknown_service"},
-			{Name: "string_key", Type: ptr(AttributeTypeString), Value: "value"},
-			{Name: "bool_key", Type: ptr(AttributeTypeBool), Value: true},
-			{Name: "int_key", Type: ptr(AttributeTypeInt), Value: 1},
-			{Name: "double_key", Type: ptr(AttributeTypeDouble), Value: 1.1},
-			{Name: "string_array_key", Type: ptr(AttributeTypeStringArray), Value: []any{"value1", "value2"}},
-			{Name: "bool_array_key", Type: ptr(AttributeTypeBoolArray), Value: []any{true, false}},
-			{Name: "int_array_key", Type: ptr(AttributeTypeIntArray), Value: []any{1, 2}},
-			{Name: "double_array_key", Type: ptr(AttributeTypeDoubleArray), Value: []any{1.1, 2.2}},
-			{Name: "string_value", Type: ptr(AttributeTypeString), Value: "value"},
-			{Name: "bool_value", Type: ptr(AttributeTypeBool), Value: true},
-			{Name: "int_value", Type: ptr(AttributeTypeInt), Value: 1},
-			{Name: "float_value", Type: ptr(AttributeTypeDouble), Value: 1.1},
-			{Name: "hex_value", Type: ptr(AttributeTypeInt), Value: int(48879)},
-			{Name: "quoted_string_value", Type: ptr(AttributeTypeString), Value: "value"},
-			{Name: "quoted_bool_value", Type: ptr(AttributeTypeString), Value: "true"},
-			{Name: "quoted_int_value", Type: ptr(AttributeTypeString), Value: "1"},
-			{Name: "quoted_float_value", Type: ptr(AttributeTypeString), Value: "1.1"},
-			{Name: "quoted_hex_value", Type: ptr(AttributeTypeString), Value: "0xbeef"},
-			{Name: "alternative_env_syntax", Type: ptr(AttributeTypeString), Value: "value"},
-			{Name: "invalid_map_value", Type: ptr(AttributeTypeString), Value: "value\nkey:value"},
-			{Name: "multiple_references_inject", Type: ptr(AttributeTypeString), Value: "foo value 1.1"},
-			{Name: "undefined_key", Type: ptr(AttributeTypeString), Value: nil},
-			{Name: "undefined_key_fallback", Type: ptr(AttributeTypeString), Value: "fallback"},
-			{Name: "env_var_in_key", Type: ptr(AttributeTypeString), Value: "value"},
-			{Name: "replace_me", Type: ptr(AttributeTypeString), Value: "${DO_NOT_REPLACE_ME}"},
-			{Name: "undefined_defaults_to_var", Type: ptr(AttributeTypeString), Value: "${STRING_VALUE}"},
-			{Name: "escaped_does_not_substitute", Type: ptr(AttributeTypeString), Value: "${STRING_VALUE}"},
-			{Name: "escaped_does_not_substitute_fallback", Type: ptr(AttributeTypeString), Value: "${STRING_VALUE:-fallback}"},
-			{Name: "escaped_and_substituted_fallback", Type: ptr(AttributeTypeString), Value: "${STRING_VALUE:-value}"},
-			{Name: "escaped_and_substituted", Type: ptr(AttributeTypeString), Value: "$value"},
-			{Name: "multiple_escaped_and_not_substituted", Type: ptr(AttributeTypeString), Value: "$${STRING_VALUE}"},
-			{Name: "undefined_key_with_escape_sequence_in_fallback", Type: ptr(AttributeTypeString), Value: "${UNDEFINED_KEY}"},
-			{Name: "value_with_escape", Type: ptr(AttributeTypeString), Value: "value$$"},
-			{Name: "escape_sequence", Type: ptr(AttributeTypeString), Value: "a $ b"},
-			{Name: "no_escape_sequence", Type: ptr(AttributeTypeString), Value: "a $ b"},
+			{Name: "string_key", Type: new(AttributeTypeString), Value: "value"},
+			{Name: "bool_key", Type: new(AttributeTypeBool), Value: true},
+			{Name: "int_key", Type: new(AttributeTypeInt), Value: 1},
+			{Name: "double_key", Type: new(AttributeTypeDouble), Value: 1.1},
+			{Name: "string_array_key", Type: new(AttributeTypeStringArray), Value: []any{"value1", "value2"}},
+			{Name: "bool_array_key", Type: new(AttributeTypeBoolArray), Value: []any{true, false}},
+			{Name: "int_array_key", Type: new(AttributeTypeIntArray), Value: []any{1, 2}},
+			{Name: "double_array_key", Type: new(AttributeTypeDoubleArray), Value: []any{1.1, 2.2}},
+			{Name: "string_value", Type: new(AttributeTypeString), Value: "value"},
+			{Name: "bool_value", Type: new(AttributeTypeBool), Value: true},
+			{Name: "int_value", Type: new(AttributeTypeInt), Value: 1},
+			{Name: "float_value", Type: new(AttributeTypeDouble), Value: 1.1},
+			{Name: "hex_value", Type: new(AttributeTypeInt), Value: int(48879)},
+			{Name: "quoted_string_value", Type: new(AttributeTypeString), Value: "value"},
+			{Name: "quoted_bool_value", Type: new(AttributeTypeString), Value: "true"},
+			{Name: "quoted_int_value", Type: new(AttributeTypeString), Value: "1"},
+			{Name: "quoted_float_value", Type: new(AttributeTypeString), Value: "1.1"},
+			{Name: "quoted_hex_value", Type: new(AttributeTypeString), Value: "0xbeef"},
+			{Name: "alternative_env_syntax", Type: new(AttributeTypeString), Value: "value"},
+			{Name: "invalid_map_value", Type: new(AttributeTypeString), Value: "value\nkey:value"},
+			{Name: "multiple_references_inject", Type: new(AttributeTypeString), Value: "foo value 1.1"},
+			{Name: "undefined_key", Type: new(AttributeTypeString), Value: nil},
+			{Name: "undefined_key_fallback", Type: new(AttributeTypeString), Value: "fallback"},
+			{Name: "env_var_in_key", Type: new(AttributeTypeString), Value: "value"},
+			{Name: "replace_me", Type: new(AttributeTypeString), Value: "${DO_NOT_REPLACE_ME}"},
+			{Name: "undefined_defaults_to_var", Type: new(AttributeTypeString), Value: "${STRING_VALUE}"},
+			{Name: "escaped_does_not_substitute", Type: new(AttributeTypeString), Value: "${STRING_VALUE}"},
+			{Name: "escaped_does_not_substitute_fallback", Type: new(AttributeTypeString), Value: "${STRING_VALUE:-fallback}"},
+			{Name: "escaped_and_substituted_fallback", Type: new(AttributeTypeString), Value: "${STRING_VALUE:-value}"},
+			{Name: "escaped_and_substituted", Type: new(AttributeTypeString), Value: "$value"},
+			{Name: "multiple_escaped_and_not_substituted", Type: new(AttributeTypeString), Value: "$${STRING_VALUE}"},
+			{Name: "undefined_key_with_escape_sequence_in_fallback", Type: new(AttributeTypeString), Value: "${UNDEFINED_KEY}"},
+			{Name: "value_with_escape", Type: new(AttributeTypeString), Value: "value$$"},
+			{Name: "escape_sequence", Type: new(AttributeTypeString), Value: "a $ b"},
+			{Name: "no_escape_sequence", Type: new(AttributeTypeString), Value: "a $ b"},
 		},
-		AttributesList: ptr("service.namespace=my-namespace,service.version=1.0.0"),
+		AttributesList: new("service.namespace=my-namespace,service.version=1.0.0"),
 		// Detectors: &Detectors{
 		// 	Attributes: &DetectorsAttributes{
 		// 		Excluded: []string{"process.command_args"},
 		// 		Included: []string{"process.*"},
 		// 	},
 		// },
-		SchemaUrl: ptr("https://opentelemetry.io/schemas/1.16.0"),
+		SchemaUrl: new("https://opentelemetry.io/schemas/1.16.0"),
 	},
 }
 
@@ -1093,9 +1306,9 @@ func TestUnmarshalOpenTelemetryConfiguration(t *testing.T) {
 			jsonConfig: []byte(`{"file_format": "1.0"}`),
 			yamlConfig: []byte("file_format: 1.0"),
 			wantType: OpenTelemetryConfiguration{
-				Disabled:   ptr(false),
+				Disabled:   new(false),
 				FileFormat: "1.0",
-				LogLevel:   ptr(SeverityNumberInfo),
+				LogLevel:   new(SeverityNumberInfo),
 			},
 		},
 		{
@@ -1538,7 +1751,7 @@ func TestCreateHeadersConfig(t *testing.T) {
 		{
 			name:        "headerslist only",
 			headers:     []NameStringValuePair{},
-			headersList: ptr("a=b,c=d"),
+			headersList: new("a=b,c=d"),
 			wantHeaders: map[string]string{
 				"a": "b",
 				"c": "d",
@@ -1549,11 +1762,11 @@ func TestCreateHeadersConfig(t *testing.T) {
 			headers: []NameStringValuePair{
 				{
 					Name:  "a",
-					Value: ptr("b"),
+					Value: new("b"),
 				},
 				{
 					Name:  "c",
-					Value: ptr("d"),
+					Value: new("d"),
 				},
 			},
 			headersList: nil,
@@ -1567,10 +1780,10 @@ func TestCreateHeadersConfig(t *testing.T) {
 			headers: []NameStringValuePair{
 				{
 					Name:  "a",
-					Value: ptr("b"),
+					Value: new("b"),
 				},
 			},
-			headersList: ptr("c=d"),
+			headersList: new("c=d"),
 			wantHeaders: map[string]string{
 				"a": "b",
 				"c": "d",
@@ -1581,14 +1794,14 @@ func TestCreateHeadersConfig(t *testing.T) {
 			headers: []NameStringValuePair{
 				{
 					Name:  "a",
-					Value: ptr("b"),
+					Value: new("b"),
 				},
 				{
 					Name:  "c",
-					Value: ptr("override"),
+					Value: new("override"),
 				},
 			},
-			headersList: ptr("c=d"),
+			headersList: new("c=d"),
 			wantHeaders: map[string]string{
 				"a": "b",
 				"c": "override",
@@ -1596,8 +1809,18 @@ func TestCreateHeadersConfig(t *testing.T) {
 		},
 		{
 			name:        "invalid headerslist",
-			headersList: ptr("==="),
+			headersList: new("==="),
 			wantErr:     newErrInvalid("invalid headers_list"),
+		},
+		{
+			name: "empty header name",
+			headers: []NameStringValuePair{
+				{
+					Name:  "",
+					Value: new("token"),
+				},
+			},
+			wantErr: newErrInvalid("invalid header: empty name"),
 		},
 	}
 	for _, tt := range tests {
@@ -1605,6 +1828,27 @@ func TestCreateHeadersConfig(t *testing.T) {
 			headersMap, err := createHeadersConfig(tt.headers, tt.headersList)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantHeaders, headersMap)
+		})
+	}
+}
+
+func TestCreateHeadersConfigErrorOmitsValues(t *testing.T) {
+	// Header values usually hold credentials, and the returned error is
+	// commonly logged.
+	for _, headersList := range []string{
+		"Authorization=Bearer s3cr3t",
+		"api-key=ok,Authorization=Basic s3cr3t",
+		"s3cr3t",
+		// A ':' instead of '=' puts the credential before the '='.
+		"Authorization: Basic s3cr3t==",
+		// An unescaped ',' in a value makes part of it look like a key.
+		"api-key=prefix,s3cr3t=bad value",
+	} {
+		t.Run(headersList, func(t *testing.T) {
+			_, err := createHeadersConfig(nil, &headersList)
+			require.ErrorIs(t, err, newErrInvalid("invalid headers_list"))
+			assert.EqualError(t, err, "invalid config: invalid headers_list")
+			assert.NotContains(t, err.Error(), "s3cr3t")
 		})
 	}
 }
@@ -1698,19 +1942,31 @@ func TestUnmarshalOTLPHttpExporter(t *testing.T) {
 			name:         "valid with exporter",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318"}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\n"),
-			wantExporter: OTLPHttpExporter{Endpoint: ptr("localhost:4318")},
+			wantExporter: OTLPHttpExporter{Endpoint: new("localhost:4318")},
 		},
 		{
-			name:       "missing required endpoint field",
-			jsonConfig: []byte(`{}`),
-			yamlConfig: []byte("{}"),
-			wantErrT:   newErrRequired(&OTLPHttpExporter{}, "endpoint"),
+			name:         "omitted endpoint",
+			jsonConfig:   []byte(`{}`),
+			yamlConfig:   []byte("{}"),
+			wantExporter: OTLPHttpExporter{Endpoint: nil},
+		},
+		{
+			name:         "null endpoint",
+			jsonConfig:   []byte(`{"endpoint": null}`),
+			yamlConfig:   []byte("endpoint: null"),
+			wantExporter: OTLPHttpExporter{Endpoint: nil},
+		},
+		{
+			name:         "empty endpoint",
+			jsonConfig:   []byte(`{"endpoint": ""}`),
+			yamlConfig:   []byte(`endpoint: ""`),
+			wantExporter: OTLPHttpExporter{Endpoint: new("")},
 		},
 		{
 			name:         "valid with zero timeout",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318", "timeout":0}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\ntimeout: 0"),
-			wantExporter: OTLPHttpExporter{Endpoint: ptr("localhost:4318"), Timeout: ptr(0)},
+			wantExporter: OTLPHttpExporter{Endpoint: new("localhost:4318"), Timeout: new(0)},
 		},
 		{
 			name:       "invalid data",
@@ -1751,19 +2007,31 @@ func TestUnmarshalOTLPGrpcExporter(t *testing.T) {
 			name:         "valid with exporter",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318"}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\n"),
-			wantExporter: OTLPGrpcExporter{Endpoint: ptr("localhost:4318")},
+			wantExporter: OTLPGrpcExporter{Endpoint: new("localhost:4318")},
 		},
 		{
-			name:       "missing required endpoint field",
-			jsonConfig: []byte(`{}`),
-			yamlConfig: []byte("{}"),
-			wantErrT:   newErrRequired(&OTLPGrpcExporter{}, "endpoint"),
+			name:         "omitted endpoint",
+			jsonConfig:   []byte(`{}`),
+			yamlConfig:   []byte("{}"),
+			wantExporter: OTLPGrpcExporter{Endpoint: nil},
+		},
+		{
+			name:         "null endpoint",
+			jsonConfig:   []byte(`{"endpoint": null}`),
+			yamlConfig:   []byte("endpoint: null"),
+			wantExporter: OTLPGrpcExporter{Endpoint: nil},
+		},
+		{
+			name:         "empty endpoint",
+			jsonConfig:   []byte(`{"endpoint": ""}`),
+			yamlConfig:   []byte(`endpoint: ""`),
+			wantExporter: OTLPGrpcExporter{Endpoint: new("")},
 		},
 		{
 			name:         "valid with zero timeout",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318", "timeout":0}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\ntimeout: 0"),
-			wantExporter: OTLPGrpcExporter{Endpoint: ptr("localhost:4318"), Timeout: ptr(0)},
+			wantExporter: OTLPGrpcExporter{Endpoint: new("localhost:4318"), Timeout: new(0)},
 		},
 		{
 			name:       "invalid data",
@@ -1804,19 +2072,31 @@ func TestUnmarshalOTLPHttpMetricExporter(t *testing.T) {
 			name:         "valid with exporter",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318"}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\n"),
-			wantExporter: OTLPHttpMetricExporter{Endpoint: ptr("localhost:4318")},
+			wantExporter: OTLPHttpMetricExporter{Endpoint: new("localhost:4318")},
 		},
 		{
-			name:       "missing required endpoint field",
-			jsonConfig: []byte(`{}`),
-			yamlConfig: []byte("{}"),
-			wantErrT:   newErrRequired(&OTLPHttpMetricExporter{}, "endpoint"),
+			name:         "omitted endpoint",
+			jsonConfig:   []byte(`{}`),
+			yamlConfig:   []byte("{}"),
+			wantExporter: OTLPHttpMetricExporter{Endpoint: nil},
+		},
+		{
+			name:         "null endpoint",
+			jsonConfig:   []byte(`{"endpoint": null}`),
+			yamlConfig:   []byte("endpoint: null"),
+			wantExporter: OTLPHttpMetricExporter{Endpoint: nil},
+		},
+		{
+			name:         "empty endpoint",
+			jsonConfig:   []byte(`{"endpoint": ""}`),
+			yamlConfig:   []byte(`endpoint: ""`),
+			wantExporter: OTLPHttpMetricExporter{Endpoint: new("")},
 		},
 		{
 			name:         "valid with zero timeout",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318", "timeout":0}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\ntimeout: 0"),
-			wantExporter: OTLPHttpMetricExporter{Endpoint: ptr("localhost:4318"), Timeout: ptr(0)},
+			wantExporter: OTLPHttpMetricExporter{Endpoint: new("localhost:4318"), Timeout: new(0)},
 		},
 		{
 			name:       "invalid data",
@@ -1857,19 +2137,31 @@ func TestUnmarshalOTLPGrpcMetricExporter(t *testing.T) {
 			name:         "valid with exporter",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318"}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\n"),
-			wantExporter: OTLPGrpcMetricExporter{Endpoint: ptr("localhost:4318")},
+			wantExporter: OTLPGrpcMetricExporter{Endpoint: new("localhost:4318")},
 		},
 		{
-			name:       "missing required endpoint field",
-			jsonConfig: []byte(`{}`),
-			yamlConfig: []byte("{}"),
-			wantErrT:   newErrRequired(&OTLPGrpcMetricExporter{}, "endpoint"),
+			name:         "omitted endpoint",
+			jsonConfig:   []byte(`{}`),
+			yamlConfig:   []byte("{}"),
+			wantExporter: OTLPGrpcMetricExporter{Endpoint: nil},
+		},
+		{
+			name:         "null endpoint",
+			jsonConfig:   []byte(`{"endpoint": null}`),
+			yamlConfig:   []byte("endpoint: null"),
+			wantExporter: OTLPGrpcMetricExporter{Endpoint: nil},
+		},
+		{
+			name:         "empty endpoint",
+			jsonConfig:   []byte(`{"endpoint": ""}`),
+			yamlConfig:   []byte(`endpoint: ""`),
+			wantExporter: OTLPGrpcMetricExporter{Endpoint: new("")},
 		},
 		{
 			name:         "valid with zero timeout",
 			jsonConfig:   []byte(`{"endpoint":"localhost:4318", "timeout":0}`),
 			yamlConfig:   []byte("endpoint: localhost:4318\ntimeout: 0"),
-			wantExporter: OTLPGrpcMetricExporter{Endpoint: ptr("localhost:4318"), Timeout: ptr(0)},
+			wantExporter: OTLPGrpcMetricExporter{Endpoint: new("localhost:4318"), Timeout: new(0)},
 		},
 		{
 			name:       "invalid data",
@@ -1931,7 +2223,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: "test-val",
-				Type:  ptr(AttributeTypeString),
+				Type:  new(AttributeTypeString),
 			},
 		},
 		{
@@ -1941,7 +2233,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: []any{"test-val", "test-val-2"},
-				Type:  ptr(AttributeTypeStringArray),
+				Type:  new(AttributeTypeStringArray),
 			},
 		},
 		{
@@ -1951,7 +2243,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: true,
-				Type:  ptr(AttributeTypeBool),
+				Type:  new(AttributeTypeBool),
 			},
 		},
 		{
@@ -1961,7 +2253,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: []any{"test-val", "test-val-2"},
-				Type:  ptr(AttributeTypeStringArray),
+				Type:  new(AttributeTypeStringArray),
 			},
 		},
 		{
@@ -1971,7 +2263,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: int(1),
-				Type:  ptr(AttributeTypeInt),
+				Type:  new(AttributeTypeInt),
 			},
 		},
 		{
@@ -1981,7 +2273,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: []any{1, 2},
-				Type:  ptr(AttributeTypeIntArray),
+				Type:  new(AttributeTypeIntArray),
 			},
 		},
 		{
@@ -1991,7 +2283,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: float64(1),
-				Type:  ptr(AttributeTypeDouble),
+				Type:  new(AttributeTypeDouble),
 			},
 		},
 		{
@@ -2001,7 +2293,7 @@ func TestUnmarshalAttributeNameValueType(t *testing.T) {
 			wantAttributeNameValue: AttributeNameValue{
 				Name:  "test",
 				Value: []any{float64(1), float64(2)},
-				Type:  ptr(AttributeTypeDoubleArray),
+				Type:  new(AttributeTypeDoubleArray),
 			},
 		},
 		{
@@ -2063,7 +2355,7 @@ func TestUnmarshalNameStringValuePairType(t *testing.T) {
 			yamlConfig: []byte("name: test\nvalue: test-val\ntype: string\n"),
 			wantNameStringValuePair: NameStringValuePair{
 				Name:  "test",
-				Value: ptr("test-val"),
+				Value: new("test-val"),
 			},
 		},
 		{
@@ -2284,11 +2576,14 @@ func TestUnmarshalResourceJson(t *testing.T) {
 	}{
 		{
 			name:       "valid with all detectors",
-			jsonConfig: []byte(`{"detection/development": {"detectors": [{"gcp": null},{"aws.ecs": null},{"aws.eks": null},{"azure.vm": null},{"container": null},{"host": null},{"process": null},{"service": null}]}}`),
-			yamlConfig: []byte("detection/development:\n  detectors:\n    - gcp:\n    - aws.ecs:\n    - aws.eks:\n    - azure.vm:\n    - container:\n    - host:\n    - process:\n    - service:"),
+			jsonConfig: []byte(`{"detection/development": {"detectors": [{"aws.ec2": null},{"gcp": null},{"aws.ecs": null},{"aws.eks": null},{"aws.lambda": null},{"azure.vm": null},{"container": null},{"host": null},{"process": null},{"service": null}]}}`),
+			yamlConfig: []byte("detection/development:\n  detectors:\n    - aws.ec2:\n    - gcp:\n    - aws.ecs:\n    - aws.eks:\n    - aws.lambda:\n    - azure.vm:\n    - container:\n    - host:\n    - process:\n    - service:"),
 			wantResource: Resource{
 				DetectionDevelopment: &ExperimentalResourceDetection{
 					Detectors: []ExperimentalResourceDetector{
+						{
+							AWSEC2: ExperimentalAWSEC2ResourceDetector{},
+						},
 						{
 							GCP: ExperimentalGCPResourceDetector{},
 						},
@@ -2297,6 +2592,9 @@ func TestUnmarshalResourceJson(t *testing.T) {
 						},
 						{
 							AWSEKS: ExperimentalAWSEKSResourceDetector{},
+						},
+						{
+							AWSLambda: ExperimentalAWSLambdaResourceDetector{},
 						},
 						{
 							AzureVM: ExperimentalAzureVMResourceDetector{},
@@ -2319,11 +2617,15 @@ func TestUnmarshalResourceJson(t *testing.T) {
 		},
 		{
 			name:       "valid non-nil with all detectors",
-			jsonConfig: []byte(`{"detection/development": {"detectors": [{"gcp": {}},{"aws.ecs": {}},{"aws.eks": {}},{"azure.vm": {}},{"container": {}},{"host": {}},{"process": {}},{"service": {}}]}}`),
-			yamlConfig: []byte("detection/development:\n  detectors:\n    - gcp: {}\n    - aws.ecs: {}\n    - aws.eks: {}\n    - azure.vm: {}\n    - container: {}\n    - host: {}\n    - process: {}\n    - service: {}"),
+			jsonConfig: []byte(`{"detection/development": {"detectors": [{"aws.ec2": {}},{"gcp": {}},{"aws.ecs": {}},{"aws.eks": {}},{"aws.lambda": {}},{"azure.vm": {}},{"container": {}},{"host": {}},{"process": {}},{"service": {}}]}}`),
+			yamlConfig: []byte("detection/development:\n  detectors:\n    - aws.ec2: {}\n    - gcp: {}\n    - aws.ecs: {}\n    - aws.eks: {}\n    - aws.lambda: {}\n    - azure.vm: {}\n    - container: {}\n    - host: {}\n    - process: {}\n    - service: {}"),
+
 			wantResource: Resource{
 				DetectionDevelopment: &ExperimentalResourceDetection{
 					Detectors: []ExperimentalResourceDetector{
+						{
+							AWSEC2: ExperimentalAWSEC2ResourceDetector{},
+						},
 						{
 							GCP: ExperimentalGCPResourceDetector{},
 						},
@@ -2332,6 +2634,9 @@ func TestUnmarshalResourceJson(t *testing.T) {
 						},
 						{
 							AWSEKS: ExperimentalAWSEKSResourceDetector{},
+						},
+						{
+							AWSLambda: ExperimentalAWSLambdaResourceDetector{},
 						},
 						{
 							AzureVM: ExperimentalAzureVMResourceDetector{},
@@ -2351,6 +2656,19 @@ func TestUnmarshalResourceJson(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name:       "invalid aws ec2 detector",
+			jsonConfig: []byte(`{"detection/development": {"detectors": [{"aws.ec2": 1}]}}`),
+			yamlConfig: []byte("detection/development:\n  detectors:\n    - aws.ec2: 1"),
+			wantResource: Resource{
+				DetectionDevelopment: &ExperimentalResourceDetection{
+					Detectors: []ExperimentalResourceDetector{
+						{},
+					},
+				},
+			},
+			wantErrT: newErrUnmarshal(&ExperimentalResourceDetector{}),
 		},
 		{
 			name:       "invalid gcp detector",
@@ -2382,6 +2700,19 @@ func TestUnmarshalResourceJson(t *testing.T) {
 			name:       "invalid aws eks detector",
 			jsonConfig: []byte(`{"detection/development": {"detectors": [{"aws.eks": 1}]}}`),
 			yamlConfig: []byte("detection/development:\n  detectors:\n    - aws.eks: 1"),
+			wantResource: Resource{
+				DetectionDevelopment: &ExperimentalResourceDetection{
+					Detectors: []ExperimentalResourceDetector{
+						{},
+					},
+				},
+			},
+			wantErrT: newErrUnmarshal(&ExperimentalResourceDetector{}),
+		},
+		{
+			name:       "invalid aws lambda detector",
+			jsonConfig: []byte(`{"detection/development": {"detectors": [{"aws.lambda": 1}]}}`),
+			yamlConfig: []byte("detection/development:\n  detectors:\n    - aws.lambda: 1"),
 			wantResource: Resource{
 				DetectionDevelopment: &ExperimentalResourceDetection{
 					Detectors: []ExperimentalResourceDetector{
@@ -2469,4 +2800,338 @@ func TestUnmarshalResourceJson(t *testing.T) {
 			assert.Equal(t, tt.wantResource, r)
 		})
 	}
+}
+
+func TestUnmarshalCustomSpanExporter(t *testing.T) {
+	want := SpanExporter{
+		AdditionalProperties: map[string]any{
+			"custom": map[string]any{
+				"endpoint": "http://localhost:4318",
+			},
+		},
+	}
+
+	jsonConfig := []byte(`{"custom":{"endpoint":"http://localhost:4318"}}`)
+	yamlConfig := []byte("custom:\n  endpoint: http://localhost:4318\n")
+
+	var fromJSON SpanExporter
+	if err := json.Unmarshal(jsonConfig, &fromJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromJSON) {
+		t.Fatalf("JSON: got %#v, want %#v", fromJSON, want)
+	}
+
+	var fromYAML SpanExporter
+	if err := yaml.Unmarshal(yamlConfig, &fromYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromYAML) {
+		t.Fatalf("YAML: got %#v, want %#v", fromYAML, want)
+	}
+
+	mergedYAML := []byte(
+		"<<: {custom: {endpoint: http://localhost:4318}}\n",
+	)
+
+	var fromMergedYAML SpanExporter
+	if err := yaml.Unmarshal(mergedYAML, &fromMergedYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromMergedYAML) {
+		t.Fatalf("merged YAML: got %#v, want %#v", fromMergedYAML, want)
+	}
+}
+
+func TestUnmarshalCustomLogRecordExporter(t *testing.T) {
+	want := LogRecordExporter{
+		AdditionalProperties: map[string]any{
+			"custom": map[string]any{
+				"endpoint": "http://localhost:4318",
+			},
+		},
+	}
+
+	jsonConfig := []byte(`{"custom":{"endpoint":"http://localhost:4318"}}`)
+	yamlConfig := []byte("custom:\n  endpoint: http://localhost:4318\n")
+
+	var fromJSON LogRecordExporter
+	if err := json.Unmarshal(jsonConfig, &fromJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromJSON) {
+		t.Fatalf("JSON: got %#v, want %#v", fromJSON, want)
+	}
+
+	var fromYAML LogRecordExporter
+	if err := yaml.Unmarshal(yamlConfig, &fromYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromYAML) {
+		t.Fatalf("YAML: got %#v, want %#v", fromYAML, want)
+	}
+
+	mergedYAML := []byte(
+		"<<: {custom: {endpoint: http://localhost:4318}}\n",
+	)
+
+	var fromMergedYAML LogRecordExporter
+	if err := yaml.Unmarshal(mergedYAML, &fromMergedYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromMergedYAML) {
+		t.Fatalf("merged YAML: got %#v, want %#v", fromMergedYAML, want)
+	}
+}
+
+func TestUnmarshalCustomTextMapPropagator(t *testing.T) {
+	want := TextMapPropagator{
+		AdditionalProperties: map[string]any{
+			"custom": map[string]any{
+				"header": "x-trace-id",
+			},
+		},
+	}
+
+	jsonConfig := []byte(`{"custom":{"header":"x-trace-id"}}`)
+	yamlConfig := []byte("custom:\n  header: x-trace-id\n")
+
+	var fromJSON TextMapPropagator
+	if err := json.Unmarshal(jsonConfig, &fromJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromJSON) {
+		t.Fatalf("JSON: got %#v, want %#v", fromJSON, want)
+	}
+
+	var fromYAML TextMapPropagator
+	if err := yaml.Unmarshal(yamlConfig, &fromYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromYAML) {
+		t.Fatalf("YAML: got %#v, want %#v", fromYAML, want)
+	}
+
+	mergedYAML := []byte(
+		"<<: {custom: {header: x-trace-id}}\n",
+	)
+
+	var fromMergedYAML TextMapPropagator
+	if err := yaml.Unmarshal(mergedYAML, &fromMergedYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, fromMergedYAML) {
+		t.Fatalf("merged YAML: got %#v, want %#v", fromMergedYAML, want)
+	}
+}
+
+func TestAdditionalPropertiesPreserved(t *testing.T) {
+	tests := []struct {
+		name          string
+		jsonConfig    string
+		yamlConfig    string
+		unmarshalJSON func() (map[string]any, error)
+		unmarshalYAML func() (map[string]any, error)
+	}{
+		{
+			name:       "PushMetricExporter",
+			jsonConfig: `{"otlp_file/development":{"path":"/tmp/metrics.json"},"custom_component":{"enabled":true}}`,
+			yamlConfig: "otlp_file/development:\n  path: /tmp/metrics.json\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v PushMetricExporter
+				err := json.Unmarshal([]byte(`{"otlp_file/development":{"path":"/tmp/metrics.json"},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v PushMetricExporter
+				err := yaml.Unmarshal([]byte("otlp_file/development:\n  path: /tmp/metrics.json\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+		{
+			name:       "PullMetricExporter",
+			jsonConfig: `{"prometheus/development":{},"custom_component":{"enabled":true}}`,
+			yamlConfig: "prometheus/development: {}\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v PullMetricExporter
+				err := json.Unmarshal([]byte(`{"prometheus/development":{},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v PullMetricExporter
+				err := yaml.Unmarshal([]byte("prometheus/development: {}\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+		{
+			name:       "SpanProcessor",
+			jsonConfig: `{"simple":{"exporter":{"console":{}}},"custom_component":{"enabled":true}}`,
+			yamlConfig: "simple:\n  exporter:\n    console: {}\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v SpanProcessor
+				err := json.Unmarshal([]byte(`{"simple":{"exporter":{"console":{}}},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v SpanProcessor
+				err := yaml.Unmarshal([]byte("simple:\n  exporter:\n    console: {}\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+		{
+			name:       "LogRecordProcessor",
+			jsonConfig: `{"simple":{"exporter":{"console":{}}},"custom_component":{"enabled":true}}`,
+			yamlConfig: "simple:\n  exporter:\n    console: {}\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v LogRecordProcessor
+				err := json.Unmarshal([]byte(`{"simple":{"exporter":{"console":{}}},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v LogRecordProcessor
+				err := yaml.Unmarshal([]byte("simple:\n  exporter:\n    console: {}\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+		{
+			name:       "Sampler",
+			jsonConfig: `{"always_on":{},"custom_component":{"enabled":true}}`,
+			yamlConfig: "always_on: {}\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v Sampler
+				err := json.Unmarshal([]byte(`{"always_on":{},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v Sampler
+				err := yaml.Unmarshal([]byte("always_on: {}\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+		{
+			name:       "ExperimentalResourceDetector",
+			jsonConfig: `{"host":{},"custom_component":{"enabled":true}}`,
+			yamlConfig: "host: {}\ncustom_component:\n  enabled: true\n",
+			unmarshalJSON: func() (map[string]any, error) {
+				var v ExperimentalResourceDetector
+				err := json.Unmarshal([]byte(`{"host":{},"custom_component":{"enabled":true}}`), &v)
+				return v.AdditionalProperties, err
+			},
+			unmarshalYAML: func() (map[string]any, error) {
+				var v ExperimentalResourceDetector
+				err := yaml.Unmarshal([]byte("host: {}\ncustom_component:\n  enabled: true\n"), &v)
+				return v.AdditionalProperties, err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/JSON", func(t *testing.T) {
+			got, err := tt.unmarshalJSON()
+			require.NoError(t, err)
+			require.Contains(t, got, "custom_component")
+			assert.Equal(t, map[string]any{"enabled": true}, got["custom_component"])
+			assert.NotContains(t, got, "otlp_file/development")
+			assert.NotContains(t, got, "prometheus/development")
+			assert.NotContains(t, got, "simple")
+			assert.NotContains(t, got, "always_on")
+			assert.NotContains(t, got, "host")
+		})
+
+		t.Run(tt.name+"/YAML", func(t *testing.T) {
+			got, err := tt.unmarshalYAML()
+			require.NoError(t, err)
+			require.Contains(t, got, "custom_component")
+			assert.Equal(t, map[string]any{"enabled": true}, got["custom_component"])
+			assert.NotContains(t, got, "otlp_file/development")
+			assert.NotContains(t, got, "prometheus/development")
+			assert.NotContains(t, got, "simple")
+			assert.NotContains(t, got, "always_on")
+			assert.NotContains(t, got, "host")
+		})
+	}
+}
+
+func TestParseYAMLRejectsNullResourceAttributeAliasesAndMerges(t *testing.T) {
+	inputs := map[string]string{
+		"aliased resource": `file_format: "0.3"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource: *resource_defaults
+`,
+		"aliased attribute list": `file_format: "0.3"
+null_attributes: &null_attributes
+  - null
+resource:
+  attributes: *null_attributes
+`,
+		"non-string resource key": `file_format: "0.3"
+resource:
+  1: ignored
+  attributes:
+    - null
+`,
+		"merged attributes": `file_format: "1.0"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource:
+  <<: *resource_defaults
+`,
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(input))
+			require.ErrorContains(t, err, "null attribute is invalid")
+		})
+	}
+}
+
+func TestParseYAMLAllowsExplicitAttributesToOverrideMerge(t *testing.T) {
+	input := `file_format: "1.0"
+resource_defaults: &resource_defaults
+  attributes:
+    - null
+resource:
+  <<: *resource_defaults
+  attributes:
+    - name: service.name
+      value: demo
+`
+	_, err := ParseYAML([]byte(input))
+	require.NoError(t, err)
+}
+
+func TestParseYAMLAllowsEmptyResourceAttributes(t *testing.T) {
+	inputs := map[string]string{
+		"omitted": `file_format: "1.0"
+resource: {}
+`,
+		"empty list": `file_format: "1.0"
+resource:
+  attributes: []
+`,
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(input))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestUnmarshalJSONRejectsNullResourceAttribute(t *testing.T) {
+	input := `{
+        "file_format": "1.0",
+        "resource": {
+            "attributes": [null]
+        }
+    }`
+
+	var cfg OpenTelemetryConfiguration
+	err := json.Unmarshal([]byte(input), &cfg)
+	require.ErrorContains(t, err, "name")
 }

@@ -5,7 +5,6 @@ package otelconf
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 
@@ -152,25 +151,32 @@ func newErrInvalid(id string) error {
 	return &errInvalid{Identifier: id}
 }
 
-// unmarshalSamplerTypes handles always_on and always_off sampler unmarshaling.
+// unmarshalSamplerTypes handles built-in sampler unmarshaling.
 func unmarshalSamplerTypes(raw map[string]any, plain *Sampler) {
-	// always_on can be nil, must check and set here
 	if _, ok := raw["always_on"]; ok {
 		plain.AlwaysOn = AlwaysOnSampler{}
 	}
-	// always_off can be nil, must check and set here
 	if _, ok := raw["always_off"]; ok {
 		plain.AlwaysOff = AlwaysOffSampler{}
+	}
+
+	delete(raw, "always_on")
+	delete(raw, "always_off")
+	delete(raw, "parent_based")
+	delete(raw, "trace_id_ratio_based")
+
+	if len(raw) > 0 {
+		plain.AdditionalProperties = raw
 	}
 }
 
 // unmarshalMetricProducer handles opencensus metric producer unmarshaling.
 func unmarshalMetricProducer(raw map[string]any, plain *MetricProducer) {
-	// opencensus can be nil, must check and set here
 	if v, ok := raw["opencensus"]; ok && v == nil {
 		delete(raw, "opencensus")
 		plain.Opencensus = OpenCensusMetricProducer{}
 	}
+
 	if len(raw) > 0 {
 		plain.AdditionalProperties = raw
 	}
@@ -273,10 +279,6 @@ func validateSpanLimits(plain *SpanLimits) error {
 	return nil
 }
 
-func ptr[T any](v T) *T {
-	return &v
-}
-
 // validateOTLPHTTPEncoding validates the encoding configuration.
 // The Go SDK only supports protobuf encoding for OTLP HTTP exporters.
 func validateOTLPHTTPEncoding(encoding *OTLPHttpEncoding) error {
@@ -293,7 +295,9 @@ func createHeadersConfig(headers []NameStringValuePair, headersList *string) (ma
 		// Parsing follows https://github.com/open-telemetry/opentelemetry-configuration/blob/568e5080816d40d75792eb754fc96bde09654159/schema/type_descriptions.yaml#L584.
 		headerslist, err := baggage.Parse(*headersList)
 		if err != nil {
-			return nil, errors.Join(newErrInvalid("invalid headers_list"), err)
+			// Do not wrap err: it quotes the offending list member, and
+			// header values are often credentials.
+			return nil, newErrInvalid("invalid headers_list")
 		}
 		for _, kv := range headerslist.Members() {
 			result[kv.Key()] = kv.Value()
@@ -302,6 +306,9 @@ func createHeadersConfig(headers []NameStringValuePair, headersList *string) (ma
 	// Headers take precedence over HeadersList, so this has to be after HeadersList is processed.
 	for _, kv := range headers {
 		if kv.Value != nil {
+			if kv.Name == "" {
+				return nil, newErrInvalid("invalid header: empty name")
+			}
 			result[kv.Name] = *kv.Value
 		}
 	}
