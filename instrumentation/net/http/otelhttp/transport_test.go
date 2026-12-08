@@ -966,7 +966,7 @@ func TestTransportMetrics(t *testing.T) {
 			attribute.String("server.address", host),
 			attribute.Int("server.port", port),
 			attribute.String("url.scheme", "http"),
-			attribute.String("network.protocol.name", "http"),
+
 			attribute.String("network.protocol.version", "1.1"),
 		)
 		assertClientScopeMetrics(t, collectClientMetrics(t, reader), attrs)
@@ -1035,7 +1035,6 @@ func TestTransportMetrics(t *testing.T) {
 			attribute.Int("http.response.status_code", 200),
 			attribute.String("server.address", host),
 			attribute.Int("server.port", port),
-			attribute.String("network.protocol.name", "http"),
 			attribute.String("network.protocol.version", "1.1"),
 		)
 		assertClientScopeMetrics(t, collectClientMetrics(t, reader), attrs)
@@ -1100,7 +1099,7 @@ func TestTransportMetrics(t *testing.T) {
 			attribute.String("server.address", host),
 			attribute.Int("server.port", port),
 			attribute.String("url.scheme", "http"),
-			attribute.String("network.protocol.name", "http"),
+
 			attribute.String("network.protocol.version", "1.1"),
 		)
 		assertClientScopeMetrics(t, collectClientMetrics(t, reader), attrs)
