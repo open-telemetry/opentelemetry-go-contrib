@@ -11,9 +11,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -67,42 +69,30 @@ func newHTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 
 	// Register handlers.
-	mux.HandleFunc("/rolldice", handleRolldice)
+	mux.HandleFunc("GET /rolldice", handleRolldice)
+	mux.HandleFunc("POST /rolldice", handleRolldice)
+	mux.HandleFunc("/rolldice", methodNotAllowed("GET, HEAD, POST"))
+	mux.HandleFunc("GET /fail", handleFail)
+	mux.HandleFunc("/fail", methodNotAllowed("GET, HEAD"))
 	return mux
 }
 
+func methodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", allow)
+		writeClientError(w, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
+	}
+}
+
 func handleRolldice(w http.ResponseWriter, r *http.Request) {
-	// Parse query parameters.
-	rollsParam := r.URL.Query().Get("rolls")
+	rolls, valid := parseRolls(r.URL.RawQuery)
+	if !valid {
+		writeClientError(w, http.StatusBadRequest, "Parameter rolls must be an integer from 1 to 1000")
+		return
+	}
+
+	results := rolldice(rolls)
 	player := r.URL.Query().Get("player")
-
-	// Default rolls = 1 if not defined.
-	if rollsParam == "" {
-		rollsParam = "1"
-	}
-
-	// Check if rolls is a number.
-	rolls, err := strconv.Atoi(rollsParam)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		msg := "Parameter rolls must be a positive integer"
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "error",
-			"message": msg,
-		})
-		log.Printf("WARN: %s", msg)
-		return
-	}
-
-	results, err := rolldice(rolls)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		log.Printf("ERROR: %v", err)
-		return
-	}
-
 	if player == "" {
 		log.Printf("DEBUG: anonymous player rolled %v", results)
 	} else {
@@ -111,13 +101,55 @@ func handleRolldice(w http.ResponseWriter, r *http.Request) {
 	log.Printf("INFO: %s %s -> 200 OK", strconv.Quote(r.Method), strconv.Quote(r.URL.String()))
 
 	if len(results) == 1 {
-		writeJSON(w, results[0])
+		writeJSON(w, http.StatusOK, results[0])
 	} else {
-		writeJSON(w, results)
+		writeJSON(w, http.StatusOK, results)
 	}
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+// Inspect the raw pairs so a malformed rolls value cannot be mistaken for an omitted count.
+func parseRolls(rawQuery string) (int, bool) {
+	var rawRolls string
+	found := false
+	for param := range strings.SplitSeq(rawQuery, "&") {
+		rawKey, rawValue, _ := strings.Cut(param, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil || key != "rolls" {
+			continue
+		}
+		if found {
+			return 0, false
+		}
+		rawRolls = rawValue
+		found = true
+	}
+	if !found {
+		return 1, true
+	}
+
+	value, err := url.QueryUnescape(rawRolls)
+	if err != nil {
+		return 0, false
+	}
+	rolls, err := strconv.ParseUint(value, 10, 16)
+	return int(rolls), err == nil && rolls >= 1 && rolls <= 1000
+}
+
+func handleFail(w http.ResponseWriter, _ *http.Request) {
+	err := simulateFailure()
+	log.Printf("ERROR: %v", err)
+	w.WriteHeader(http.StatusInternalServerError)
+}
+
+func writeClientError(w http.ResponseWriter, status int, message string) {
+	log.Printf("WARN: %s", message)
+	writeJSON(w, status, map[string]string{
+		"status":  "error",
+		"message": message,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -126,6 +158,6 @@ func writeJSON(w http.ResponseWriter, v any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
