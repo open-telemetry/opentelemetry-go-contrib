@@ -74,6 +74,12 @@ func TestServerAddrAttrsFromTarget(t *testing.T) {
 		{"dns with authority", "dns://ns.example.com/example.com:443", "dns://ns.example.com/example.com:443", []attribute.KeyValue{addr("example.com"), port(443)}},
 		{"dns portless", "example.com", "dns:///example.com", []attribute.KeyValue{addr("example.com")}},
 		{"dns named port", "svc:https", "dns:///svc:https", []attribute.KeyValue{addr("svc")}},
+		// server.port is recorded only for ports 1-65535; gRPC accepts other
+		// values and fails at dial time.
+		{"dns port 65535", "dns:///example.com:65535", "dns:///example.com:65535", []attribute.KeyValue{addr("example.com"), port(65535)}},
+		{"dns port 0", "dns:///example.com:0", "dns:///example.com:0", []attribute.KeyValue{addr("example.com")}},
+		{"dns negative port", "dns:///example.com:-1", "dns:///example.com:-1", []attribute.KeyValue{addr("example.com")}},
+		{"dns port above range", "dns:///example.com:65536", "dns:///example.com:65536", []attribute.KeyValue{addr("example.com")}},
 		{"dns ipv6", "[::1]:8080", "dns:///[::1]:8080", []attribute.KeyValue{addr("::1"), port(8080)}},
 		{"dns bare ipv6", "::1", "dns:///::1", []attribute.KeyValue{addr("::1")}},
 		{"dns bracketed ipv6 portless", "dns:///[::1]", "dns:///[::1]", []attribute.KeyValue{addr("::1")}},

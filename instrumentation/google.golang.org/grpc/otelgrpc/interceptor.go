@@ -141,10 +141,12 @@ func hostPortAttrs(ep string) []attribute.KeyValue {
 		if h == "" || pStr == "" {
 			return nil
 		}
-		if p, err := strconv.Atoi(pStr); err == nil {
-			return []attribute.KeyValue{semconv.ServerAddress(h), semconv.ServerPort(p)}
+		// Only ports 1-65535 are server ports, as in parseAuthority. gRPC
+		// accepts other values ("-1", "65536", "0") and fails at dial time;
+		// named ports such as "https" are not a server.port value either.
+		if p, err := strconv.ParseUint(pStr, 10, 16); err == nil && p > 0 {
+			return []attribute.KeyValue{semconv.ServerAddress(h), semconv.ServerPort(int(p))}
 		}
-		// Named ports such as "https" are not a server.port value.
 		return []attribute.KeyValue{semconv.ServerAddress(h)}
 	}
 	// No port: a host name or a bracketed IPv6 address ("[::1]").

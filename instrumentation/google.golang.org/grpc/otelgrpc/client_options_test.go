@@ -341,6 +341,7 @@ func TestNewClientOptionsServerAddressFromTarget(t *testing.T) {
 		{name: "dns portless", target: "myservice.example", wantAddr: "myservice.example"},
 		{name: "dns with authority", target: "dns://8.8.8.8/grpc.io:50051", wantAddr: "grpc.io", wantPort: 50051},
 		{name: "dns empty host", target: "dns:///:443", wantAddr: "dns:///:443"},
+		{name: "dns port above range", target: "dns:///myservice.example:65536", wantAddr: "myservice.example"},
 		{name: "dns bracketed ipv6 portless", target: "dns:///[::1]", wantAddr: "::1"},
 		{name: "dns ipv6 zone", target: "dns:///fe80::1%25lo", wantAddr: "fe80::1%lo"},
 		{name: "dns bracketed ipv6 zone portless", target: "dns:///[fe80::1%25lo]", wantAddr: "fe80::1%lo"},
