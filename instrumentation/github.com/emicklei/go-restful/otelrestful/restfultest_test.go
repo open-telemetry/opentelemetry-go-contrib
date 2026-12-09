@@ -403,6 +403,8 @@ func TestSpanStatus(t *testing.T) {
 }
 
 func TestClientDisconnect(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.server.request.body.size,http.server.response.body.size")
+
 	sr := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	reader := sdkmetric.NewManualReader()
@@ -468,6 +470,7 @@ func TestClientDisconnect(t *testing.T) {
 	rm := metricdata.ResourceMetrics{}
 	require.NoError(t, reader.Collect(t.Context(), &rm))
 	require.Len(t, rm.ScopeMetrics, 1)
+	require.Len(t, rm.ScopeMetrics[0].Metrics, 3)
 	for _, m := range rm.ScopeMetrics[0].Metrics {
 		switch data := m.Data.(type) {
 		case metricdata.Histogram[float64]:
@@ -761,9 +764,13 @@ func TestMultipartFormTempFileCleanupOnPanic(t *testing.T) {
 }
 
 func TestMetrics(t *testing.T) {
+	const bothBodySizeMetrics = "http.server.request.body.size,http.server.response.body.size"
+
 	tests := []struct {
 		name               string
 		useGlobalProvider  bool
+		optInEnv           string
+		setOptInEnv        bool
 		method             string
 		target             string
 		reqBody            string
@@ -778,7 +785,74 @@ func TestMetrics(t *testing.T) {
 		wantRespBodyBytes  int64
 	}{
 		{
-			name:               "default records request and response body size metrics",
+			name:               "default unset omits body size metrics",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: false,
+		},
+		{
+			name:               "empty env omits body size metrics",
+			setOptInEnv:        true,
+			optInEnv:           "",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: false,
+		},
+		{
+			name:               "unknown env values omit body size metrics",
+			setOptInEnv:        true,
+			optInEnv:           "other,http.client.request.body.size",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: false,
+		},
+		{
+			name:               "request body size only",
+			setOptInEnv:        true,
+			optInEnv:           "http.server.request.body.size",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  true,
+			wantRespBodyMetric: false,
+			wantReqBodyBytes:   5,
+		},
+		{
+			name:               "response body size only",
+			setOptInEnv:        true,
+			optInEnv:           "http.server.response.body.size",
+			method:             http.MethodPost,
+			target:             "/users/123",
+			reqBody:            "hello",
+			respStatus:         http.StatusOK,
+			respBody:           "world!!",
+			wantRouteAttr:      "/users/{id}",
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: true,
+			wantRespBodyBytes:  7,
+		},
+		{
+			name:               "matched route with both body size metrics enabled",
+			setOptInEnv:        true,
+			optInEnv:           bothBodySizeMetrics,
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "hello",
@@ -791,7 +865,9 @@ func TestMetrics(t *testing.T) {
 			wantRespBodyBytes:  7,
 		},
 		{
-			name:               "matched route with request and response bodies",
+			name:               "whitespace-padded comma-separated list with unknown entry enables body size metrics",
+			setOptInEnv:        true,
+			optInEnv:           " other , http.server.request.body.size , http.server.response.body.size ",
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "hello",
@@ -811,13 +887,13 @@ func TestMetrics(t *testing.T) {
 			respStatus:         http.StatusOK,
 			respBody:           "ok",
 			wantRouteAttr:      "/users/{id}",
-			wantReqBodyMetric:  true,
-			wantRespBodyMetric: true,
-			wantReqBodyBytes:   0,
-			wantRespBodyBytes:  2,
+			wantReqBodyMetric:  false,
+			wantRespBodyMetric: false,
 		},
 		{
 			name:               "unmatched 404 route omits http.route",
+			setOptInEnv:        true,
+			optInEnv:           bothBodySizeMetrics,
 			method:             http.MethodGet,
 			target:             "/users/123/unknown",
 			respStatus:         http.StatusNotFound,
@@ -829,6 +905,8 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "unknown request content length (-1) omits request body size metric",
+			setOptInEnv:        true,
+			optInEnv:           bothBodySizeMetrics,
 			method:             http.MethodPost,
 			target:             "/users/123",
 			reqBody:            "chunked",
@@ -842,6 +920,8 @@ func TestMetrics(t *testing.T) {
 		},
 		{
 			name:               "500 status records error.type attribute",
+			setOptInEnv:        true,
+			optInEnv:           bothBodySizeMetrics,
 			method:             http.MethodGet,
 			target:             "/users/500",
 			respStatus:         http.StatusInternalServerError,
@@ -857,6 +937,11 @@ func TestMetrics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.optInEnv)
+			if !tt.setOptInEnv {
+				require.NoError(t, os.Unsetenv("OTEL_GO_X_HTTP_METRICS_OPTIN"))
+			}
+
 			reader := sdkmetric.NewManualReader()
 			meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
@@ -890,6 +975,17 @@ func TestMetrics(t *testing.T) {
 			container.Filter(otelrestful.OTelFilter("foobar", opts...))
 			container.Add(ws)
 
+			// Verify OTEL_GO_X_HTTP_METRICS_OPTIN is evaluated when OTelFilter is
+			// constructed rather than per request.
+			var flipped []string
+			if !strings.Contains(tt.optInEnv, "http.server.request.body.size") {
+				flipped = append(flipped, "http.server.request.body.size")
+			}
+			if !strings.Contains(tt.optInEnv, "http.server.response.body.size") {
+				flipped = append(flipped, "http.server.response.body.size")
+			}
+			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", strings.Join(flipped, ","))
+
 			r := httptest.NewRequestWithContext(t.Context(), tt.method, tt.target, strings.NewReader(tt.reqBody))
 			if tt.unknownReqSize {
 				r.ContentLength = -1
@@ -904,6 +1000,7 @@ func TestMetrics(t *testing.T) {
 			sm := rm.ScopeMetrics[0]
 			assert.Equal(t, otelrestful.ScopeName, sm.Scope.Name)
 			assert.Equal(t, otelrestful.Version, sm.Scope.Version)
+			assert.Equal(t, otelsemconv.SchemaURL, sm.Scope.SchemaURL)
 
 			attrs := []attribute.KeyValue{
 				attribute.String("http.request.method", tt.method),
@@ -997,6 +1094,9 @@ func assertSpan(t *testing.T, span sdktrace.ReadOnlySpan, name string, attrs ...
 
 	assert.Equal(t, name, span.Name())
 	assert.Equal(t, oteltrace.SpanKindServer, span.SpanKind())
+	assert.Equal(t, otelrestful.ScopeName, span.InstrumentationScope().Name)
+	assert.Equal(t, otelrestful.Version, span.InstrumentationScope().Version)
+	assert.Equal(t, otelsemconv.SchemaURL, span.InstrumentationScope().SchemaURL)
 
 	gotA := span.Attributes()
 	for _, a := range attrs {
