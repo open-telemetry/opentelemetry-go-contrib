@@ -177,20 +177,30 @@ func unixSocketName(scheme, target string) string {
 	return name
 }
 
-// serverAddrAttrs returns the server address attributes for the hostport.
-func serverAddrAttrs(hostport string) []attribute.KeyValue {
+// parseServerAddr splits hostport into server address and numeric port.
+// When hostport has no valid host:port pair or a non-numeric port, hasPort is
+// false and addr holds the best-effort address string.
+func parseServerAddr(hostport string) (addr string, port int, hasPort bool) {
 	h, pStr, err := net.SplitHostPort(hostport)
 	if err != nil {
-		// The server.address attribute is required.
-		return []attribute.KeyValue{semconv.ServerAddress(hostport)}
+		return hostport, 0, false
 	}
 	p, err := strconv.Atoi(pStr)
 	if err != nil {
-		return []attribute.KeyValue{semconv.ServerAddress(h)}
+		return h, 0, false
+	}
+	return h, p, true
+}
+
+// serverAddrAttrs returns the server address attributes for the hostport.
+func serverAddrAttrs(hostport string) []attribute.KeyValue {
+	addr, port, hasPort := parseServerAddr(hostport)
+	if !hasPort {
+		return []attribute.KeyValue{semconv.ServerAddress(addr)}
 	}
 	return []attribute.KeyValue{
-		semconv.ServerAddress(h),
-		semconv.ServerPort(p),
+		semconv.ServerAddress(addr),
+		semconv.ServerPort(port),
 	}
 }
 
