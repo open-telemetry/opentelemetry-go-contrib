@@ -5,6 +5,7 @@ package x
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -124,6 +126,8 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 		detectors            []ExperimentalResourceDetector
 		wantHostAttributes   bool
 		wantOSAttributes     bool
+		wantHostIDAttribute  bool
+		hostIDFromEC2        bool
 		wantProcessAttribute bool
 		wantServiceAttribute bool
 		wantEC2Attributes    bool
@@ -137,8 +141,9 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			detectors: []ExperimentalResourceDetector{
 				{Host: ExperimentalHostResourceDetector{}},
 			},
-			wantHostAttributes: true,
-			wantOSAttributes:   true,
+			wantHostAttributes:  true,
+			wantOSAttributes:    true,
+			wantHostIDAttribute: true,
 		},
 		{
 			name: "process-detector-only",
@@ -152,8 +157,10 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			detectors: []ExperimentalResourceDetector{
 				{AWSEC2: ExperimentalAWSEC2ResourceDetector{}},
 			},
-			wantEC2Attributes:  true,
-			wantHostAttributes: true,
+			wantEC2Attributes:   true,
+			wantHostAttributes:  true,
+			wantHostIDAttribute: true,
+			hostIDFromEC2:       true,
 		},
 		{
 			name: "all-local-detectors",
@@ -165,6 +172,7 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			},
 			wantHostAttributes:   true,
 			wantOSAttributes:     true,
+			wantHostIDAttribute:  true,
 			wantProcessAttribute: true,
 			wantServiceAttribute: true,
 		},
@@ -191,8 +199,15 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 				attrSet[attr.Key] = true
 			}
 
+			// host.id detection is best-effort: only require it from local
+			// detection when this environment has a detectable host ID. The
+			// stubbed EC2 detector always supplies one.
+			_, hostIDErr := resource.New(t.Context(), resource.WithHostID())
+			wantHostID := tt.wantHostIDAttribute && (hostIDErr == nil || tt.hostIDFromEC2)
+
 			assert.Equal(t, tt.wantHostAttributes, attrSet[semconv.HostNameKey], "should have host.name attribute")
 			assert.Equal(t, tt.wantOSAttributes, attrSet[semconv.OSTypeKey], "should have os.type attribute (from WithOS()")
+			assert.Equal(t, wantHostID, attrSet[semconv.HostIDKey], "should have host.id attribute")
 			assert.Equal(t, tt.wantProcessAttribute, attrSet[semconv.ProcessPIDKey], "should have process.pid attribute")
 			assert.Equal(t, tt.wantServiceAttribute, attrSet[semconv.ServiceInstanceIDKey], "should have service.instance.id attribute")
 			if tt.wantEC2Attributes {
@@ -414,4 +429,36 @@ func attrMap(attrs []attribute.KeyValue) map[attribute.Key]attribute.Value {
 		attrSet[attr.Key] = attr.Value
 	}
 	return attrSet
+}
+
+func TestHostIDDetector(t *testing.T) {
+	t.Run("successful detection is passed through", func(t *testing.T) {
+		want := resource.NewWithAttributes(semconv.SchemaURL, semconv.HostID("test-host-id"))
+		d := hostIDDetector{detect: func(context.Context) (*resource.Resource, error) {
+			return want, nil
+		}}
+
+		got, err := d.Detect(t.Context())
+		require.NoError(t, err)
+		assert.Same(t, want, got)
+	})
+
+	t.Run("failed detection is handled and non-fatal", func(t *testing.T) {
+		var handled []error
+		orig := otel.GetErrorHandler()
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { handled = append(handled, err) }))
+		t.Cleanup(func() { otel.SetErrorHandler(orig) })
+
+		detectErr := errors.New("no host id available")
+		d := hostIDDetector{detect: func(context.Context) (*resource.Resource, error) {
+			return nil, detectErr
+		}}
+
+		got, err := d.Detect(t.Context())
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got.Attributes())
+		require.Len(t, handled, 1)
+		assert.ErrorIs(t, handled[0], detectErr)
+	})
 }
