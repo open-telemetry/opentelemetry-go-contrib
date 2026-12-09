@@ -25,15 +25,14 @@ import (
 )
 
 type transport struct {
-	rt http.RoundTripper
-
-	tracer            trace.Tracer
-	propagators       propagation.TextMapPropagator
-	spanStartOptions  []trace.SpanStartOption
-	filters           []Filter
-	spanNameFormatter func(string, *http.Request) string
-	clientTrace       func(context.Context) *httptrace.ClientTrace
-
+	rt 					  http.RoundTripper
+	tracer            	  trace.Tracer
+	propagators       	  propagation.TextMapPropagator
+	spanStartOptions  	  []trace.SpanStartOption
+	spanStartOptionsPool  sync.Pool
+	filters           	  []Filter
+	spanNameFormatter 	  func(string, *http.Request) string
+	clientTrace       	  func(context.Context) *httptrace.ClientTrace
 	semconv               semconv.HTTPClient
 	recordActiveRequests  bool
 	recordRequestBodySize bool
