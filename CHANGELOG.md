@@ -25,6 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Remove the deprecated `ReadBytesKey`, `ReadErrorKey`, `WroteBytesKey`, and `WriteErrorKey` constants from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
   For whole-message byte counts, use the `http.request.body.size` and `http.response.body.size` attributes on the server span. The removed per-operation keys have no direct semantic-convention replacements. (#10458)
+- Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
