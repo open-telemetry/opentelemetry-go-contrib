@@ -34,12 +34,16 @@ type computeMetadata struct {
 	CanonicalRegionID  string           `json:"canonicalRegionName"` // Primary
 	RegionID           string           `json:"region"`              // Fallback
 	AvailabilityDomain string           `json:"availabilityDomain"`
+	RegionInfo         regionInfo       `json:"regionInfo"`
 	Metadata           instanceMetadata `json:"metadata"`
+}
+
+type regionInfo struct {
+	RealmKey string `json:"realmKey"`
 }
 
 type instanceMetadata struct {
 	OKEClusterDisplayName string `json:"oke-cluster-display-name"`
-	Realm                 string `json:"realm"`
 }
 
 type config struct {
@@ -101,7 +105,7 @@ func (d *ResourceDetector) fetchMetadata(ctx context.Context) (*computeMetadata,
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		onOracleCloud := resp.StatusCode < 400 || resp.StatusCode > 499
+		onOracleCloud := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode < 400 || resp.StatusCode > 499
 		return nil, onOracleCloud, fmt.Errorf("received non-OK response from Oracle Cloud IMDS: %s", resp.Status)
 	}
 
@@ -178,8 +182,8 @@ func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, erro
 		attrs = append(attrs, semconv.CloudAvailabilityZone(meta.AvailabilityDomain))
 	}
 
-	if meta.Metadata.Realm != "" {
-		attrs = append(attrs, semconv.OracleCloudRealm(meta.Metadata.Realm))
+	if meta.RegionInfo.RealmKey != "" {
+		attrs = append(attrs, semconv.OracleCloudRealm(meta.RegionInfo.RealmKey))
 	}
 
 	if d.cfg.filter != nil {

@@ -63,9 +63,11 @@ func TestDetect_Success(t *testing.T) {
 		HostType:           "VM.Standard.E4.Flex",
 		CanonicalRegionID:  "us-ashburn-1",
 		AvailabilityDomain: "AD-1",
+		RegionInfo: regionInfo{
+			RealmKey: "oc1",
+		},
 		Metadata: instanceMetadata{
 			OKEClusterDisplayName: "my-oke-cluster",
-			Realm:                 "oc1",
 		},
 	})
 
@@ -95,8 +97,8 @@ func TestDetect_NonOKE(t *testing.T) {
 		HostType:           "VM.Standard.E4.Flex",
 		CanonicalRegionID:  "us-ashburn-1",
 		AvailabilityDomain: "AD-1",
-		Metadata: instanceMetadata{
-			Realm: "oc1",
+		RegionInfo: regionInfo{
+			RealmKey: "oc1",
 		},
 	})
 
@@ -147,6 +149,20 @@ func TestDetect_ServerError(t *testing.T) {
 	// silently reporting "not on Oracle Cloud".
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	res, err := newTestDetector(srv.URL).Detect(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Contains(t, err.Error(), "received non-OK response from Oracle Cloud IMDS")
+}
+
+func TestDetect_TooManyRequests(t *testing.T) {
+	// HTTP 429 indicates OCI IMDS throttling: surface the error instead of
+	// silently reporting "not on Oracle Cloud".
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -258,6 +274,54 @@ func TestDetect_CanonicalRegionPrecedence(t *testing.T) {
 		semconv.HostType("VM.Standard.E4.Flex"),
 		semconv.CloudRegion("us-ashburn-1"),
 		semconv.CloudAvailabilityZone("AD-1"),
+	)
+
+	assert.Equal(t, expected, res)
+}
+
+func TestDetect_LiteralIMDSResponse(t *testing.T) {
+	const imdsPayload = `{
+		"availabilityDomain": "Uocm:PHX-AD-1",
+		"faultDomain": "FAULT-DOMAIN-1",
+		"compartmentId": "ocid1.compartment.oc1..aaaaaaa",
+		"displayName": "my-instance",
+		"hostname": "my-host",
+		"id": "ocid1.instance.oc1.phx.aaaaaaa",
+		"image": "ocid1.image.oc1.phx.aaaaaaa",
+		"region": "phx",
+		"canonicalRegionName": "us-phoenix-1",
+		"ociAdName": "phx-ad-1",
+		"regionInfo": {
+			"realmKey": "oc1",
+			"realmDomainComponent": "oraclecloud.com",
+			"regionKey": "PHX",
+			"regionIdentifier": "us-phoenix-1"
+		},
+		"shape": "VM.Standard.E4.Flex",
+		"state": "Running",
+		"timeCreated": 1614637343723
+	}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, authHeader, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imdsPayload))
+	}))
+	t.Cleanup(srv.Close)
+
+	res, err := newTestDetector(srv.URL).Detect(t.Context())
+	require.NoError(t, err)
+
+	expected := resource.NewWithAttributes(
+		semconv.SchemaURL,
+		semconv.CloudProviderOracleCloud,
+		semconv.CloudPlatformOracleCloudCompute,
+		semconv.HostID("ocid1.instance.oc1.phx.aaaaaaa"),
+		semconv.HostName("my-instance"),
+		semconv.HostType("VM.Standard.E4.Flex"),
+		semconv.CloudRegion("us-phoenix-1"),
+		semconv.CloudAvailabilityZone("Uocm:PHX-AD-1"),
+		semconv.OracleCloudRealm("oc1"),
 	)
 
 	assert.Equal(t, expected, res)
