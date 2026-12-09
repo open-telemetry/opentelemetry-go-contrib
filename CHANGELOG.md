@@ -118,6 +118,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 
 ### Deprecated
 
+- Deprecate `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`. (#10300)
 - `WithPublicEndpoint` in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful` is deprecated.
   Use `WithPublicEndpointFn` instead. (#10052)
 - The `go.opentelemetry.io/contrib/propagators/opencensus` module and package are deprecated and will be removed in v0.74.0.
