@@ -161,7 +161,10 @@ func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...Configurat
 
 	r, err := newResource(o.ctx, o.opentelemetryConfig.Resource)
 	if err != nil {
-		return noopSDK, err
+		if !errors.Is(err, sdkresource.ErrPartialResource) {
+			return noopSDK, err
+		}
+		otel.Handle(err)
 	}
 
 	p, err := newPropagator(o.opentelemetryConfig.Propagator)
