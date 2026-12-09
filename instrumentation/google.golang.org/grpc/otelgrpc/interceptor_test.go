@@ -27,7 +27,11 @@ func newLazyConn(t *testing.T, target string) *grpc.ClientConn {
 
 func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 	cc := newLazyConn(t, "myservice.example:443")
-	want := []attribute.KeyValue{semconv.ServerAddress("myservice.example"), semconv.ServerPort(443)}
+	h := newClientHandler()
+	want := dialTarget{
+		owner: h,
+		attrs: []attribute.KeyValue{semconv.ServerAddress("myservice.example"), semconv.ServerPort(443)},
+	}
 
 	t.Run("unary", func(t *testing.T) {
 		var got any
@@ -35,7 +39,7 @@ func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 			got = ctx.Value(dialTargetContextKey{})
 			return nil
 		}
-		err := newUnaryClientInterceptor()(t.Context(), "/pkg.Svc/Method", nil, nil, cc, invoker)
+		err := newUnaryClientInterceptor(h)(t.Context(), "/pkg.Svc/Method", nil, nil, cc, invoker)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	})
@@ -46,7 +50,7 @@ func TestClientInterceptorsSeedDialTarget(t *testing.T) {
 			got = ctx.Value(dialTargetContextKey{})
 			return nil, nil
 		}
-		_, err := newStreamClientInterceptor()(t.Context(), &grpc.StreamDesc{}, cc, "/pkg.Svc/Method", streamer)
+		_, err := newStreamClientInterceptor(h)(t.Context(), &grpc.StreamDesc{}, cc, "/pkg.Svc/Method", streamer)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	})

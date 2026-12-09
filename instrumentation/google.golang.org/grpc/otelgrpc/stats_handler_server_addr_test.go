@@ -72,7 +72,7 @@ func TestClientHandlerUsesDialTargetWhenPresent(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, sr := newClientHandlerForAddrTest(t)
-			ctx := context.WithValue(t.Context(), dialTargetContextKey{}, seeded)
+			ctx := context.WithValue(t.Context(), dialTargetContextKey{}, dialTarget{owner: h, attrs: seeded})
 
 			runRPC(ctx, t, h, tt.remoteAddr)
 
@@ -84,4 +84,39 @@ func TestClientHandlerUsesDialTargetWhenPresent(t *testing.T) {
 			assert.NotContains(t, attrs, semconv.ServerAddress("192.0.2.1"))
 		})
 	}
+}
+
+// TestClientHandlerIgnoresForeignDialTarget verifies that a handler ignores
+// dial target attributes seeded for another handler, as happens for a nested
+// RPC made with a context derived from another client's call. It keeps its
+// NewClientHandler behavior: the resolved peer address, if any.
+func TestClientHandlerIgnoresForeignDialTarget(t *testing.T) {
+	foreign := dialTarget{
+		owner: newClientHandler(),
+		attrs: []attribute.KeyValue{semconv.ServerAddress("myservice"), semconv.ServerPort(443)},
+	}
+
+	t.Run("failure/OutHeader absent", func(t *testing.T) {
+		h, sr := newClientHandlerForAddrTest(t)
+		runRPC(context.WithValue(t.Context(), dialTargetContextKey{}, foreign), t, h, nil)
+
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		attrs := attribute.NewSet(spans[0].Attributes()...)
+		assert.False(t, attrs.HasValue(semconv.ServerAddressKey), "server.address must not be set")
+		assert.False(t, attrs.HasValue(semconv.ServerPortKey), "server.port must not be set")
+	})
+
+	t.Run("success/OutHeader fires", func(t *testing.T) {
+		h, sr := newClientHandlerForAddrTest(t)
+		remoteAddr := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 9090}
+		runRPC(context.WithValue(t.Context(), dialTargetContextKey{}, foreign), t, h, remoteAddr)
+
+		spans := sr.Ended()
+		require.Len(t, spans, 1)
+		attrs := spans[0].Attributes()
+		assert.Contains(t, attrs, semconv.ServerAddress("192.0.2.1"))
+		assert.Contains(t, attrs, semconv.ServerPort(9090))
+		assert.NotContains(t, attrs, semconv.ServerAddress("myservice"))
+	})
 }

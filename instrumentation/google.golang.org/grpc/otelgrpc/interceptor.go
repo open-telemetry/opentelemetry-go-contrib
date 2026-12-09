@@ -44,18 +44,25 @@ import (
 // and kind may change. Combine them with other dial options using append, and
 // do not also register [NewClientHandler] on the same client.
 func NewClientOptions(opts ...Option) []grpc.DialOption {
+	h := newClientHandler(opts...)
 	return []grpc.DialOption{
-		grpc.WithStatsHandler(NewClientHandler(opts...)),
+		grpc.WithStatsHandler(h),
 		// Chained so user-registered interceptors are appended, not overwritten.
-		grpc.WithChainUnaryInterceptor(newUnaryClientInterceptor()),
-		grpc.WithChainStreamInterceptor(newStreamClientInterceptor()),
+		grpc.WithChainUnaryInterceptor(newUnaryClientInterceptor(h)),
+		grpc.WithChainStreamInterceptor(newStreamClientInterceptor(h)),
 	}
 }
 
+// newDialTarget returns the server address attributes of cc's dial target,
+// owned by h so that no other handler records them.
+func newDialTarget(h *clientHandler, cc *grpc.ClientConn) dialTarget {
+	return dialTarget{owner: h, attrs: serverAddrAttrsFromTarget(cc.Target(), cc.CanonicalTarget())}
+}
+
 // newUnaryClientInterceptor seeds the server address attributes derived from
-// the dial target into the context so the client stats handler can record
+// the dial target into the context so the client stats handler h can record
 // them. The stats API does not expose the target.
-func newUnaryClientInterceptor() grpc.UnaryClientInterceptor {
+func newUnaryClientInterceptor(h *clientHandler) grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
 		method string,
@@ -64,14 +71,14 @@ func newUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 		invoker grpc.UnaryInvoker,
 		callOpts ...grpc.CallOption,
 	) error {
-		ctx = context.WithValue(ctx, dialTargetContextKey{}, serverAddrAttrsFromTarget(cc.Target(), cc.CanonicalTarget()))
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, newDialTarget(h, cc))
 		return invoker(ctx, method, req, reply, cc, callOpts...)
 	}
 }
 
 // newStreamClientInterceptor is the streaming counterpart of
 // newUnaryClientInterceptor.
-func newStreamClientInterceptor() grpc.StreamClientInterceptor {
+func newStreamClientInterceptor(h *clientHandler) grpc.StreamClientInterceptor {
 	return func(
 		ctx context.Context,
 		desc *grpc.StreamDesc,
@@ -80,7 +87,7 @@ func newStreamClientInterceptor() grpc.StreamClientInterceptor {
 		streamer grpc.Streamer,
 		callOpts ...grpc.CallOption,
 	) (grpc.ClientStream, error) {
-		ctx = context.WithValue(ctx, dialTargetContextKey{}, serverAddrAttrsFromTarget(cc.Target(), cc.CanonicalTarget()))
+		ctx = context.WithValue(ctx, dialTargetContextKey{}, newDialTarget(h, cc))
 		return streamer(ctx, desc, cc, method, callOpts...)
 	}
 }
