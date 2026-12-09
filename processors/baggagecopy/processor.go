@@ -51,17 +51,12 @@ func (processor SpanProcessor) OnStart(ctx context.Context, span trace.ReadWrite
 		filter = AllowAllMembers
 	}
 
-	members := baggage.FromContext(ctx).Members()
-	if len(members) == 0 {
-		return
-	}
-
 	var existing []attribute.KeyValue
 	if processor.config.keepExisting {
 		existing = span.Attributes()
 	}
 
-	for _, member := range members {
+	for _, member := range baggage.FromContext(ctx).Members() {
 		if !filter(member) {
 			continue
 		}

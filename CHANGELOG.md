@@ -78,7 +78,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Add the `aws.ecs.task.id` resource attribute, parsed from the task ARN, to `go.opentelemetry.io/contrib/detectors/aws/ecs`, matching the `ecs` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#10087)
 - Add the `db.operation.name` attribute to DynamoDB spans in the default attribute builder of `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`. (#8295)
 - Add `go.opentelemetry.io/contrib/detectors/upcloud`, a new resource detector for UpCloud Cloud Servers, ported from `processor/resourcedetectionprocessor/internal/upcloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.region`, `host.id`, and `host.name`. (#9498)
-- Add `WithOverwrite` to `go.opentelemetry.io/contrib/processors/baggagecopy`, which when passed `false` stops `SpanProcessor` and `LogProcessor` replacing an attribute already set on a span or log record with the baggage member of the same key. (#10353)
+- Add `WithOverwrite` to `go.opentelemetry.io/contrib/processors/baggagecopy`, which when passed `false` stops `SpanProcessor` and `LogProcessor` replacing an attribute already set on a span or log record with the baggage member of the same key. `NewSpanProcessor` and `NewLogProcessor` accept it as a variadic `Option` argument, so existing calls keep compiling, but code that uses either constructor as a function value, such as `var f func(baggagecopy.Filter) *baggagecopy.SpanProcessor = baggagecopy.NewSpanProcessor`, no longer compiles against the new signature. (#10353)
 
 ### Changed
 
