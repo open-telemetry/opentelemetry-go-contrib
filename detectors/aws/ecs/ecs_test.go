@@ -484,10 +484,7 @@ func TestLogsAttributesErrors(t *testing.T) {
 func TestDetectErrorsV4(t *testing.T) {
 	t.Setenv(metadataV4EnvVar, "4")
 
-	var (
-		nilContainerMeta *metadata.ContainerMetadataV4
-		nilTaskMeta      *metadata.TaskMetadataV4
-	)
+	var nilTaskMeta *metadata.TaskMetadataV4
 
 	errLookup := errors.New("lookup failed")
 
@@ -505,15 +502,6 @@ func TestDetectErrorsV4(t *testing.T) {
 			expectedErr: errLookup,
 		},
 		{
-			name: "container metadata v4 lookup error",
-			setupUtils: func(m *MockDetectorUtils) {
-				m.On("getContainerName").Return("my-container", nil)
-				m.On("getContainerID").Return("12345", nil)
-				m.On("getContainerMetadataV4").Return(nilContainerMeta, errLookup)
-			},
-			expectedErr: errLookup,
-		},
-		{
 			name: "task metadata v4 lookup error",
 			setupUtils: func(m *MockDetectorUtils) {
 				m.On("getContainerName").Return("my-container", nil)
@@ -524,25 +512,6 @@ func TestDetectErrorsV4(t *testing.T) {
 				m.On("getTaskMetadataV4").Return(nilTaskMeta, errLookup)
 			},
 			expectedErr: errLookup,
-		},
-		{
-			name: "logs attributes extraction error",
-			setupUtils: func(m *MockDetectorUtils) {
-				m.On("getContainerName").Return("my-container", nil)
-				m.On("getContainerID").Return("12345", nil)
-				m.On("getContainerMetadataV4").Return(&metadata.ContainerMetadataV4{
-					ContainerARN: "arn:aws:ecs:us-west-2:111122223333:container/05966557",
-					LogDriver:    "awslogs",
-					// Empty AwsLogsGroup triggers errCannotRetrieveLogsGroupMetadataV4.
-				}, nil)
-				m.On("getTaskMetadataV4").Return(&metadata.TaskMetadataV4{
-					Cluster:  "arn:aws:ecs:us-west-2:111122223333:cluster/default",
-					TaskARN:  "arn:aws:ecs:us-west-2:111122223333:task/default/e9028f8d5d8e4f258373e7b93ce9a3c3",
-					Family:   "test",
-					Revision: "1",
-				}, nil)
-			},
-			expectedErr: errCannotRetrieveLogsGroupMetadataV4,
 		},
 	}
 
@@ -556,6 +525,89 @@ func TestDetectErrorsV4(t *testing.T) {
 
 			assert.ErrorIs(t, err, tt.expectedErr)
 			assert.Equal(t, resource.Empty(), res)
+			m.AssertExpectations(t)
+		})
+	}
+}
+
+func TestDetectPartialV4(t *testing.T) {
+	t.Setenv(metadataV4EnvVar, "4")
+
+	errLookup := errors.New("lookup failed")
+	containerARN := "arn:aws:ecs:us-west-2:111122223333:container/05966557"
+	taskMetadata := &metadata.TaskMetadataV4{
+		Cluster:    "arn:aws:ecs:us-west-2:111122223333:cluster/default",
+		TaskARN:    "arn:aws:ecs:us-west-2:111122223333:task/default/e9028f8d5d8e4f258373e7b93ce9a3c3",
+		Family:     "test",
+		Revision:   "1",
+		LaunchType: "EC2",
+	}
+	taskAttributes := []attribute.KeyValue{
+		semconv.CloudProviderAWS,
+		semconv.CloudPlatformAWSECS,
+		semconv.ContainerName("my-container"),
+		semconv.CloudRegion("us-west-2"),
+		semconv.CloudAccountID("111122223333"),
+		semconv.AWSECSClusterARN("arn:aws:ecs:us-west-2:111122223333:cluster/default"),
+		semconv.AWSECSLaunchtypeEC2,
+		semconv.AWSECSTaskARN("arn:aws:ecs:us-west-2:111122223333:task/default/e9028f8d5d8e4f258373e7b93ce9a3c3"),
+		semconv.AWSECSTaskFamily("test"),
+		semconv.AWSECSTaskRevision("1"),
+		semconv.AWSECSTaskID("e9028f8d5d8e4f258373e7b93ce9a3c3"),
+	}
+
+	tests := []struct {
+		name              string
+		cgroupContainerID string
+		containerMetadata *metadata.ContainerMetadataV4
+		containerErr      error
+		expectedAttrs     []attribute.KeyValue
+		expectedErr       error
+	}{
+		{
+			name:              "container metadata v4 lookup error",
+			cgroupContainerID: "12345",
+			containerErr:      errLookup,
+			expectedAttrs:     append([]attribute.KeyValue{semconv.ContainerID("12345")}, taskAttributes...),
+			expectedErr:       errLookup,
+		},
+		{
+			name:          "no cgroup container ID and container metadata v4 lookup error",
+			containerErr:  errLookup,
+			expectedAttrs: taskAttributes,
+			expectedErr:   errLookup,
+		},
+		{
+			name:              "incomplete awslogs options",
+			cgroupContainerID: "67890",
+			containerMetadata: &metadata.ContainerMetadataV4{
+				ContainerARN: containerARN,
+				LogDriver:    "awslogs",
+				// Empty AwsLogsGroup triggers errCannotRetrieveLogsGroupMetadataV4.
+			},
+			expectedAttrs: append([]attribute.KeyValue{
+				semconv.ContainerID("67890"),
+				semconv.CloudResourceID(containerARN),
+				semconv.AWSECSContainerARN(containerARN),
+			}, taskAttributes...),
+			expectedErr: errCannotRetrieveLogsGroupMetadataV4,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := new(MockDetectorUtils)
+			m.On("getContainerName").Return("my-container", nil)
+			m.On("getContainerID").Return(tt.cgroupContainerID, nil)
+			m.On("getContainerMetadataV4").Return(tt.containerMetadata, tt.containerErr)
+			m.On("getTaskMetadataV4").Return(taskMetadata, nil)
+
+			detector := &resourceDetector{utils: m}
+			res, err := detector.Detect(t.Context())
+
+			assert.ErrorIs(t, err, resource.ErrPartialResource)
+			assert.ErrorIs(t, err, tt.expectedErr)
+			assert.Equal(t, resource.NewWithAttributes(semconv.SchemaURL, tt.expectedAttrs...), res)
 			m.AssertExpectations(t)
 		})
 	}

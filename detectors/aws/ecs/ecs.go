@@ -92,6 +92,10 @@ func NewResourceDetector() resource.Detector {
 }
 
 // Detect finds associated resources when running on ECS environment.
+//
+// If the task metadata is available but the container metadata or the
+// awslogs options of the container cannot be read, the attributes that were
+// detected are returned with [resource.ErrPartialResource].
 func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	metadataURIV3 := os.Getenv(metadataV3EnvVar)
 	metadataURIV4 := os.Getenv(metadataV4EnvVar)
@@ -107,6 +111,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	if err != nil {
 		return empty, err
 	}
+	var errs []error
 	attributes := []attribute.KeyValue{
 		semconv.CloudProviderAWS,
 		semconv.CloudPlatformAWSECS,
@@ -116,7 +121,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	if metadataURIV4 != "" {
 		containerMetadata, err := detector.utils.getContainerMetadataV4(ctx)
 		if err != nil {
-			return empty, err
+			errs = append(errs, err)
 		}
 
 		taskMetadata, err := detector.utils.getTaskMetadataV4(ctx)
@@ -124,9 +129,13 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			return empty, err
 		}
 
+		var containerARN string
+		if containerMetadata != nil {
+			containerARN = containerMetadata.ContainerARN
+		}
 		baseArn := detector.getBaseArn(
 			taskMetadata.TaskARN,
-			containerMetadata.ContainerARN,
+			containerARN,
 			taskMetadata.Cluster,
 		)
 
@@ -134,7 +143,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			if !strings.HasPrefix(taskMetadata.Cluster, "arn:") {
 				taskMetadata.Cluster = fmt.Sprintf("%s:cluster/%s", baseArn, taskMetadata.Cluster)
 			}
-			if !strings.HasPrefix(containerMetadata.ContainerARN, "arn:") {
+			if containerMetadata != nil && !strings.HasPrefix(containerMetadata.ContainerARN, "arn:") {
 				containerMetadata.ContainerARN = fmt.Sprintf("%s:container/%s", baseArn, containerMetadata.ContainerARN)
 			}
 			if !strings.HasPrefix(taskMetadata.TaskARN, "arn:") {
@@ -162,19 +171,22 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			)
 		}
 
-		logAttributes, err := detector.getLogsAttributes(containerMetadata)
-		if err != nil {
-			return empty, err
-		}
-
-		if len(logAttributes) > 0 {
+		if containerMetadata != nil {
+			logAttributes, err := detector.getLogsAttributes(containerMetadata)
+			if err != nil {
+				errs = append(errs, err)
+			}
 			attributes = append(attributes, logAttributes...)
+
+			attributes = append(
+				attributes,
+				semconv.CloudResourceID(containerMetadata.ContainerARN),
+				semconv.AWSECSContainerARN(containerMetadata.ContainerARN),
+			)
 		}
 
 		attributes = append(
 			attributes,
-			semconv.CloudResourceID(containerMetadata.ContainerARN),
-			semconv.AWSECSContainerARN(containerMetadata.ContainerARN),
 			semconv.AWSECSClusterARN(taskMetadata.Cluster),
 			semconv.AWSECSLaunchtypeKey.String(strings.ToLower(taskMetadata.LaunchType)),
 			semconv.AWSECSTaskARN(taskMetadata.TaskARN),
@@ -186,7 +198,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			attributes = append(attributes, semconv.AWSECSTaskID(taskID))
 		}
 
-		if containerID == "" {
+		if containerID == "" && containerMetadata != nil {
 			// The cgroup parser only matches 64-hex IDs under /ecs/, so it finds none on Fargate.
 			containerID = containerMetadata.DockerID
 		}
@@ -196,7 +208,11 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 		attributes = append(attributes, semconv.ContainerID(containerID))
 	}
 
-	return resource.NewWithAttributes(semconv.SchemaURL, attributes...), nil
+	res := resource.NewWithAttributes(semconv.SchemaURL, attributes...)
+	if len(errs) > 0 {
+		return res, fmt.Errorf("%w: %w", resource.ErrPartialResource, errors.Join(errs...))
+	}
+	return res, nil
 }
 
 // taskIDFromARNResource returns the task ID from the resource part of a task
