@@ -11,7 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
-- Reduce heap allocations and latency during trace context propagation in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` by no longer copying the gRPC metadata. (#10506)
+- Reduce heap allocations and latency during trace context propagation in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` by no longer copying the gRPC metadata. The case of injecting a key that is already in the outgoing metadata is slower and has two extra allocations. (#10506)
 
 ### Fixed
 

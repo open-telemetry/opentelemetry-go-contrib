@@ -11,12 +11,12 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// incomingSupplier reads the incoming metadata of ctx without copying it.
+// incomingSupplier reads incoming metadata keys of ctx without copying it.
 type incomingSupplier struct {
 	ctx context.Context
 }
 
-// outgoingSupplier collects the keys set by a propagator so they can be
+// outgoingSupplier collects the keys set by a propagator so they can generally be
 // appended to the outgoing metadata of ctx without copying it.
 type outgoingSupplier struct {
 	ctx context.Context
@@ -51,6 +51,7 @@ func (s incomingSupplier) Get(key string) string {
 // Set is a no-op: the supplier is only used to extract.
 func (incomingSupplier) Set(string, string) {}
 
+// Keys performs a map copy due to how FromIncomingContext behaves.
 func (s incomingSupplier) Keys() []string {
 	md, _ := metadata.FromIncomingContext(s.ctx)
 	return mdKeys(md)
@@ -64,6 +65,7 @@ func (s *outgoingSupplier) Get(key string) string {
 		}
 		return values[0]
 	}
+	// lower case to match against kv
 	key = strings.ToLower(key)
 	for i := 0; i < len(s.kv); i += 2 {
 		if s.kv[i] == key {
@@ -98,6 +100,8 @@ func (s *outgoingSupplier) Set(key, value string) {
 	s.kv = append(s.kv, key, value)
 }
 
+// Like incomingSupplier.Keys it copies the metadata, but here the copy is kept:
+// Keys switches s to md mode, with the pending pairs from kv applied.
 func (s *outgoingSupplier) Keys() []string {
 	if s.md == nil {
 		s.copyMD()

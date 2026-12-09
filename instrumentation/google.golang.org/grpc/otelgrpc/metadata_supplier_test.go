@@ -228,3 +228,165 @@ func TestInjectExtractReplacesTraceparent(t *testing.T) {
 	got := trace.SpanContextFromContext(extract(metadata.NewIncomingContext(t.Context(), md), prop))
 	assert.True(t, got.Equal(sc.WithRemote(true)), "got %v", got)
 }
+
+// TestOutgoingSupplierTransitions covers the states of outgoingSupplier: kv
+// mode, where pairs are buffered for AppendToOutgoingContext, and md mode,
+// where a full copy of the outgoing metadata is used and kv is unused.
+func TestOutgoingSupplierTransitions(t *testing.T) {
+	t.Run("starts in kv mode", func(t *testing.T) {
+		s := newOutgoingSupplier(t.Context())
+		assert.Nil(t, s.md)
+		assert.Empty(t, s.kv)
+	})
+
+	t.Run("kv to md via Keys", func(t *testing.T) {
+		ctx := metadata.AppendToOutgoingContext(t.Context(), "a", "1")
+		s := newOutgoingSupplier(ctx)
+
+		s.Set("k1", "v1")
+		require.Nil(t, s.md)
+		require.Equal(t, []string{"k1", "v1"}, s.kv)
+
+		assert.ElementsMatch(t, []string{"a", "k1"}, s.Keys())
+		require.NotNil(t, s.md)
+		assert.Nil(t, s.kv, "kv must be unused once md is set")
+		assert.Equal(t, metadata.MD{"a": {"1"}, "k1": {"v1"}}, s.md)
+
+		// Further calls only use md.
+		s.Set("k1", "v2")
+		s.Set("k2", "v3")
+		assert.Nil(t, s.kv)
+		assert.Equal(t, "v2", s.Get("k1"))
+		assert.Equal(t, "1", s.Get("a"))
+		assert.ElementsMatch(t, []string{"a", "k1", "k2"}, s.Keys())
+
+		got, ok := metadata.FromOutgoingContext(inject(ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+			c.Set("k1", "v1")
+			c.Keys()
+			c.Set("k1", "v2")
+			c.Set("k2", "v3")
+		})))
+		require.True(t, ok)
+		assert.Equal(t, metadata.MD{"a": {"1"}, "k1": {"v2"}, "k2": {"v3"}}, got)
+	})
+
+	t.Run("Keys without pending pairs", func(t *testing.T) {
+		s := newOutgoingSupplier(t.Context())
+		assert.Empty(t, s.Keys())
+		require.NotNil(t, s.md)
+		assert.Nil(t, s.kv)
+
+		s.Set("k1", "v1")
+		assert.Nil(t, s.kv)
+		assert.Equal(t, metadata.MD{"k1": {"v1"}}, s.md)
+	})
+
+	t.Run("kv to md via Set of a key already in the context", func(t *testing.T) {
+		ctx := metadata.AppendToOutgoingContext(t.Context(), "a", "1", "k1", "old", "k1", "older")
+		s := newOutgoingSupplier(ctx)
+
+		s.Set("k2", "v2")
+		require.Nil(t, s.md)
+		require.Equal(t, []string{"k2", "v2"}, s.kv)
+
+		s.Set("K1", "v1")
+		require.NotNil(t, s.md)
+		assert.Nil(t, s.kv, "kv must be unused once md is set")
+		assert.Equal(t, metadata.MD{"a": {"1"}, "k1": {"v1"}, "k2": {"v2"}}, s.md)
+
+		// Further calls only use md.
+		s.Set("k3", "v3")
+		assert.Nil(t, s.kv)
+		assert.Equal(t, "v3", s.Get("k3"))
+		assert.Equal(t, "v1", s.Get("k1"))
+
+		// The parent context is untouched.
+		parent, _ := metadata.FromOutgoingContext(ctx)
+		assert.Equal(t, metadata.MD{"a": {"1"}, "k1": {"old", "older"}}, parent)
+	})
+
+	t.Run("repeated Set of the same key stays in kv mode", func(t *testing.T) {
+		ctx := metadata.AppendToOutgoingContext(t.Context(), "a", "1")
+		s := newOutgoingSupplier(ctx)
+
+		s.Set("k1", "v1")
+		s.Set("k1", "v2")
+		s.Set("K1", "v3")
+		assert.Nil(t, s.md)
+		assert.Equal(t, []string{"k1", "v3"}, s.kv, "the pair must be replaced, not appended")
+		assert.Equal(t, "v3", s.Get("k1"))
+
+		got, ok := metadata.FromOutgoingContext(inject(ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+			c.Set("k1", "v1")
+			c.Set("k1", "v2")
+			c.Set("K1", "v3")
+		})))
+		require.True(t, ok)
+		assert.Equal(t, metadata.MD{"a": {"1"}, "k1": {"v3"}}, got)
+	})
+}
+
+// TestOutgoingSupplierGetAfterSet checks that a propagator that reads back
+// what it wrote sees the new value in both kv and md mode.
+func TestOutgoingSupplierGetAfterSet(t *testing.T) {
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		set    func(propagation.TextMapCarrier)
+		wantMD bool
+		want   metadata.MD
+	}{
+		{
+			name: "kv mode",
+			ctx:  metadata.AppendToOutgoingContext(t.Context(), "a", "1"),
+			set: func(c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+			},
+			want: metadata.MD{"a": {"1"}, "k1": {"v1"}},
+		},
+		{
+			name: "md mode via existing key",
+			ctx:  metadata.AppendToOutgoingContext(t.Context(), "a", "1", "k1", "old"),
+			set: func(c propagation.TextMapCarrier) {
+				c.Set("k1", "v1")
+			},
+			wantMD: true,
+			want:   metadata.MD{"a": {"1"}, "k1": {"v1"}},
+		},
+		{
+			name: "md mode via Keys",
+			ctx:  metadata.AppendToOutgoingContext(t.Context(), "a", "1"),
+			set: func(c propagation.TextMapCarrier) {
+				c.Keys()
+				c.Set("k1", "v1")
+			},
+			wantMD: true,
+			want:   metadata.MD{"a": {"1"}, "k1": {"v1"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newOutgoingSupplier(tt.ctx)
+			tt.set(s)
+			assert.Equal(t, tt.wantMD, s.md != nil)
+
+			assert.Equal(t, "v1", s.Get("k1"))
+			assert.Equal(t, "v1", s.Get("K1"), "Get must be case-insensitive")
+			assert.Equal(t, "1", s.Get("a"), "keys from the context must still be visible")
+			assert.Empty(t, s.Get("missing"))
+
+			// Same check through inject with a propagator that reads back.
+			var got string
+			ctx := inject(tt.ctx, carrierFunc(func(c propagation.TextMapCarrier) {
+				tt.set(c)
+				got = c.Get("k1")
+			}))
+			assert.Equal(t, "v1", got)
+
+			md, ok := metadata.FromOutgoingContext(ctx)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, md)
+		})
+	}
+}
