@@ -446,34 +446,34 @@ func assertServerAddr(t *testing.T, where string, attrs attribute.Set, wantAddr 
 func TestNewClientOptionsNestedClient(t *testing.T) {
 	tests := []struct {
 		name string
-		// call makes an RPC on clientA that makes a nested call on clientB using a
+		// call makes an RPC on mainClient that makes a nested call on nestedClient using a
 		// context derived from the outer call. withNested returns the dial
-		// options that wire the nested call into connection A.
-		withNested func(clientB pb.TestServiceClient) []grpc.DialOption
-		call       func(t *testing.T, clientA, clientB pb.TestServiceClient)
+		// options that wire the nested call into the main connection.
+		withNested func(nestedClient pb.TestServiceClient) []grpc.DialOption
+		call       func(t *testing.T, mainClient, nestedClient pb.TestServiceClient)
 	}{
 		{
 			// For example, an auth interceptor fetching a token from another
 			// service with the context it was given.
 			name: "interceptor chained after NewClientOptions",
-			withNested: func(clientB pb.TestServiceClient) []grpc.DialOption {
+			withNested: func(nestedClient pb.TestServiceClient) []grpc.DialOption {
 				return []grpc.DialOption{grpc.WithChainUnaryInterceptor(
 					func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-						test.DoEmptyUnaryCall(ctx, clientB)
+						test.DoEmptyUnaryCall(ctx, nestedClient)
 						return invoker(ctx, method, req, reply, cc, opts...)
 					},
 				)}
 			},
-			call: func(t *testing.T, clientA, _ pb.TestServiceClient) {
-				test.DoEmptyUnaryCall(t.Context(), clientA)
+			call: func(t *testing.T, mainClient, _ pb.TestServiceClient) {
+				test.DoEmptyUnaryCall(t.Context(), mainClient)
 			},
 		},
 		{
 			name: "call derived from stream context",
-			call: func(t *testing.T, clientA, clientB pb.TestServiceClient) {
-				stream, err := clientA.StreamingOutputCall(t.Context(), &pb.StreamingOutputCallRequest{})
+			call: func(t *testing.T, mainClient, nestedClient pb.TestServiceClient) {
+				stream, err := mainClient.StreamingOutputCall(t.Context(), &pb.StreamingOutputCallRequest{})
 				require.NoError(t, err)
-				test.DoEmptyUnaryCall(stream.Context(), clientB)
+				test.DoEmptyUnaryCall(stream.Context(), nestedClient)
 				for {
 					if _, err := stream.Recv(); err != nil {
 						require.ErrorIs(t, err, io.EOF)
@@ -486,37 +486,37 @@ func TestNewClientOptionsNestedClient(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srB, tpB := newRecorder()
-			readerB := sdkmetric.NewManualReader()
-			mpB := sdkmetric.NewMeterProvider(sdkmetric.WithReader(readerB))
-			clientB := newBufconnClient(t, []grpc.DialOption{
+			nestedSR, nestedTP := newRecorder()
+			nestedReader := sdkmetric.NewManualReader()
+			nestedMP := sdkmetric.NewMeterProvider(sdkmetric.WithReader(nestedReader))
+			nestedClient := newBufconnClient(t, []grpc.DialOption{
 				grpc.WithStatsHandler(otelgrpc.NewClientHandler(
-					otelgrpc.WithTracerProvider(tpB),
-					otelgrpc.WithMeterProvider(mpB),
+					otelgrpc.WithTracerProvider(nestedTP),
+					otelgrpc.WithMeterProvider(nestedMP),
 				)),
 			})
 
-			srA, tpA := newRecorder()
-			optsA := otelgrpc.NewClientOptions(otelgrpc.WithTracerProvider(tpA))
+			mainSR, mainTP := newRecorder()
+			mainOpts := otelgrpc.NewClientOptions(otelgrpc.WithTracerProvider(mainTP))
 			if tt.withNested != nil {
-				optsA = append(optsA, tt.withNested(clientB)...)
+				mainOpts = append(mainOpts, tt.withNested(nestedClient)...)
 			}
-			clientA := newBufconnClient(t, optsA)
+			mainClient := newBufconnClient(t, mainOpts)
 
-			tt.call(t, clientA, clientB)
+			tt.call(t, mainClient, nestedClient)
 
-			spansA := clientSpans(srA)
-			require.Len(t, spansA, 1)
-			assertDialTargetAddr(t, spansA)
+			mainSpans := clientSpans(mainSR)
+			require.Len(t, mainSpans, 1)
+			assertDialTargetAddr(t, mainSpans)
 
-			// Connection B records its own peer address, as with
-			// NewClientHandler alone, not connection A's dial target.
-			spansB := clientSpans(srB)
-			require.Len(t, spansB, 1)
-			assertServerAddr(t, "nested span", attribute.NewSet(spansB[0].Attributes()...), bufconnAddr, 0)
+			// The nested connection records its own peer address, as with
+			// NewClientHandler alone, not the main connection's dial target.
+			nestedSpans := clientSpans(nestedSR)
+			require.Len(t, nestedSpans, 1)
+			assertServerAddr(t, "nested span", attribute.NewSet(nestedSpans[0].Attributes()...), bufconnAddr, 0)
 
 			var rm metricdata.ResourceMetrics
-			require.NoError(t, readerB.Collect(t.Context(), &rm))
+			require.NoError(t, nestedReader.Collect(t.Context(), &rm))
 			var found bool
 			for _, sm := range rm.ScopeMetrics {
 				for _, m := range sm.Metrics {
@@ -531,7 +531,7 @@ func TestNewClientOptionsNestedClient(t *testing.T) {
 					}
 				}
 			}
-			assert.True(t, found, "no rpc.client.call.duration data point on connection B")
+			assert.True(t, found, "no rpc.client.call.duration data point on the nested connection")
 		})
 	}
 }

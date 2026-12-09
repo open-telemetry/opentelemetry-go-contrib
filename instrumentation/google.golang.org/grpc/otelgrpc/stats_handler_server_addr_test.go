@@ -126,6 +126,7 @@ func TestClientHandlerIgnoresForeignDialTarget(t *testing.T) {
 		assert.NotContains(t, attrs, semconv.ServerAddress("myservice"))
 	})
 }
+
 func collectServerDurationAttrs(t *testing.T, reader *sdkmetric.ManualReader) attribute.Set {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
