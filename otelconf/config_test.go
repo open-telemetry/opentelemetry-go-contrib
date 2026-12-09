@@ -1830,6 +1830,70 @@ func TestCreateHeadersConfigErrorOmitsValues(t *testing.T) {
 	}
 }
 
+func TestUnmarshalAttributeLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		yamlConfig []byte
+		jsonConfig []byte
+		wantErrT   error
+	}{
+		{
+			name:       "valid with all fields positive",
+			jsonConfig: []byte(`{"attribute_count_limit":100,"attribute_value_length_limit":200}`),
+			yamlConfig: []byte("attribute_count_limit: 100\nattribute_value_length_limit: 200"),
+		},
+		{
+			name:       "valid empty",
+			jsonConfig: []byte(`{}`),
+			yamlConfig: []byte("{}"),
+		},
+		{
+			name:       "invalid data",
+			jsonConfig: []byte(`{:2000}`),
+			yamlConfig: []byte("attribute_count_limit: !!str 2000"),
+			wantErrT:   newErrUnmarshal(&AttributeLimits{}),
+		},
+		{
+			name:       "invalid attribute_count_limit negative",
+			jsonConfig: []byte(`{"attribute_count_limit":-1}`),
+			yamlConfig: []byte("attribute_count_limit: -1"),
+			wantErrT:   newErrGreaterOrEqualZero("attribute_count_limit"),
+		},
+		{
+			name:       "invalid attribute_value_length_limit negative",
+			jsonConfig: []byte(`{"attribute_value_length_limit":-1}`),
+			yamlConfig: []byte("attribute_value_length_limit: -1"),
+			wantErrT:   newErrGreaterOrEqualZero("attribute_value_length_limit"),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cl := AttributeLimits{}
+			err := cl.UnmarshalJSON(tt.jsonConfig)
+			assert.ErrorIs(t, err, tt.wantErrT)
+
+			cl = AttributeLimits{}
+			err = yaml.Unmarshal(tt.yamlConfig, &cl)
+			assert.ErrorIs(t, err, tt.wantErrT)
+		})
+	}
+}
+
+func TestParseNegativeGeneralAttributeLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input []byte
+	}{
+		{name: "yaml count", input: []byte("file_format: \"1.0\"\nattribute_limits:\n  attribute_count_limit: -1\n")},
+		{name: "yaml length", input: []byte("file_format: \"1.0\"\nattribute_limits:\n  attribute_value_length_limit: -1\n")},
+		{name: "json count", input: []byte(`{"file_format":"1.0","attribute_limits":{"attribute_count_limit":-1}}`)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseYAML(tt.input)
+			assert.Error(t, err)
+		})
+	}
+}
+
 func TestUnmarshalSpanLimits(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
