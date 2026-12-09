@@ -22,6 +22,13 @@ func TestHTTPServer_MetricAttributes(t *testing.T) {
 	reqWithPattern := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/path/abc123", http.NoBody)
 	reqWithPattern.Pattern = "/path/abc123"
 	reqWithHostPort := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://attacker.example:8443/", http.NoBody)
+	reqWithSPDY := httptest.NewRequestWithContext(
+		t.Context(), http.MethodGet, "http://example.com/path", http.NoBody,
+	)
+	reqWithSPDY.Proto = "SPDY/3.1"
+	reqWithSPDY.ProtoMajor = 3
+	reqWithSPDY.ProtoMinor = 1
+	reqLowerMethod := httptest.NewRequestWithContext(t.Context(), "get", "http://example.com/path", http.NoBody)
 
 	tests := []struct {
 		name                 string
@@ -114,6 +121,36 @@ func TestHTTPServer_MetricAttributes(t *testing.T) {
 				}, attrs)
 			},
 		},
+		{
+			name:       "lowercase method maps to _OTHER without original on metrics",
+			server:     "",
+			req:        reqLowerMethod,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 4)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "_OTHER"),
+					attribute.String("url.scheme", "http"),
+					attribute.String("network.protocol.version", "1.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
+		{
+			name:       "retain non-HTTP protocol name",
+			req:        reqWithSPDY,
+			statusCode: 200,
+			wantFunc: func(t *testing.T, attrs []attribute.KeyValue) {
+				require.Len(t, attrs, 5)
+				assert.ElementsMatch(t, []attribute.KeyValue{
+					attribute.String("http.request.method", "GET"),
+					attribute.String("url.scheme", "http"),
+					attribute.String("network.protocol.name", "spdy"),
+					attribute.String("network.protocol.version", "3.1"),
+					attribute.Int64("http.response.status_code", 200),
+				}, attrs)
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -145,12 +182,18 @@ func TestNewMethod(t *testing.T) {
 		{
 			method:   "Put",
 			n:        3,
-			want:     attribute.String("http.request.method", "PUT"),
+			want:     attribute.String("http.request.method", "_OTHER"),
 			wantOrig: attribute.String("http.request.method_original", "Put"),
 		},
 		{
-			method:   "Unknown",
+			method:   "get",
 			n:        4,
+			want:     attribute.String("http.request.method", "_OTHER"),
+			wantOrig: attribute.String("http.request.method_original", "get"),
+		},
+		{
+			method:   "Unknown",
+			n:        5,
 			want:     attribute.String("http.request.method", "_OTHER"),
 			wantOrig: attribute.String("http.request.method_original", "Unknown"),
 		},

@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Align HTTP server semantic convention attributes across instrumentation modules by using case-sensitive HTTP method matching, omitting `network.protocol.name` for HTTP server metrics, and preserving non-HTTP protocol names. (#10530)
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
 
 ### Fixed
