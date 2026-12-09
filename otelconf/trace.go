@@ -50,9 +50,19 @@ func tracerProvider(cfg configOptions, res *resource.Resource) (trace.TracerProv
 		return noop.NewTracerProvider(), noopShutdown, errors.Join(errs...)
 	}
 
+	var limits SpanLimits
 	if cfg.opentelemetryConfig.TracerProvider.Limits != nil {
-		opts = spanProcessorLimits(opts, *cfg.opentelemetryConfig.TracerProvider.Limits)
+		limits = *cfg.opentelemetryConfig.TracerProvider.Limits
 	}
+	if general := cfg.opentelemetryConfig.AttributeLimits; general != nil {
+		if limits.AttributeCountLimit == nil {
+			limits.AttributeCountLimit = SpanLimitsAttributeCountLimit(general.AttributeCountLimit)
+		}
+		if limits.AttributeValueLengthLimit == nil {
+			limits.AttributeValueLengthLimit = SpanLimitsAttributeValueLengthLimit(general.AttributeValueLengthLimit)
+		}
+	}
+	opts = spanProcessorLimits(opts, limits)
 	tp := sdktrace.NewTracerProvider(opts...)
 	return tp, tp.Shutdown, nil
 }
