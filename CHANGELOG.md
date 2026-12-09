@@ -23,7 +23,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Guard against `nil` per-operation sampling strategies and missing `probabilisticSampling` fields in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#10329)
 - Set the `http.route` attribute on server spans when `http.Request.Pattern` is populated during request handling (such as by `http.ServeMux`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10417)
 - Do not send task metadata requests through the `HTTP_PROXY`/`HTTPS_PROXY` proxy in `go.opentelemetry.io/contrib/detectors/aws/ecs`. (#10308)
-- The top-level `attribute_limits` configuration is no longer ignored in `go.opentelemetry.io/contrib/otelconf`. Its `attribute_count_limit` and `attribute_value_length_limit` now apply to the tracer and logger providers as the fallback when `tracer_provider.limits` or `logger_provider.limits` does not set them. (#XXXX)
+- The top-level `attribute_limits` configuration is no longer ignored in `go.opentelemetry.io/contrib/otelconf`. Its `attribute_count_limit` and `attribute_value_length_limit` now apply to the tracer and logger providers as the fallback when `tracer_provider.limits` or `logger_provider.limits` does not set them. (#10566)
 
 ### Removed
 
