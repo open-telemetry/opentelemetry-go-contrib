@@ -165,6 +165,11 @@ func unixSocketName(scheme, target string) string {
 			return ""
 		}
 	}
+	// gRPC's Unix resolvers reject a non-empty authority
+	// ("unix://tmp/grpc.sock"), so there is no socket name to record.
+	if u.Host != "" {
+		return ""
+	}
 	// Same reading as gRPC's Unix resolver: the URL path, else the opaque
 	// part ("unix:relative.sock").
 	name := u.Path

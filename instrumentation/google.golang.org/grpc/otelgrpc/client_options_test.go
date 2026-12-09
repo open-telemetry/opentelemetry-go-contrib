@@ -356,6 +356,10 @@ func TestNewClientOptionsServerAddressFromTarget(t *testing.T) {
 		{name: "unix escaped question mark", target: "unix:///tmp/grpc%3Fsocket", wantAddr: "/tmp/grpc?socket"},
 		{name: "unix-abstract opaque", target: "unix-abstract:grpc.sock", wantAddr: "@grpc.sock"},
 		{name: "unix-abstract hierarchical", target: "unix-abstract:///grpc.sock", wantAddr: "@/grpc.sock"},
+		{name: "unix absolute without authority", target: "unix:/tmp/grpc.sock", wantAddr: "/tmp/grpc.sock"},
+		{name: "unix with authority", target: "unix://tmp/grpc.sock", wantAddr: "unix://tmp/grpc.sock"},
+		{name: "unix with authority and port", target: "unix://host:123/run/x.sock", wantAddr: "unix://host:123/run/x.sock"},
+		{name: "unix-abstract with authority", target: "unix-abstract://authority/a/b", wantAddr: "unix-abstract://authority/a/b"},
 
 		{name: "zk registered", target: "zk://zookeeper:2181/my-server", schemes: []string{"zk"}, wantAddr: "zk://zookeeper:2181/my-server"},
 		{name: "xds registered", target: "xds:///my-service:50051", schemes: []string{"xds"}, wantAddr: "xds:///my-service:50051"},

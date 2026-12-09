@@ -104,6 +104,11 @@ func TestServerAddrAttrsFromTarget(t *testing.T) {
 		{"unix escaped question mark", "unix:///tmp/grpc%3Fsocket", "unix:///tmp/grpc?socket", []attribute.KeyValue{addr("/tmp/grpc?socket")}},
 		{"unix-abstract opaque", "unix-abstract:grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@grpc.sock")}},
 		{"unix-abstract hierarchical", "unix-abstract:///grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@/grpc.sock")}},
+		{"unix absolute without authority", "unix:/tmp/grpc.sock", "unix:///tmp/grpc.sock", []attribute.KeyValue{addr("/tmp/grpc.sock")}},
+		// A non-empty authority, which gRPC's Unix resolvers reject.
+		{"unix with authority", "unix://tmp/grpc.sock", "unix://tmp/grpc.sock", []attribute.KeyValue{addr("unix://tmp/grpc.sock")}},
+		{"unix with authority and port", "unix://host:123/run/x.sock", "unix://host:123/run/x.sock", []attribute.KeyValue{addr("unix://host:123/run/x.sock")}},
+		{"unix-abstract with authority", "unix-abstract://authority/a/b", "unix-abstract://authority/a/b", []attribute.KeyValue{addr("unix-abstract://authority/a/b")}},
 		// unix as the default scheme: gRPC dials the path of the URL it builds as
 		// "unix:///" + target, so the socket name gains a leading "/" and is
 		// unescaped. Not covered end to end: resolver.SetDefaultScheme also sets
