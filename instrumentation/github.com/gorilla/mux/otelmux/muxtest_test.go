@@ -800,12 +800,12 @@ func TestHandlerWithMetricAttributesFn(t *testing.T) {
 				d, ok := m.Data.(metricdata.Histogram[int64])
 				assert.True(t, ok)
 				assert.Len(t, d.DataPoints, 1)
-				containsAttributes(t, d.DataPoints[0].Attributes, testCases[0].wantAdditionalAttribute)
+				containsAttributes(t, d.DataPoints[0].Attributes, tc.wantAdditionalAttribute)
 			case serverDuration:
 				d, ok := m.Data.(metricdata.Histogram[float64])
 				assert.True(t, ok)
 				assert.Len(t, d.DataPoints, 1)
-				containsAttributes(t, d.DataPoints[0].Attributes, testCases[0].wantAdditionalAttribute)
+				containsAttributes(t, d.DataPoints[0].Attributes, tc.wantAdditionalAttribute)
 			default:
 				// Intentional failure to keep the test updated with changes in metrics
 				t.Errorf("Unexpected metric name")

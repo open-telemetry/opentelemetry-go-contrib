@@ -135,7 +135,10 @@ var defaultKnownHTTPMethods = []string{
 	"QUERY",
 }
 
-func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
+// newMethodLookupFrom creates a method lookup from the provided methods.
+// A nil slice uses the default known methods; an empty non-nil slice
+// intentionally creates an empty lookup.
+func newMethodLookupFrom(methods []string) map[string]attribute.KeyValue {
 	if methods == nil {
 		methods = defaultKnownHTTPMethods
 	}
@@ -152,7 +155,7 @@ func methodLookupFromEnv(methods []string) map[string]attribute.KeyValue {
 	return lookup
 }
 
-var defaultMethodLookup = methodLookupFromEnv(defaultKnownHTTPMethods)
+var defaultMethodLookup = newMethodLookupFrom(defaultKnownHTTPMethods)
 
 func newMethodLookup() map[string]attribute.KeyValue {
 	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
@@ -160,7 +163,7 @@ func newMethodLookup() map[string]attribute.KeyValue {
 		return defaultMethodLookup
 	}
 
-	return methodLookupFromEnv(strings.Split(methods, ","))
+	return newMethodLookupFrom(strings.Split(methods, ","))
 }
 
 // Retained for package-level helpers and zero-value HTTPClient/HTTPServer instances.
@@ -172,46 +175,37 @@ func handleErr(err error) {
 	}
 }
 
-func standardizeHTTPMethod(method string) string {
-	return standardizeHTTPMethodWithLookup(method, methodLookup)
+func spanMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) string {
+	if standardizedHTTPMethodWithLookup(method, lookup) == "_OTHER" {
+		return "HTTP"
+	}
+	return method
 }
 
 func standardizeHTTPMethodWithLookup(
 	method string,
 	lookup map[string]attribute.KeyValue,
-) string {
+) (string, attribute.KeyValue, bool) {
 	if lookup == nil {
 		lookup = methodLookup
 	}
 
-	if _, ok := lookup[method]; ok {
-		return method
+	attr, ok := lookup[method]
+	if !ok {
+		return "_OTHER", attribute.KeyValue{}, false
 	}
-	return "_OTHER"
+	return method, attr, true
 }
 
-// StandardizeHTTPMethod returns method if it is a known HTTP method in the
-// configured lookup, or "_OTHER" otherwise.
-func StandardizeHTTPMethod(method string) string {
-	return standardizeHTTPMethod(method)
-}
-
-// SpanMethod returns method if it is a known HTTP method, or "HTTP" otherwise.
-func SpanMethod(method string) string {
-	std := standardizeHTTPMethod(method)
-	if std == "_OTHER" {
-		return "HTTP"
-	}
-	return std
-}
-
-func httpMethodSpanName(method string) string {
-	method = strings.ToUpper(method)
-	std := standardizeHTTPMethod(method)
-	if std == "_OTHER" {
-		return "HTTP"
-	}
-	return std
+func standardizedHTTPMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) string {
+	standardized, _, _ := standardizeHTTPMethodWithLookup(method, lookup)
+	return standardized
 }
 
 func durationToSeconds(d time.Duration) float64 {

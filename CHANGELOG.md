@@ -8,9 +8,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Support configuring known HTTP methods using the `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` environment variable in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`, and `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. The configured list replaces the defaults and matching is case-sensitive. (#10369)
+
 ### Changed
 
-- Support configuring known HTTP methods using the `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` environment variable in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace`, `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, `go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin`, and `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. The configured list replaces the defaults, matching is case-sensitive, and `QUERY` is included by default. With the default configuration, lowercase methods in `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux` produce `HTTP <route>` span names and `_OTHER` method attributes. (#10369)
+- Include `QUERY` in the default set of known HTTP methods. (#10369)
+- Make HTTP method matching case-sensitive in `otelmux`. With the default configuration, lowercase methods now produce `HTTP <route>` span names and `_OTHER` method attributes. (#10369)
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
 
 ### Fixed

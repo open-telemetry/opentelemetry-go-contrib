@@ -117,13 +117,13 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	spanName := ""
 
 	if routeStr == "" {
-		method := tw.semconv.SpanMethod(r.Method)
-		spanName = method
-		if method == "_OTHER" {
-			spanName = "HTTP"
+		spanName = tw.semconv.SpanMethod(r.Method)
+		if routeStr != "" {
+			// add route attribute
+			spanName += " " + routeStr
 		}
 		if tw.spanNameFormatter != nil {
-			spanName = tw.spanNameFormatter("", r)
+			spanName = tw.spanNameFormatter(routeStr, r)
 		}
 	} else {
 		rAttr := tw.semconv.Route(routeStr)

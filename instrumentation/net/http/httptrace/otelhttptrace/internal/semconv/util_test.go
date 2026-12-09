@@ -7,6 +7,7 @@
 package semconv
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,40 +52,7 @@ func TestSplitHostPort(t *testing.T) {
 	}
 }
 
-func TestStandardizeHTTPMethod(t *testing.T) {
-	tests := []struct {
-		method string
-		want   string
-	}{
-		{"GET", "GET"},
-		{"get", "_OTHER"},
-		{"POST", "POST"},
-		{"post", "_OTHER"},
-		{"PUT", "PUT"},
-		{"put", "_OTHER"},
-		{"DELETE", "DELETE"},
-		{"delete", "_OTHER"},
-		{"HEAD", "HEAD"},
-		{"head", "_OTHER"},
-		{"OPTIONS", "OPTIONS"},
-		{"options", "_OTHER"},
-		{"CONNECT", "CONNECT"},
-		{"connect", "_OTHER"},
-		{"TRACE", "TRACE"},
-		{"trace", "_OTHER"},
-		{"PATCH", "PATCH"},
-		{"patch", "_OTHER"},
-		{"QUERY", "QUERY"},
-		{"query", "_OTHER"},
-		{"unknown", "_OTHER"},
-		{"", "_OTHER"},
-	}
-	for _, test := range tests {
-		assert.Equal(t, test.want, standardizeHTTPMethod(test.method))
-	}
-}
-
-func TestMethodLookupFromEnv(t *testing.T) {
+func TestNewMethodLookupFrom(t *testing.T) {
 	tests := []struct {
 		name    string
 		methods []string
@@ -103,8 +71,13 @@ func TestMethodLookupFromEnv(t *testing.T) {
 			want:    []string{"FOO", "BAR"},
 		},
 		{
-			name:    "empty override",
-			methods: []string{""},
+			name:    "empty environment value",
+			methods: strings.Split("", ","),
+			want:    []string{},
+		},
+		{
+			name:    "only separators and whitespace",
+			methods: strings.Split(" , ", ","),
 			want:    []string{},
 		},
 		{
@@ -121,7 +94,7 @@ func TestMethodLookupFromEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := methodLookupFromEnv(tt.methods)
+			got := newMethodLookupFrom(tt.methods)
 			assert.Len(t, got, len(tt.want))
 
 			for _, method := range tt.want {

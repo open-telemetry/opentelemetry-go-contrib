@@ -305,34 +305,18 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 	metricRecordOptionPool.Put(recordOpts)
 }
 
-// SpanName returns the span name for an HTTP request following the
-// OpenTelemetry HTTP semantic conventions.
-// It returns "{method} {route}" when the request has a pattern,
-// or just "{method}" when no route is available.
+// SpanMethod returns the HTTP method for span naming using this server's
+// configured method lookup. Unknown methods are represented as "HTTP".
+func (n HTTPServer) SpanMethod(method string) string {
+	return spanMethodWithLookup(method, n.methodLookup)
+}
+
 func (n HTTPServer) SpanName(r *http.Request) string {
-	method := r.Method
-	if standardizeHTTPMethodWithLookup(method, n.methodLookup) == "_OTHER" {
-		method = "HTTP"
-	}
+	method := spanMethodWithLookup(r.Method, n.methodLookup)
 
 	route := httpRoute(r.Pattern)
 	if route != "" {
 		return method + " " + route
-	}
-	return method
-}
-
-// StandardizeHTTPMethod returns the standardized HTTP method using this
-// server's configured method lookup.
-func (n HTTPServer) StandardizeHTTPMethod(method string) string {
-	return standardizeHTTPMethodWithLookup(method, n.methodLookup)
-}
-
-// SpanMethod returns the HTTP method for span naming using this server's
-// configured method lookup. Unknown methods are represented as "HTTP".
-func (n HTTPServer) SpanMethod(method string) string {
-	if n.StandardizeHTTPMethod(method) == "_OTHER" {
-		return "HTTP"
 	}
 	return method
 }
@@ -444,7 +428,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 	attributes := slices.Grow(additionalAttributes, num)
 	attributes = append(attributes,
 		semconv.HTTPRequestMethodKey.String(
-			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+			standardizedHTTPMethodWithLookup(req.Method, n.methodLookup),
 		),
 		n.scheme(req.TLS != nil))
 

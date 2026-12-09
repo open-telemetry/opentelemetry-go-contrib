@@ -77,16 +77,6 @@ func (HTTPClient) Status(code int) (codes.Code, string) {
 	return codes.Unset, ""
 }
 
-// SpanName returns the span name for an HTTP request made by a client
-// following the OpenTelemetry HTTP semantic conventions.
-func (n HTTPClient) SpanName(req *http.Request) string {
-	method := req.Method
-	if standardizeHTTPMethodWithLookup(method, n.methodLookup) == "_OTHER" {
-		return "HTTP"
-	}
-	return method
-}
-
 // RequestTraceAttrs returns trace attributes for an HTTP request made by a client.
 func (n HTTPClient) RequestTraceAttrs(req *http.Request) []attribute.KeyValue {
 	/*
@@ -285,6 +275,10 @@ func (HTTPClient) ResponseTraceAttrs(resp *http.Response) []attribute.KeyValue {
 	return attrs
 }
 
+func (n HTTPClient) SpanName(req *http.Request) string {
+	return spanMethodWithLookup(req.Method, n.methodLookup)
+}
+
 func (n HTTPClient) method(method string) (attribute.KeyValue, attribute.KeyValue) {
 	if method == "" {
 		return semconv.HTTPRequestMethodOther, attribute.KeyValue{}
@@ -355,7 +349,7 @@ func (n HTTPClient) MetricAttributes(req *http.Request, resp *http.Response, sta
 	attributes = append(
 		attributes,
 		semconv.HTTPRequestMethodKey.String(
-			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+			standardizedHTTPMethodWithLookup(req.Method, n.methodLookup),
 		),
 		semconv.ServerAddress(requestHost),
 	)
@@ -471,7 +465,7 @@ func (n HTTPClient) ActiveRequestsOption(req *http.Request, additionalAttributes
 	attributes = append(
 		attributes,
 		semconv.HTTPRequestMethodKey.String(
-			standardizeHTTPMethodWithLookup(req.Method, n.methodLookup),
+			standardizedHTTPMethodWithLookup(req.Method, n.methodLookup),
 		),
 		semconv.ServerAddress(requestHost),
 	)
