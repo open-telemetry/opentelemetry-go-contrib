@@ -510,9 +510,10 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 	dynamicAttr := attribute.String("custom.dynamic", "val")
 
 	tests := []struct {
-		name      string
-		authority string
-		wantAttrs func(host string, port int) []attribute.KeyValue
+		name          string
+		authority     string
+		wantAttrs     func(host string, port int) []attribute.KeyValue
+		wantSpanAttrs func(host string, port int) []attribute.KeyValue
 	}{
 		{
 			name: "default authority matches listener",
@@ -525,6 +526,16 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 					semconv.ServerPort(port),
 					testMetricAttr,
 					dynamicAttr,
+				}
+			},
+			wantSpanAttrs: func(host string, port int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress(host),
+					semconv.ServerPort(port),
+					testSpanAttr,
 				}
 			},
 		},
@@ -542,6 +553,16 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 					dynamicAttr,
 				}
 			},
+			wantSpanAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					semconv.ServerPort(443),
+					testSpanAttr,
+				}
+			},
 		},
 		{
 			name:      "custom authority without port omits server.port",
@@ -556,6 +577,15 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 					dynamicAttr,
 				}
 			},
+			wantSpanAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					testSpanAttr,
+				}
+			},
 		},
 	}
 
@@ -563,6 +593,10 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
 			t.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", "server.address,server.port")
+
+			serverSR := tracetest.NewSpanRecorder()
+			serverTP := trace.NewTracerProvider(trace.WithSpanProcessor(serverSR))
+			t.Cleanup(func() { assert.NoError(t, serverTP.Shutdown(context.WithoutCancel(t.Context()))) })
 
 			serverMetricReader := metric.NewManualReader()
 			serverMP := metric.NewMeterProvider(metric.WithReader(serverMetricReader))
@@ -587,6 +621,8 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 				[]grpc.ServerOption{
 					grpc.StatsHandler(
 						otelgrpc.NewServerHandler(
+							otelgrpc.WithTracerProvider(serverTP),
+							otelgrpc.WithSpanAttributes(testSpanAttr),
 							otelgrpc.WithMeterProvider(serverMP),
 							otelgrpc.WithMetricAttributes(testMetricAttr),
 							otelgrpc.WithMetricAttributesFn(func(context.Context) []attribute.KeyValue {
@@ -599,6 +635,13 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 
 			_, err = client.EmptyCall(t.Context(), &testpb.Empty{})
 			require.NoError(t, err)
+
+			var spans []trace.ReadOnlySpan
+			require.Eventually(t, func() bool {
+				spans = serverSR.Ended()
+				return len(spans) == 1
+			}, time.Second, 10*time.Millisecond)
+			assert.ElementsMatch(t, tt.wantSpanAttrs(host, port), spans[0].Attributes())
 
 			var rm metricdata.ResourceMetrics
 			require.Eventually(t, func() bool {
@@ -642,6 +685,101 @@ func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
 				metricdatatest.IgnoreValue(),
 				metricdatatest.IgnoreExemplars(),
 			)
+		})
+	}
+}
+
+func TestStatsHandlerServerSpanAuthority(t *testing.T) {
+	tests := []struct {
+		name          string
+		authority     string
+		wantSpanAttrs func(host string, port int) []attribute.KeyValue
+	}{
+		{
+			name: "default authority matches listener",
+			wantSpanAttrs: func(host string, port int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress(host),
+					semconv.ServerPort(port),
+					testSpanAttr,
+				}
+			},
+		},
+		{
+			name:      "custom authority differs from listener",
+			authority: "api.example:443",
+			wantSpanAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					semconv.ServerPort(443),
+					testSpanAttr,
+				}
+			},
+		},
+		{
+			name:      "custom authority without port omits server.port",
+			authority: "api.example",
+			wantSpanAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					testSpanAttr,
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", "")
+
+			serverSR := tracetest.NewSpanRecorder()
+			serverTP := trace.NewTracerProvider(trace.WithSpanProcessor(serverSR))
+			t.Cleanup(func() { assert.NoError(t, serverTP.Shutdown(context.WithoutCancel(t.Context()))) })
+
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err, "failed to open port")
+
+			host, p, err := net.SplitHostPort(listener.Addr().String())
+			require.NoError(t, err)
+			port, err := strconv.Atoi(p)
+			require.NoError(t, err)
+
+			var dialOpts []grpc.DialOption
+			if tt.authority != "" {
+				dialOpts = append(dialOpts, grpc.WithAuthority(tt.authority))
+			}
+
+			client := newGrpcTest(
+				t, listener,
+				dialOpts,
+				[]grpc.ServerOption{
+					grpc.StatsHandler(
+						otelgrpc.NewServerHandler(
+							otelgrpc.WithTracerProvider(serverTP),
+							otelgrpc.WithSpanAttributes(testSpanAttr),
+						),
+					),
+				},
+			)
+
+			_, err = client.EmptyCall(t.Context(), &testpb.Empty{})
+			require.NoError(t, err)
+
+			var spans []trace.ReadOnlySpan
+			require.Eventually(t, func() bool {
+				spans = serverSR.Ended()
+				return len(spans) == 1
+			}, time.Second, 10*time.Millisecond)
+			assert.ElementsMatch(t, tt.wantSpanAttrs(host, port), spans[0].Attributes())
 		})
 	}
 }
