@@ -17,12 +17,15 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	lognoop "go.opentelemetry.io/otel/log/noop"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdkresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"go.yaml.in/yaml/v3"
 
@@ -458,6 +461,37 @@ func TestNewSDK(t *testing.T) {
 			require.Equal(t, tt.wantShutdownErr, sdk.Shutdown(t.Context()))
 		})
 	}
+}
+
+func TestCreateSDKWithPartialLambdaResource(t *testing.T) {
+	t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "testFunction")
+	t.Setenv("AWS_LAMBDA_METADATA_API", "invalid:9001")
+	t.Setenv("AWS_LAMBDA_METADATA_TOKEN", "test-token")
+
+	previousHandler := otel.GetErrorHandler()
+	t.Cleanup(func() { otel.SetErrorHandler(previousHandler) })
+	var handledErr error
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		handledErr = err
+	}))
+
+	sdk, err := CreateSDK(
+		WithContext(t.Context()),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			Resource: &Resource{
+				DetectionDevelopment: &ExperimentalResourceDetection{
+					Detectors: []ExperimentalResourceDetector{
+						{AWSLambda: ExperimentalAWSLambdaResourceDetector{}},
+					},
+				},
+			},
+		}),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, sdk.Resource())
+	assert.Contains(t, sdk.Resource().Attributes(), semconv.FaaSName("testFunction"))
+	assert.ErrorIs(t, handledErr, sdkresource.ErrPartialResource)
+	require.NoError(t, sdk.Shutdown(t.Context()))
 }
 
 func TestNewSDKDiagnosticLogger(t *testing.T) {
