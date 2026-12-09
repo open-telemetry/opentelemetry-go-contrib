@@ -67,6 +67,7 @@ func TestStatsHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
+			t.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", "")
 			clientSR := tracetest.NewSpanRecorder()
 			clientTP := trace.NewTracerProvider(trace.WithSpanProcessor(clientSR))
 			clientMetricReader := metric.NewManualReader()
@@ -503,6 +504,146 @@ func checkServerMetrics(t *testing.T, reader metric.Reader) {
 		metricdatatest.IgnoreValue(),
 		metricdatatest.IgnoreExemplars(),
 	)
+}
+
+func TestStatsHandlerServerMetricsOptInServerAddr(t *testing.T) {
+	dynamicAttr := attribute.String("custom.dynamic", "val")
+
+	tests := []struct {
+		name      string
+		authority string
+		wantAttrs func(host string, port int) []attribute.KeyValue
+	}{
+		{
+			name: "default authority matches listener",
+			wantAttrs: func(host string, port int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress(host),
+					semconv.ServerPort(port),
+					testMetricAttr,
+					dynamicAttr,
+				}
+			},
+		},
+		{
+			name:      "custom authority differs from listener",
+			authority: "api.example:443",
+			wantAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					semconv.ServerPort(443),
+					testMetricAttr,
+					dynamicAttr,
+				}
+			},
+		},
+		{
+			name:      "custom authority without port omits server.port",
+			authority: "api.example",
+			wantAttrs: func(string, int) []attribute.KeyValue {
+				return []attribute.KeyValue{
+					semconv.RPCStatusCode(codes.OK.String()),
+					semconv.RPCMethod("grpc.testing.TestService/EmptyCall"),
+					semconv.RPCSystemNameGRPC,
+					semconv.ServerAddress("api.example"),
+					testMetricAttr,
+					dynamicAttr,
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
+			t.Setenv("OTEL_GO_X_RPC_METRICS_OPTIN", "server.address,server.port")
+
+			serverMetricReader := metric.NewManualReader()
+			serverMP := metric.NewMeterProvider(metric.WithReader(serverMetricReader))
+			t.Cleanup(func() { assert.NoError(t, serverMP.Shutdown(context.WithoutCancel(t.Context()))) })
+
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err, "failed to open port")
+
+			host, p, err := net.SplitHostPort(listener.Addr().String())
+			require.NoError(t, err)
+			port, err := strconv.Atoi(p)
+			require.NoError(t, err)
+
+			var dialOpts []grpc.DialOption
+			if tt.authority != "" {
+				dialOpts = append(dialOpts, grpc.WithAuthority(tt.authority))
+			}
+
+			client := newGrpcTest(
+				t, listener,
+				dialOpts,
+				[]grpc.ServerOption{
+					grpc.StatsHandler(
+						otelgrpc.NewServerHandler(
+							otelgrpc.WithMeterProvider(serverMP),
+							otelgrpc.WithMetricAttributes(testMetricAttr),
+							otelgrpc.WithMetricAttributesFn(func(context.Context) []attribute.KeyValue {
+								return []attribute.KeyValue{dynamicAttr}
+							}),
+						),
+					),
+				},
+			)
+
+			_, err = client.EmptyCall(t.Context(), &testpb.Empty{})
+			require.NoError(t, err)
+
+			var rm metricdata.ResourceMetrics
+			require.Eventually(t, func() bool {
+				rm = metricdata.ResourceMetrics{}
+				if err := serverMetricReader.Collect(t.Context(), &rm); err != nil {
+					return false
+				}
+				if len(rm.ScopeMetrics) != 1 || len(rm.ScopeMetrics[0].Metrics) != 1 {
+					return false
+				}
+				h, ok := rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[float64])
+				return ok && len(h.DataPoints) == 1
+			}, time.Second, 10*time.Millisecond)
+
+			expectedScopeMetric := metricdata.ScopeMetrics{
+				Scope: instrumentation.Scope{
+					Name:      "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
+					Version:   otelgrpc.Version,
+					SchemaURL: semconv.SchemaURL,
+				},
+				Metrics: []metricdata.Metrics{{
+					Name:        rpcconv.ServerCallDuration{}.Name(),
+					Description: rpcconv.ServerCallDuration{}.Description(),
+					Unit:        rpcconv.ServerCallDuration{}.Unit(),
+					Data: metricdata.Histogram[float64]{
+						Temporality: metricdata.CumulativeTemporality,
+						DataPoints: []metricdata.HistogramDataPoint[float64]{
+							{
+								Attributes: attribute.NewSet(tt.wantAttrs(host, port)...),
+							},
+						},
+					},
+				}},
+			}
+
+			metricdatatest.AssertEqual(
+				t,
+				expectedScopeMetric,
+				rm.ScopeMetrics[0],
+				metricdatatest.IgnoreTimestamp(),
+				metricdatatest.IgnoreValue(),
+				metricdatatest.IgnoreExemplars(),
+			)
+		})
+	}
 }
 
 // Ensure there is no data race for the following scenario:
