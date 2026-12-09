@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	ecsmetadata "github.com/brunoscheufler/aws-ecs-metadata-go"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,6 +29,12 @@ const (
 	metadataV4EnvVar  = "ECS_CONTAINER_METADATA_URI_V4"
 	containerIDLength = 64
 	defaultCgroupPath = "/proc/self/cgroup"
+
+	// dialTimeout bounds the TCP dial to the task metadata endpoint, matching
+	// the default of [http.DefaultTransport]. Without it a caller that passes
+	// a context with no deadline waits for the operating system to give up on
+	// an unreachable endpoint.
+	dialTimeout = 30 * time.Second
 )
 
 var (
@@ -47,7 +55,9 @@ type detectorUtils interface {
 }
 
 // struct implements detectorUtils interface.
-type ecsDetectorUtils struct{}
+type ecsDetectorUtils struct {
+	client *http.Client
+}
 
 // resource detector collects resource information from Elastic Container Service environment.
 type resourceDetector struct {
@@ -62,12 +72,30 @@ var _ resource.Detector = (*resourceDetector)(nil)
 
 // NewResourceDetector returns a resource detector that will detect AWS ECS resources.
 func NewResourceDetector() resource.Detector {
+	// Use a transport with Proxy explicitly disabled. The task metadata
+	// endpoint is a link-local address (169.254.170.2) served by the ECS
+	// agent that must never be reached via an HTTP(S) proxy: doing so would
+	// send task metadata to the proxy and let it answer with forged metadata
+	// in environments where users set HTTP_PROXY/HTTPS_PROXY for outbound
+	// traffic. Keep-alive is disabled because the transport has no shutdown
+	// path: an idle connection would otherwise outlive the detector.
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext:       (&net.Dialer{Timeout: dialTimeout}).DialContext,
+	}
 	return &resourceDetector{
-		utils: ecsDetectorUtils{},
+		utils: ecsDetectorUtils{
+			client: &http.Client{Transport: transport},
+		},
 	}
 }
 
 // Detect finds associated resources when running on ECS environment.
+//
+// If the task metadata is available but the container metadata or the
+// awslogs options of the container cannot be read, the attributes that were
+// detected are returned with [resource.ErrPartialResource].
 func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	metadataURIV3 := os.Getenv(metadataV3EnvVar)
 	metadataURIV4 := os.Getenv(metadataV4EnvVar)
@@ -83,6 +111,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	if err != nil {
 		return empty, err
 	}
+	var errs []error
 	attributes := []attribute.KeyValue{
 		semconv.CloudProviderAWS,
 		semconv.CloudPlatformAWSECS,
@@ -92,7 +121,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	if metadataURIV4 != "" {
 		containerMetadata, err := detector.utils.getContainerMetadataV4(ctx)
 		if err != nil {
-			return empty, err
+			errs = append(errs, err)
 		}
 
 		taskMetadata, err := detector.utils.getTaskMetadataV4(ctx)
@@ -100,9 +129,13 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			return empty, err
 		}
 
+		var containerARN string
+		if containerMetadata != nil {
+			containerARN = containerMetadata.ContainerARN
+		}
 		baseArn := detector.getBaseArn(
 			taskMetadata.TaskARN,
-			containerMetadata.ContainerARN,
+			containerARN,
 			taskMetadata.Cluster,
 		)
 
@@ -110,7 +143,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			if !strings.HasPrefix(taskMetadata.Cluster, "arn:") {
 				taskMetadata.Cluster = fmt.Sprintf("%s:cluster/%s", baseArn, taskMetadata.Cluster)
 			}
-			if !strings.HasPrefix(containerMetadata.ContainerARN, "arn:") {
+			if containerMetadata != nil && !strings.HasPrefix(containerMetadata.ContainerARN, "arn:") {
 				containerMetadata.ContainerARN = fmt.Sprintf("%s:container/%s", baseArn, containerMetadata.ContainerARN)
 			}
 			if !strings.HasPrefix(taskMetadata.TaskARN, "arn:") {
@@ -138,19 +171,22 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			)
 		}
 
-		logAttributes, err := detector.getLogsAttributes(containerMetadata)
-		if err != nil {
-			return empty, err
-		}
-
-		if len(logAttributes) > 0 {
+		if containerMetadata != nil {
+			logAttributes, err := detector.getLogsAttributes(containerMetadata)
+			if err != nil {
+				errs = append(errs, err)
+			}
 			attributes = append(attributes, logAttributes...)
+
+			attributes = append(
+				attributes,
+				semconv.CloudResourceID(containerMetadata.ContainerARN),
+				semconv.AWSECSContainerARN(containerMetadata.ContainerARN),
+			)
 		}
 
 		attributes = append(
 			attributes,
-			semconv.CloudResourceID(containerMetadata.ContainerARN),
-			semconv.AWSECSContainerARN(containerMetadata.ContainerARN),
 			semconv.AWSECSClusterARN(taskMetadata.Cluster),
 			semconv.AWSECSLaunchtypeKey.String(strings.ToLower(taskMetadata.LaunchType)),
 			semconv.AWSECSTaskARN(taskMetadata.TaskARN),
@@ -162,7 +198,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 			attributes = append(attributes, semconv.AWSECSTaskID(taskID))
 		}
 
-		if containerID == "" {
+		if containerID == "" && containerMetadata != nil {
 			// The cgroup parser only matches 64-hex IDs under /ecs/, so it finds none on Fargate.
 			containerID = containerMetadata.DockerID
 		}
@@ -172,7 +208,11 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 		attributes = append(attributes, semconv.ContainerID(containerID))
 	}
 
-	return resource.NewWithAttributes(semconv.SchemaURL, attributes...), nil
+	res := resource.NewWithAttributes(semconv.SchemaURL, attributes...)
+	if len(errs) > 0 {
+		return res, fmt.Errorf("%w: %w", resource.ErrPartialResource, errors.Join(errs...))
+	}
+	return res, nil
 }
 
 // taskIDFromARNResource returns the task ID from the resource part of a task
@@ -243,13 +283,13 @@ func (*resourceDetector) getLogsAttributes(metadata *ecsmetadata.ContainerMetada
 }
 
 // returns metadata v4 for the container.
-func (ecsDetectorUtils) getContainerMetadataV4(ctx context.Context) (*ecsmetadata.ContainerMetadataV4, error) {
-	return ecsmetadata.GetContainerV4(ctx, &http.Client{})
+func (e ecsDetectorUtils) getContainerMetadataV4(ctx context.Context) (*ecsmetadata.ContainerMetadataV4, error) {
+	return ecsmetadata.GetContainerV4(ctx, e.client)
 }
 
 // returns metadata v4 for the task.
-func (ecsDetectorUtils) getTaskMetadataV4(ctx context.Context) (*ecsmetadata.TaskMetadataV4, error) {
-	return ecsmetadata.GetTaskV4(ctx, &http.Client{})
+func (e ecsDetectorUtils) getTaskMetadataV4(ctx context.Context) (*ecsmetadata.TaskMetadataV4, error) {
+	return ecsmetadata.GetTaskV4(ctx, e.client)
 }
 
 // returns docker container ID from default c group path.
