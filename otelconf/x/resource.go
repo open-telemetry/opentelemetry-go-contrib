@@ -6,7 +6,9 @@ package x
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 
@@ -30,7 +32,7 @@ func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.O
 			opts = append(opts, resource.WithContainer())
 		}
 		if d.Host != nil {
-			opts = append(opts, resource.WithHost(), resource.WithOS())
+			opts = append(opts, resource.WithHost(), resource.WithOS(), resource.WithDetectors(hostIDDetector{}))
 		}
 		if d.Process != nil {
 			opts = append(opts, resource.WithProcess())
@@ -40,6 +42,30 @@ func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.O
 		}
 	}
 	return opts
+}
+
+// hostIDDetector wraps the SDK host ID detector so that host ID detection is
+// best-effort: errors are handled instead of returned, since a stable host ID
+// is not available in every environment (for example, containers).
+type hostIDDetector struct {
+	detect func(context.Context) (*resource.Resource, error)
+}
+
+// Detect implements resource.Detector.
+func (d hostIDDetector) Detect(ctx context.Context) (*resource.Resource, error) {
+	detect := d.detect
+	if detect == nil {
+		detect = func(ctx context.Context) (*resource.Resource, error) {
+			return resource.New(ctx, resource.WithHostID())
+		}
+	}
+
+	res, err := detect(ctx)
+	if err != nil {
+		otel.Handle(fmt.Errorf("host ID detection failed: %w", err))
+		return resource.NewSchemaless(), nil
+	}
+	return res, nil
 }
 
 type resourceBuilder func(context.Context, ...resource.Option) (*resource.Resource, error)

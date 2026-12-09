@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Re-add host ID detection to the `host` resource detector in `go.opentelemetry.io/contrib/otelconf/x`, on a best-effort basis: detection errors (for example, in containerized environments) are handled instead of failing resource creation. (#10554)
+
 ### Changed
 
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
