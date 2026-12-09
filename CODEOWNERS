@@ -91,7 +91,6 @@ propagators/b3/                                                         @open-te
 propagators/envcar/                                                     @open-telemetry/go-approvers @Joibel @pellared
 propagators/jaeger/                                                     @open-telemetry/go-approvers @yurishkuro
 propagators/opencensus/                                                 @open-telemetry/go-approvers @dashpole
-propagators/ot/                                                         @open-telemetry/go-approvers @pellared
 
 samplers/jaegerremote/                                                  @open-telemetry/go-approvers @yurishkuro
 samplers/probability/consistent/                                        @open-telemetry/go-approvers

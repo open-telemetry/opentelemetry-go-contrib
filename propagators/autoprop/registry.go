@@ -14,7 +14,6 @@ import (
 	"go.opentelemetry.io/contrib/propagators/aws/xray"
 	"go.opentelemetry.io/contrib/propagators/b3"
 	"go.opentelemetry.io/contrib/propagators/jaeger"
-	"go.opentelemetry.io/contrib/propagators/ot" //nolint:staticcheck // Retain ottrace support during deprecation.
 )
 
 // none is the special "propagator" name that means no propagator shall be
@@ -42,8 +41,6 @@ var propagators = &registry{
 		"jaeger": jaeger.Jaeger{},
 		// AWS X-Ray.
 		"xray": xray.Propagator{},
-		// OpenTracing Trace.
-		"ottrace": ot.OT{},
 
 		// No-op TextMapPropagator.
 		none: noopPropagator,
@@ -96,7 +93,7 @@ func (r *registry) drop(key string) {
 // RegisterTextMapPropagator sets the TextMapPropagator p to be used when the
 // OTEL_PROPAGATORS environment variable contains the propagator name. This
 // will panic if name has already been registered or is a default
-// (tracecontext, baggage, b3, b3multi, jaeger, xray, or ottrace).
+// (tracecontext, baggage, b3, b3multi, jaeger, or xray).
 func RegisterTextMapPropagator(name string, p propagation.TextMapPropagator) {
 	if err := propagators.store(name, p); err != nil {
 		// envRegistry.store will return errDupReg if name is already
@@ -116,7 +113,7 @@ func RegisterTextMapPropagator(name string, p propagation.TextMapPropagator) {
 // passed names of registered TextMapPropagators. Each name must match an
 // already registered TextMapPropagator (see the RegisterTextMapPropagator
 // function for more information) or a default (tracecontext, baggage, b3,
-// b3multi, jaeger, xray, or ottrace).
+// b3multi, jaeger, or xray).
 // Duplicate names are ignored, preserving the order of their first occurrence.
 //
 // If "none" is included in the arguments, or no names are provided, the

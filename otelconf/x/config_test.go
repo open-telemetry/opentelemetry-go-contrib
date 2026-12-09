@@ -74,6 +74,7 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 		yamlConfig            []byte
 		jsonConfig            []byte
 		wantErrT              error
+		wantErrMsg            string
 		wantTextMapPropagator TextMapPropagator
 	}{
 		{
@@ -84,29 +85,41 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 		},
 		{
 			name:       "valid with all propagators",
-			jsonConfig: []byte(`{"b3":{},"b3multi":{},"baggage":{},"jaeger":{},"ottrace":{},"tracecontext":{}}`),
-			yamlConfig: []byte("b3: {}\nb3multi: {}\nbaggage: {}\njaeger: {}\nottrace: {}\ntracecontext: {}\n"),
+			jsonConfig: []byte(`{"b3":{},"b3multi":{},"baggage":{},"jaeger":{},"tracecontext":{}}`),
+			yamlConfig: []byte("b3: {}\nb3multi: {}\nbaggage: {}\njaeger: {}\ntracecontext: {}\n"),
 			wantTextMapPropagator: TextMapPropagator{
 				B3:           B3Propagator{},
 				B3Multi:      B3MultiPropagator{},
 				Baggage:      BaggagePropagator{},
 				Jaeger:       JaegerPropagator{},
-				Ottrace:      OpenTracingPropagator{},
 				Tracecontext: TraceContextPropagator{},
 			},
 		},
 		{
 			name:       "valid with all propagators nil",
-			jsonConfig: []byte(`{"b3":null,"b3multi":null,"baggage":null,"jaeger":null,"ottrace":null,"tracecontext":null}`),
-			yamlConfig: []byte("b3:\nb3multi:\nbaggage:\njaeger:\nottrace:\ntracecontext:\n"),
+			jsonConfig: []byte(`{"b3":null,"b3multi":null,"baggage":null,"jaeger":null,"tracecontext":null}`),
+			yamlConfig: []byte("b3:\nb3multi:\nbaggage:\njaeger:\ntracecontext:\n"),
 			wantTextMapPropagator: TextMapPropagator{
 				B3:           B3Propagator{},
 				B3Multi:      B3MultiPropagator{},
 				Baggage:      BaggagePropagator{},
 				Jaeger:       JaegerPropagator{},
-				Ottrace:      OpenTracingPropagator{},
 				Tracecontext: TraceContextPropagator{},
 			},
+		},
+		{
+			name:       "unsupported ottrace propagator",
+			jsonConfig: []byte(`{"ottrace":{}}`),
+			yamlConfig: []byte("ottrace: {}\n"),
+			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
+			wantErrMsg: "ottrace propagator is no longer supported",
+		},
+		{
+			name:       "unsupported ottrace propagator with null value",
+			jsonConfig: []byte(`{"ottrace":null}`),
+			yamlConfig: []byte("ottrace: null\n"),
+			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
+			wantErrMsg: "ottrace propagator is no longer supported",
 		},
 		{
 			name:       "invalid b3 data",
@@ -133,29 +146,27 @@ func TestUnmarshalTextMapPropagator(t *testing.T) {
 			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
 		},
 		{
-			name:       "invalid ottrace data",
-			jsonConfig: []byte(`{"ottrace":2000}`),
-			yamlConfig: []byte("ottrace: !!str str"),
-			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
-		},
-		{
 			name:       "invalid tracecontext data",
 			jsonConfig: []byte(`{"tracecontext":2000}`),
 			yamlConfig: []byte("tracecontext: !!str str"),
 			wantErrT:   newErrUnmarshal(&TextMapPropagator{}),
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cl := TextMapPropagator{}
-			err := cl.UnmarshalJSON(tt.jsonConfig)
-			assert.ErrorIs(t, err, tt.wantErrT)
-			assert.Equal(t, tt.wantTextMapPropagator, cl)
+		cl := TextMapPropagator{}
+		err := cl.UnmarshalJSON(tt.jsonConfig)
+		assert.ErrorIs(t, err, tt.wantErrT)
+		if tt.wantErrMsg != "" {
+			assert.ErrorContains(t, err, tt.wantErrMsg)
+		}
+		assert.Equal(t, tt.wantTextMapPropagator, cl)
 
-			cl = TextMapPropagator{}
-			err = yaml.Unmarshal(tt.yamlConfig, &cl)
-			assert.ErrorIs(t, err, tt.wantErrT)
-			assert.Equal(t, tt.wantTextMapPropagator, cl)
-		})
+		cl = TextMapPropagator{}
+		err = yaml.Unmarshal(tt.yamlConfig, &cl)
+		assert.ErrorIs(t, err, tt.wantErrT)
+		if tt.wantErrMsg != "" {
+			assert.ErrorContains(t, err, tt.wantErrMsg)
+		}
+		assert.Equal(t, tt.wantTextMapPropagator, cl)
 	}
 }
 
@@ -1012,11 +1023,8 @@ func newV10OpenTelemetryConfig(material testtls.Material) *OpenTelemetryConfigur
 				{
 					Jaeger: JaegerPropagator{},
 				},
-				{
-					Ottrace: OpenTracingPropagator{},
-				},
 			},
-			CompositeList: new("tracecontext,baggage,b3,b3multi,jaeger,ottrace,xray"),
+			CompositeList: new("tracecontext,baggage,b3,b3multi,jaeger,xray"),
 		},
 		Resource: &Resource{
 			Attributes: []AttributeNameValue{

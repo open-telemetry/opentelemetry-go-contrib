@@ -77,10 +77,8 @@ require (
 	go.opentelemetry.io/contrib/propagators/aws v1.48.0 // indirect
 	go.opentelemetry.io/contrib/propagators/b3 v1.48.0 // indirect
 	go.opentelemetry.io/contrib/propagators/jaeger v1.48.0 // indirect
-	go.opentelemetry.io/contrib/propagators/ot v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
-	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
@@ -108,8 +106,6 @@ replace go.opentelemetry.io/contrib/propagators/b3 => ../propagators/b3
 replace go.opentelemetry.io/contrib/propagators/aws => ../propagators/aws
 
 replace go.opentelemetry.io/contrib/propagators/autoprop => ../propagators/autoprop
-
-replace go.opentelemetry.io/contrib/propagators/ot => ../propagators/ot
 
 replace go.opentelemetry.io/contrib/propagators/jaeger => ../propagators/jaeger
 

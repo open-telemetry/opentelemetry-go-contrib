@@ -213,11 +213,22 @@ func (j *LogRecordExporter) UnmarshalYAML(node *yaml.Node) error {
 
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (j *TextMapPropagator) UnmarshalYAML(node *yaml.Node) error {
+	var keys map[string]any
+	if err := node.Decode(&keys); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if _, exists := keys["ottrace"]; exists {
+		return errors.Join(
+			newErrUnmarshal(j),
+			errors.New("ottrace propagator is no longer supported"),
+		)
+	}
 	type Plain TextMapPropagator
 	var plain Plain
 	if err := node.Decode(&plain); err != nil {
 		return errors.Join(newErrUnmarshal(j), err)
 	}
+
 	// b3 can be nil, must check and set here
 	if hasYAMLMapKey(node, "b3") && plain.B3 == nil {
 		plain.B3 = B3Propagator{}
@@ -234,10 +245,6 @@ func (j *TextMapPropagator) UnmarshalYAML(node *yaml.Node) error {
 	if hasYAMLMapKey(node, "jaeger") && plain.Jaeger == nil {
 		plain.Jaeger = JaegerPropagator{}
 	}
-	// ottrace can be nil, must check and set here
-	if hasYAMLMapKey(node, "ottrace") && plain.Ottrace == nil {
-		plain.Ottrace = OpenTracingPropagator{}
-	}
 	// tracecontext can be nil, must check and set here
 	if hasYAMLMapKey(node, "tracecontext") && plain.Tracecontext == nil {
 		plain.Tracecontext = TraceContextPropagator{}
@@ -252,7 +259,6 @@ func (j *TextMapPropagator) UnmarshalYAML(node *yaml.Node) error {
 	delete(raw, "b3multi")
 	delete(raw, "baggage")
 	delete(raw, "jaeger")
-	delete(raw, "ottrace")
 	delete(raw, "tracecontext")
 
 	if len(raw) > 0 {

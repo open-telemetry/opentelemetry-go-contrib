@@ -26,6 +26,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   For whole-message byte counts, use the `http.request.body.size` and `http.response.body.size` attributes on the server span. The removed per-operation keys have no direct semantic-convention replacements. (#10458)
 - Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
 
+### Removed
+
+- Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `autoprop` and `otelconf`. (#10521)
+
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
 

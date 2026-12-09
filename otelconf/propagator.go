@@ -24,6 +24,11 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 
 	names := map[string]struct{}{}
 	for _, propagator := range p.Composite {
+		for key := range propagator.AdditionalProperties {
+			if strings.EqualFold(key, "ottrace") {
+				return nil, newErrInvalid("ottrace propagator is no longer supported")
+			}
+		}
 		if propagator.B3 != nil {
 			names["b3"] = struct{}{}
 		}
@@ -35,9 +40,6 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		}
 		if propagator.Jaeger != nil {
 			names["jaeger"] = struct{}{}
-		}
-		if propagator.Ottrace != nil {
-			names["ottrace"] = struct{}{}
 		}
 		if propagator.Tracecontext != nil {
 			names["tracecontext"] = struct{}{}
