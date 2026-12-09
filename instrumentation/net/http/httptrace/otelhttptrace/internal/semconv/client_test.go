@@ -25,6 +25,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
+	"go.opentelemetry.io/otel/semconv/v1.27.0"
 )
 
 func TestHTTPClientStatus(t *testing.T) {
@@ -1042,6 +1043,22 @@ func TestHTTPClient_RequestTraceAttrs(t *testing.T) {
 		attribute.String("server.address", "example.com"),
 		attribute.Int("server.port", 8080),
 	}, got)
+}
+
+func TestHTTPClient_RequestTraceAttrs_NonHTTPProtocol(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com/path",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+	req.Proto = "SPDY/3.1"
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+
+	assert.Contains(t, got, semconv.NetworkProtocolName("spdy"))
+	assert.Contains(t, got, semconv.NetworkProtocolVersion("3.1"))
 }
 
 func TestHTTPClient_MaxRequestTraceAttrs(t *testing.T) {
