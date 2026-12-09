@@ -1,5 +1,7 @@
 # GCP Resource detector
 
+[![Go Reference](https://pkg.go.dev/badge/go.opentelemetry.io/contrib/detectors/gcp.svg)](https://pkg.go.dev/go.opentelemetry.io/contrib/detectors/gcp)
+
 The GCP resource detector supports detecting resources on:
 
 * Google Compute Engine (GCE)
