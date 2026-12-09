@@ -72,6 +72,10 @@ func TestServerAddrAttrsFromTarget(t *testing.T) {
 		{"dns named port", "svc:https", "dns:///svc:https", []attribute.KeyValue{addr("svc")}},
 		{"dns ipv6", "[::1]:8080", "dns:///[::1]:8080", []attribute.KeyValue{addr("::1"), port(8080)}},
 		{"dns bare ipv6", "::1", "dns:///::1", []attribute.KeyValue{addr("::1")}},
+		{"dns bracketed ipv6 portless", "dns:///[::1]", "dns:///[::1]", []attribute.KeyValue{addr("::1")}},
+		{"dns ipv6 zone", "dns:///fe80::1%25lo", "dns:///fe80::1%lo", []attribute.KeyValue{addr("fe80::1%lo")}},
+		{"dns bracketed ipv6 zone portless", "dns:///[fe80::1%25lo]", "dns:///[fe80::1%lo]", []attribute.KeyValue{addr("fe80::1%lo")}},
+		{"dns bracketed ipv6 zone with port", "dns:///[fe80::1%25lo]:8080", "dns:///[fe80::1%lo]:8080", []attribute.KeyValue{addr("fe80::1%lo"), port(8080)}},
 		{"passthrough", "passthrough:///127.0.0.1:7777", "passthrough:///127.0.0.1:7777", []attribute.KeyValue{addr("127.0.0.1"), port(7777)}},
 		{"passthrough non-address endpoint", "passthrough:///bufnet", "passthrough:///bufnet", []attribute.KeyValue{addr("bufnet")}},
 		{"passthrough ipv6", "passthrough:///[::1]:8080", "passthrough:///[::1]:8080", []attribute.KeyValue{addr("::1"), port(8080)}},
@@ -80,6 +84,11 @@ func TestServerAddrAttrsFromTarget(t *testing.T) {
 		{"dns empty host", "dns:///:443", "dns:///:443", []attribute.KeyValue{addr("dns:///:443")}},
 		{"passthrough empty host", "passthrough:///:443", "passthrough:///:443", []attribute.KeyValue{addr("passthrough:///:443")}},
 		{"bare empty host", ":443", "dns:///:443", []attribute.KeyValue{addr(":443")}},
+		// A port separator without a port: gRPC's DNS resolver rejects it.
+		{"dns trailing colon", "dns:///127.0.0.1:", "dns:///127.0.0.1:", []attribute.KeyValue{addr("dns:///127.0.0.1:")}},
+		{"dns bracketed trailing colon", "dns:///[::1]:", "dns:///[::1]:", []attribute.KeyValue{addr("dns:///[::1]:")}},
+		{"dns default scheme trailing colon", "127.0.0.1:", "dns:///127.0.0.1:", []attribute.KeyValue{addr("127.0.0.1:")}},
+		{"passthrough trailing colon", "passthrough:///127.0.0.1:", "passthrough:///127.0.0.1:", []attribute.KeyValue{addr("passthrough:///127.0.0.1:")}},
 		{"unregistered scheme with path", "xds:///svc", "dns:///xds:///svc", []attribute.KeyValue{addr("xds:///svc")}},
 		{"unregistered address list", "ipv4:198.51.100.123:50051,198.51.100.124:50051", "dns:///ipv4:198.51.100.123:50051,198.51.100.124:50051", []attribute.KeyValue{addr("ipv4:198.51.100.123:50051,198.51.100.124:50051")}},
 

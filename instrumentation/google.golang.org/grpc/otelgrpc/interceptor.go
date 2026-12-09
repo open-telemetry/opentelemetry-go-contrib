@@ -8,6 +8,7 @@ package otelgrpc
 import (
 	"context"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -116,29 +117,34 @@ func serverAddrAttrsFromTarget(target, canonical string) []attribute.KeyValue {
 }
 
 // hostPortAttrs returns the server address attributes for a dns or
-// passthrough endpoint of the form host[:port], or nil if ep has no usable
-// host.
+// passthrough endpoint, parsed in the same order as gRPC's DNS resolver, or
+// nil if ep has no usable host. Unlike gRPC, it does not fill in a default
+// port or "localhost" for an empty host: neither is part of the target.
 func hostPortAttrs(ep string) []attribute.KeyValue {
 	if ep == "" || strings.Contains(ep, "/") {
 		return nil
 	}
-	h, pStr, err := net.SplitHostPort(ep)
-	if err != nil {
-		// A host without a port, including a bare IPv6 address.
-		if !strings.Contains(ep, ":") || net.ParseIP(ep) != nil {
-			return []attribute.KeyValue{semconv.ServerAddress(ep)}
+	// A bare IPv4 or IPv6 address, including one with an IPv6 zone.
+	if _, err := netip.ParseAddr(ep); err == nil {
+		return []attribute.KeyValue{semconv.ServerAddress(ep)}
+	}
+	if h, pStr, err := net.SplitHostPort(ep); err == nil {
+		// gRPC rejects a separator without a port ("host:"), and an empty
+		// host names no server.
+		if h == "" || pStr == "" {
+			return nil
 		}
-		return nil
-	}
-	if h == "" {
-		return nil
-	}
-	p, err := strconv.Atoi(pStr)
-	if err != nil {
+		if p, err := strconv.Atoi(pStr); err == nil {
+			return []attribute.KeyValue{semconv.ServerAddress(h), semconv.ServerPort(p)}
+		}
 		// Named ports such as "https" are not a server.port value.
 		return []attribute.KeyValue{semconv.ServerAddress(h)}
 	}
-	return []attribute.KeyValue{semconv.ServerAddress(h), semconv.ServerPort(p)}
+	// No port: a host name or a bracketed IPv6 address ("[::1]").
+	if h, _, err := net.SplitHostPort(ep + ":0"); err == nil && h != "" {
+		return []attribute.KeyValue{semconv.ServerAddress(h)}
+	}
+	return nil
 }
 
 // unixSocketName returns the socket name gRPC's Unix resolvers dial for
