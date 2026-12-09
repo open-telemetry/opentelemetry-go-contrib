@@ -91,7 +91,16 @@ func TestServerAddrAttrsFromTarget(t *testing.T) {
 		{"unix escaped question mark", "unix:///tmp/grpc%3Fsocket", "unix:///tmp/grpc?socket", []attribute.KeyValue{addr("/tmp/grpc?socket")}},
 		{"unix-abstract opaque", "unix-abstract:grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@grpc.sock")}},
 		{"unix-abstract hierarchical", "unix-abstract:///grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@/grpc.sock")}},
-		{"unix default scheme", "/tmp/grpc.sock", "unix:////tmp/grpc.sock", []attribute.KeyValue{addr("/tmp/grpc.sock")}},
+		// unix as the default scheme: gRPC dials the path of the URL it builds as
+		// "unix:///" + target, so the socket name gains a leading "/" and is
+		// unescaped. Not covered end to end: resolver.SetDefaultScheme also sets
+		// a process-wide flag gRPC never clears, which would change the default
+		// scheme of every later grpc.NewClient in this test binary.
+		{"unix default scheme absolute", "/tmp/grpc.sock", "unix:////tmp/grpc.sock", []attribute.KeyValue{addr("//tmp/grpc.sock")}},
+		{"unix default scheme relative", "relative.sock", "unix:///relative.sock", []attribute.KeyValue{addr("/relative.sock")}},
+		{"unix default scheme relative dir", "dir/relative.sock", "unix:///dir/relative.sock", []attribute.KeyValue{addr("/dir/relative.sock")}},
+		{"unix default scheme escaped", "my%20sock", "unix:///my sock", []attribute.KeyValue{addr("/my sock")}},
+		{"unix-abstract default scheme", "grpc.sock", "unix-abstract:///grpc.sock", []attribute.KeyValue{addr("@/grpc.sock")}},
 
 		// Any other scheme: full target, no port.
 		{"xds", "xds:///my-service:50051", "xds:///my-service:50051", []attribute.KeyValue{addr("xds:///my-service:50051")}},

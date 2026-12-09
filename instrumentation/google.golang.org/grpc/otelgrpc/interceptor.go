@@ -144,17 +144,19 @@ func hostPortAttrs(ep string) []attribute.KeyValue {
 // unixSocketName returns the socket name gRPC's Unix resolvers dial for
 // target, or "" if there is none.
 func unixSocketName(scheme, target string) string {
-	var name string
-	if u, err := url.Parse(target); err == nil && u.Scheme == scheme {
-		// Same reading as gRPC's Unix resolver: the URL path, else the opaque
-		// part ("unix:relative.sock").
-		name = u.Path
-		if name == "" {
-			name = u.Opaque
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != scheme {
+		// The scheme came from the default scheme. gRPC then parses
+		// scheme + ":///" + target, so the name gains a leading "/".
+		if u, err = url.Parse(scheme + ":///" + target); err != nil {
+			return ""
 		}
-	} else {
-		// The scheme came from the default scheme, so target is the endpoint.
-		name = target
+	}
+	// Same reading as gRPC's Unix resolver: the URL path, else the opaque
+	// part ("unix:relative.sock").
+	name := u.Path
+	if name == "" {
+		name = u.Opaque
 	}
 	if name != "" && scheme == "unix-abstract" {
 		return "@" + name
