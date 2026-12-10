@@ -11,6 +11,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 
 - Add opt-in `server.address` and `server.port` attributes to `rpc.server.call.duration` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`, enabled by listing them in the `OTEL_GO_X_RPC_METRICS_OPTIN` environment variable. (#10493)
+- Add `WithMaxSpanNames` and the `SpanProcessorOption` type to `go.opentelemetry.io/contrib/zpages` to configure how many distinct span names `SpanProcessor` retains completed span samples for. The default remains 2000. (#10276)
+- Report the retention limits of `SpanProcessor` on the tracez summary page of `go.opentelemetry.io/contrib/zpages`: how many ended spans were not sampled once the distinct span name limit was reached, and how many active spans were evicted to make room for newer ones. (#10276)
 
 ### Changed
 

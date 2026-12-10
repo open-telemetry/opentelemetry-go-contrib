@@ -975,3 +975,186 @@ func createActiveSpans(tracer trace.Tracer, spanName string, numSpans int) []tra
 	}
 	return spans
 }
+
+func TestSpanProcessorMaxSpanNamesOption(t *testing.T) {
+	zsp := NewSpanProcessor(WithMaxSpanNames(2))
+	tracerProvider := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSpanProcessor(zsp),
+	)
+	tracer := tracerProvider.Tracer("test")
+
+	status := zsp.retentionStatus()
+	assert.Equal(t, int64(2), status.maxSpanNames)
+	assert.False(t, status.spanNamesFull)
+	assert.Zero(t, status.notSampled)
+
+	for _, name := range []string{"first-span", "second-span"} {
+		_, span := tracer.Start(t.Context(), name)
+		span.End()
+	}
+	status = zsp.retentionStatus()
+	assert.True(t, status.spanNamesFull)
+	assert.Zero(t, status.notSampled)
+
+	// An unseen span name past the limit is tracked while active, removed on
+	// OnEnd, not sampled, and counted as not sampled.
+	_, overflowSpan := tracer.Start(t.Context(), "overflow-span")
+	assert.Len(t, zsp.activeSpans("overflow-span"), 1)
+	overflowSpan.End()
+	assert.Empty(t, zsp.activeSpans("overflow-span"))
+	assert.Empty(t, totalLatencySamples(zsp, "overflow-span"))
+	assert.Len(t, zsp.spansPerMethod(), 2)
+	assert.Equal(t, int64(1), zsp.retentionStatus().notSampled)
+
+	// An admitted span name keeps being sampled past the limit. The end time
+	// is a minute out so the latency bucket accepts a second sample.
+	zsp.OnEnd(&testSpan{
+		name:      "first-span",
+		startTime: time.Now().Add(time.Minute),
+		endTime:   time.Now().Add(time.Minute + time.Millisecond),
+		status:    sdktrace.Status{Code: codes.Ok},
+	})
+	assert.Equal(t, 2, totalLatencySamples(zsp, "first-span"))
+	assert.Equal(t, int64(1), zsp.retentionStatus().notSampled)
+
+	// Shutdown releases the counters along with the rest of the state.
+	require.NoError(t, zsp.Shutdown(t.Context()))
+	status = zsp.retentionStatus()
+	assert.Equal(t, int64(2), status.maxSpanNames)
+	assert.False(t, status.spanNamesFull)
+	assert.Zero(t, status.notSampled)
+}
+
+func TestSpanProcessorRetentionStatusEvictedActiveSpans(t *testing.T) {
+	zsp := NewSpanProcessor()
+
+	// makeShardSpan builds a span guaranteed to map to shard 1 since
+	// (tid[0] ^ sid[0] ^ sid[7]) == 1.
+	makeShardSpan := func(id int) *testSpan {
+		var tid [16]byte
+		tid[1] = byte(id >> 8)
+		tid[2] = byte(id)
+		tid[15] = 1
+		var sid [8]byte
+		sid[1] = byte(id >> 8)
+		sid[2] = byte(id)
+		sid[7] = 1
+		return &testSpan{
+			spanContext: trace.NewSpanContext(trace.SpanContextConfig{
+				TraceID:    tid,
+				SpanID:     sid,
+				TraceFlags: 1,
+			}),
+			name:      "active-span",
+			startTime: time.Unix(10, 0),
+			endTime:   time.Unix(11, 0),
+		}
+	}
+
+	// Filling a shard to exact capacity evicts nothing.
+	for i := range maxActiveSpansPerShard {
+		zsp.OnStart(t.Context(), makeShardSpan(i+1))
+	}
+	assert.Zero(t, zsp.retentionStatus().evictedActiveSpans)
+
+	// Every span past the per-shard capacity drops the oldest one.
+	for i := range 3 {
+		zsp.OnStart(t.Context(), makeShardSpan(maxActiveSpansPerShard+i+1))
+	}
+	assert.Equal(t, int64(3), zsp.retentionStatus().evictedActiveSpans)
+
+	// Refreshing an active span moves it to the tail without evicting.
+	zsp.OnStart(t.Context(), makeShardSpan(maxActiveSpansPerShard+1))
+	assert.Equal(t, int64(3), zsp.retentionStatus().evictedActiveSpans)
+
+	require.NoError(t, zsp.Shutdown(t.Context()))
+	assert.Zero(t, zsp.retentionStatus().evictedActiveSpans)
+}
+
+// BenchmarkSpanProcessorSpanNameAdmission measures OnEnd for span names that
+// have no sample store yet, both while the unique span name limit leaves room
+// and once it is reached. BenchmarkSpanProcessorOnStartOnEnd covers the path
+// for names that are already admitted.
+func BenchmarkSpanProcessorSpanNameAdmission(b *testing.B) {
+	// generation is the number of names admitted before the processor is
+	// replaced, which keeps retained sample stores bounded.
+	const generation = 256
+	names := make([]string, generation)
+	for i := range names {
+		names[i] = "bench-span-" + strconv.Itoa(i)
+	}
+	// The span context is left zero so OnEnd skips active span tracking and
+	// only the sampling path is measured.
+	newBenchSpan := func(name string) *testSpan {
+		return &testSpan{
+			name:      name,
+			startTime: time.Unix(10, 0),
+			endTime:   time.Unix(10, int64(time.Millisecond)),
+			status:    sdktrace.Status{Code: codes.Ok},
+		}
+	}
+
+	b.Run("Admit", func(b *testing.B) {
+		zsp := NewSpanProcessor(WithMaxSpanNames(generation))
+		ts := newBenchSpan("")
+		i := 0
+		b.ReportAllocs()
+		for b.Loop() {
+			if i == generation {
+				b.StopTimer()
+				zsp = NewSpanProcessor(WithMaxSpanNames(generation))
+				i = 0
+				b.StartTimer()
+			}
+			ts.name = names[i]
+			zsp.OnEnd(ts)
+			i++
+		}
+	})
+
+	b.Run("Rejected", func(b *testing.B) {
+		zsp := NewSpanProcessor(WithMaxSpanNames(1))
+		zsp.OnEnd(newBenchSpan(names[0]))
+		ts := newBenchSpan("unseen-span")
+		b.ReportAllocs()
+		for b.Loop() {
+			zsp.OnEnd(ts)
+		}
+	})
+
+	b.Run("AdmitParallel", func(b *testing.B) {
+		var sp atomic.Pointer[SpanProcessor]
+		sp.Store(NewSpanProcessor(WithMaxSpanNames(generation)))
+		var next atomic.Uint64
+		b.ReportAllocs()
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			ts := newBenchSpan("")
+			for pb.Next() {
+				id := next.Add(1) - 1
+				// Replace the processor once a generation of names has been
+				// claimed. Racing workers may admit into either generation,
+				// so a few iterations measure an already admitted name.
+				if id > 0 && id%generation == 0 {
+					sp.Store(NewSpanProcessor(WithMaxSpanNames(generation)))
+				}
+				ts.name = names[id%generation]
+				sp.Load().OnEnd(ts)
+			}
+		})
+	})
+
+	b.Run("RejectedParallel", func(b *testing.B) {
+		zsp := NewSpanProcessor(WithMaxSpanNames(1))
+		zsp.OnEnd(newBenchSpan(names[0]))
+		b.ReportAllocs()
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			ts := newBenchSpan("unseen-span")
+			for pb.Next() {
+				zsp.OnEnd(ts)
+			}
+		})
+	})
+}

@@ -1,3 +1,8 @@
+{{if .MaxSpanNamesReached}}<p><b>Note:</b> samples of completed spans are retained for at most {{.MaxSpanNames}} distinct span names, and that limit has been reached.
+{{if .NotSampledSpans}}{{.NotSampledSpans}} ended span(s) with other names were not sampled.{{else}}Ended spans with other names will not be sampled.{{end}}
+Those spans appear in the table below only while they are running. Raise the limit with zpages.WithMaxSpanNames if samples for more span names are needed.</p>{{end}}
+{{if .EvictedActiveSpans}}<p><b>Note:</b> {{.EvictedActiveSpans}} active span(s) have been dropped to make room for newer ones, so the Running counts in the table below can undercount.
+Spans that are never ended, such as leaked spans, fill that capacity and cause the oldest active spans to be dropped.</p>{{end}}
 <table style="border-spacing: 0">
     <tr>
         <td colspan=1 align=left><b>Span Name</b></td>
