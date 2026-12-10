@@ -27,11 +27,9 @@ func TestHandlerSpanConcurrentSetAttributes(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, code := range []int{200, 400, 404, 500, 502, 503} {
 			for range 8 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					hs.SetAttributes(semconv.HTTPResponseStatusCode(code))
-				}()
+				})
 			}
 		}
 		wg.Wait()
