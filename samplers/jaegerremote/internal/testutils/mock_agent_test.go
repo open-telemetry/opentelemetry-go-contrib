@@ -21,9 +21,10 @@ package testutils
 import (
 	"testing"
 
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 )
 
 func TestMockAgentSamplingManager(t *testing.T) {
@@ -36,20 +37,20 @@ func TestMockAgentSamplingManager(t *testing.T) {
 	err = getJSON(t.Context(), "http://"+mockAgent.SamplingServerAddr()+"/?service=a&service=b", nil)
 	require.Error(t, err, "Too many 'service' parameters")
 
-	var resp jaeger_api_v2.SamplingStrategyResponse
+	var resp sampling.StrategyResponse
 	err = getJSON(t.Context(), "http://"+mockAgent.SamplingServerAddr()+"/?service=something", &resp)
 	require.NoError(t, err)
-	assert.Equal(t, jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, resp.StrategyType)
+	assert.Equal(t, sampling.StrategyTypeProbabilistic, resp.StrategyType)
 
-	mockAgent.AddSamplingStrategy("service123", &jaeger_api_v2.SamplingStrategyResponse{
-		StrategyType: jaeger_api_v2.SamplingStrategyType_RATE_LIMITING,
-		RateLimitingSampling: &jaeger_api_v2.RateLimitingSamplingStrategy{
+	mockAgent.AddSamplingStrategy("service123", &sampling.StrategyResponse{
+		StrategyType: sampling.StrategyTypeRateLimiting,
+		RateLimitingSampling: &sampling.RateLimitingStrategy{
 			MaxTracesPerSecond: 123,
 		},
 	})
 	err = getJSON(t.Context(), "http://"+mockAgent.SamplingServerAddr()+"/?service=service123", &resp)
 	require.NoError(t, err)
-	assert.Equal(t, jaeger_api_v2.SamplingStrategyType_RATE_LIMITING, resp.StrategyType)
+	assert.Equal(t, sampling.StrategyTypeRateLimiting, resp.StrategyType)
 	require.NotNil(t, resp.RateLimitingSampling)
 	assert.EqualValues(t, 123, resp.RateLimitingSampling.MaxTracesPerSecond)
 }

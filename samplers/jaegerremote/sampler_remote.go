@@ -21,6 +21,7 @@ package jaegerremote
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,9 +31,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gogo/protobuf/jsonpb"
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"go.opentelemetry.io/otel/sdk/trace"
+
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 )
 
 const (
@@ -204,12 +205,8 @@ type probabilisticSamplerUpdater struct {
 
 // Update implements Update of samplerUpdater.
 func (u *probabilisticSamplerUpdater) Update(sampler trace.Sampler, strategy any) (trace.Sampler, error) {
-	type response interface {
-		GetProbabilisticSampling() *jaeger_api_v2.ProbabilisticSamplingStrategy
-	}
-	var _ response = new(jaeger_api_v2.SamplingStrategyResponse) // sanity signature check
-	if resp, ok := strategy.(response); ok {
-		if probabilistic := resp.GetProbabilisticSampling(); probabilistic != nil {
+	if resp, ok := strategy.(*sampling.StrategyResponse); ok {
+		if probabilistic := resp.ProbabilisticSampling; probabilistic != nil {
 			if ps, ok := sampler.(*probabilisticSampler); ok {
 				if err := ps.Update(probabilistic.SamplingRate); err != nil {
 					return nil, err
@@ -231,12 +228,8 @@ type rateLimitingSamplerUpdater struct {
 
 // Update implements Update of samplerUpdater.
 func (u *rateLimitingSamplerUpdater) Update(sampler trace.Sampler, strategy any) (trace.Sampler, error) {
-	type response interface {
-		GetRateLimitingSampling() *jaeger_api_v2.RateLimitingSamplingStrategy
-	}
-	var _ response = new(jaeger_api_v2.SamplingStrategyResponse) // sanity signature check
-	if resp, ok := strategy.(response); ok {
-		if rateLimiting := resp.GetRateLimitingSampling(); rateLimiting != nil {
+	if resp, ok := strategy.(*sampling.StrategyResponse); ok {
+		if rateLimiting := resp.RateLimitingSampling; rateLimiting != nil {
 			rateLimit := float64(rateLimiting.MaxTracesPerSecond)
 			if rl, ok := sampler.(*rateLimitingSampler); ok {
 				rl.Update(rateLimit)
@@ -261,12 +254,8 @@ type perOperationSamplerUpdater struct {
 
 // Update implements Update of samplerUpdater.
 func (u *perOperationSamplerUpdater) Update(sampler trace.Sampler, strategy any) (trace.Sampler, error) {
-	type response interface {
-		GetOperationSampling() *jaeger_api_v2.PerOperationSamplingStrategies
-	}
-	var _ response = new(jaeger_api_v2.SamplingStrategyResponse) // sanity signature check
-	if p, ok := strategy.(response); ok {
-		if operations := p.GetOperationSampling(); operations != nil {
+	if p, ok := strategy.(*sampling.StrategyResponse); ok {
+		if operations := p.OperationSampling; operations != nil {
 			if as, ok := sampler.(*perOperationSampler); ok {
 				as.update(operations)
 				return as, nil
@@ -346,12 +335,9 @@ func samplingStrategyURL(serverURL, serviceName string) (string, error) {
 type samplingStrategyParserImpl struct{}
 
 func (*samplingStrategyParserImpl) Parse(response []byte) (any, error) {
-	strategy := new(jaeger_api_v2.SamplingStrategyResponse)
-	// Official Jaeger Remote Sampling protocol contains enums encoded as strings.
-	// Legacy protocol contains enums as numbers.
-	// Gogo's jsonpb module can parse either format.
-	// Cf. https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3184
-	if err := jsonpb.Unmarshal(bytes.NewReader(response), strategy); err != nil {
+	strategy := new(sampling.StrategyResponse)
+	// Content after the first JSON value is ignored, as jsonpb ignored it.
+	if err := json.NewDecoder(bytes.NewReader(response)).Decode(strategy); err != nil {
 		return nil, err
 	}
 	return strategy, nil
