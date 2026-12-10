@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/felixge/httpsnoop"
@@ -46,9 +45,6 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	)
 	if cfg.Propagators == nil {
 		cfg.Propagators = otel.GetTextMapPropagator()
-	}
-	if cfg.spanNameFormatter == nil {
-		cfg.spanNameFormatter = defaultSpanNameFunc
 	}
 	if cfg.MeterProvider == nil {
 		cfg.MeterProvider = otel.GetMeterProvider()
@@ -91,38 +87,6 @@ type traceware struct {
 	metricAttributesFn func(*http.Request) []attribute.KeyValue
 }
 
-// validMethods are all the OTel recognized HTTP methods.
-var validMethods = map[string]struct{}{
-	http.MethodGet:     {},
-	http.MethodHead:    {},
-	http.MethodPost:    {},
-	http.MethodPut:     {},
-	http.MethodPatch:   {},
-	http.MethodDelete:  {},
-	http.MethodConnect: {},
-	http.MethodOptions: {},
-	http.MethodTrace:   {},
-}
-
-// defaultSpanNameFunc returns the semconv based default span name.
-func defaultSpanNameFunc(routeName string, r *http.Request) string {
-	method := normalizeMethod(r.Method, "HTTP")
-	if routeName == "" {
-		return method
-	}
-	return method + " " + routeName
-}
-
-// normalizeMethod returns the upper-cased m if it is a known HTTP method,
-// otherwise fallback. Upper-casing matches how http.request.method is recorded.
-func normalizeMethod(m, fallback string) string {
-	m = strings.ToUpper(m)
-	if _, ok := validMethods[m]; !ok {
-		return fallback
-	}
-	return m
-}
-
 // ServeHTTP implements the http.Handler interface. It does the actual
 // tracing of the request.
 func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -150,11 +114,29 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	routeStr := extractRoute(r)
-	if routeStr != "" {
+	spanName := ""
+
+	if routeStr == "" {
+		spanName = tw.semconv.SpanMethod(r.Method)
+		if routeStr != "" {
+			// add route attribute
+			spanName += " " + routeStr
+		}
+		if tw.spanNameFormatter != nil {
+			spanName = tw.spanNameFormatter(routeStr, r)
+		}
+	} else {
 		rAttr := tw.semconv.Route(routeStr)
 		opts = append(opts, trace.WithAttributes(rAttr))
+
+		if tw.spanNameFormatter != nil {
+			spanName = tw.spanNameFormatter(routeStr, r)
+		} else {
+			spanName = tw.semconv.SpanMethod(r.Method) + " " + routeStr
+		}
 	}
-	ctx, span := tw.tracer.Start(ctx, tw.spanNameFormatter(routeStr, r), opts...)
+
+	ctx, span := tw.tracer.Start(ctx, spanName, opts...)
 	defer span.End()
 
 	readRecordFunc := func(int64) {}

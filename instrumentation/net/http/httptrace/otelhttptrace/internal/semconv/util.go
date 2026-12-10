@@ -9,6 +9,7 @@ package semconv
 import (
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -119,25 +120,54 @@ func includeProtocolName(name, version string) bool {
 	return name != "" && name != "http" && version != ""
 }
 
-var methodLookup = map[string]attribute.KeyValue{
-	http.MethodConnect: semconvNew.HTTPRequestMethodConnect,
-	http.MethodDelete:  semconvNew.HTTPRequestMethodDelete,
-	http.MethodGet:     semconvNew.HTTPRequestMethodGet,
-	http.MethodHead:    semconvNew.HTTPRequestMethodHead,
-	http.MethodOptions: semconvNew.HTTPRequestMethodOptions,
-	http.MethodPatch:   semconvNew.HTTPRequestMethodPatch,
-	http.MethodPost:    semconvNew.HTTPRequestMethodPost,
-	http.MethodPut:     semconvNew.HTTPRequestMethodPut,
-	http.MethodTrace:   semconvNew.HTTPRequestMethodTrace,
+const knownHTTPMethodsEnv = "OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"
+
+var defaultKnownHTTPMethods = []string{
+	http.MethodConnect,
+	http.MethodDelete,
+	http.MethodGet,
+	http.MethodHead,
+	http.MethodOptions,
+	http.MethodPatch,
+	http.MethodPost,
+	http.MethodPut,
+	http.MethodTrace,
+	"QUERY",
 }
 
-func httpMethodSpanName(method string) string {
-	method = strings.ToUpper(method)
-	if _, ok := methodLookup[method]; !ok {
-		return "HTTP"
+// newMethodLookupFrom creates a method lookup from the provided methods.
+// A nil slice uses the default known methods; an empty non-nil slice
+// intentionally creates an empty lookup.
+func newMethodLookupFrom(methods []string) map[string]attribute.KeyValue {
+	if methods == nil {
+		methods = defaultKnownHTTPMethods
 	}
-	return method
+
+	lookup := make(map[string]attribute.KeyValue, len(methods))
+	for _, method := range methods {
+		method = strings.TrimSpace(method)
+		if method == "" {
+			continue
+		}
+		lookup[method] = semconvNew.HTTPRequestMethodKey.String(method)
+	}
+
+	return lookup
 }
+
+var defaultMethodLookup = newMethodLookupFrom(defaultKnownHTTPMethods)
+
+func newMethodLookup() map[string]attribute.KeyValue {
+	methods, configured := os.LookupEnv(knownHTTPMethodsEnv)
+	if !configured {
+		return defaultMethodLookup
+	}
+
+	return newMethodLookupFrom(strings.Split(methods, ","))
+}
+
+// Retained for package-level helpers and zero-value HTTPClient/HTTPServer instances.
+var methodLookup = defaultMethodLookup
 
 func handleErr(err error) {
 	if err != nil {
@@ -145,14 +175,37 @@ func handleErr(err error) {
 	}
 }
 
-func standardizeHTTPMethod(method string) string {
-	method = strings.ToUpper(method)
-	switch method {
-	case http.MethodConnect, http.MethodDelete, http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodTrace:
-	default:
-		method = "_OTHER"
+func spanMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) string {
+	if standardizedHTTPMethodWithLookup(method, lookup) == "_OTHER" {
+		return "HTTP"
 	}
 	return method
+}
+
+func standardizeHTTPMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) (string, attribute.KeyValue, bool) {
+	if lookup == nil {
+		lookup = methodLookup
+	}
+
+	attr, ok := lookup[method]
+	if !ok {
+		return "_OTHER", attribute.KeyValue{}, false
+	}
+	return method, attr, true
+}
+
+func standardizedHTTPMethodWithLookup(
+	method string,
+	lookup map[string]attribute.KeyValue,
+) string {
+	standardized, _, _ := standardizeHTTPMethodWithLookup(method, lookup)
+	return standardized
 }
 
 func durationToSeconds(d time.Duration) float64 {
