@@ -70,6 +70,21 @@ func TestUnmarshalJSON(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "last duplicated strategy counts",
+			json: `{"probabilisticSampling":{"samplingRate":0.5},"probabilisticSampling":{}}`,
+			want: sampling.StrategyResponse{ProbabilisticSampling: &sampling.ProbabilisticStrategy{}},
+		},
+		{
+			name: "last duplicated strategy counts when null",
+			json: `{"probabilisticSampling":{"samplingRate":0.5},"probabilisticSampling":null}`,
+			want: sampling.StrategyResponse{},
+		},
+		{
+			name: "last duplicated strategy type counts",
+			json: `{"strategyType":"foo_bar","strategyType":"RATE_LIMITING"}`,
+			want: sampling.StrategyResponse{StrategyType: sampling.StrategyTypeRateLimiting},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
