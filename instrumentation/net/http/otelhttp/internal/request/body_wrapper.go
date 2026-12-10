@@ -53,9 +53,13 @@ func (w *BodyWrapper) updateReadData(n int64, err error) {
 	defer w.mu.Unlock()
 
 	w.read += n
-	if err != nil {
-		w.err = err
+	// Keep the last non-nil error (matching RespWriterWrapper); a clean io.EOF
+	// must not overwrite an earlier recorded error.
+	//nolint:errorlint // io.ReadAll treats only literal io.EOF as clean completion. errors.Is matches wrapped or joined io.EOF as well.
+	if err == nil || (err == io.EOF && w.err != nil) {
+		return
 	}
+	w.err = err
 }
 
 // Close closes the io.ReadCloser.

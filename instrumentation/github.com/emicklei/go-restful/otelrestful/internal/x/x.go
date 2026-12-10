@@ -12,8 +12,13 @@ import (
 	"strings"
 )
 
-// OptInMetrics defines which opt-in HTTP metrics are enabled via
-// OTEL_GO_X_HTTP_METRICS_OPTIN.
+// OptInMetrics is an experimental feature flag that defines which opt-in
+// HTTP metrics should be produced. It stands in for the opt-in metric
+// advisory parameter until the metrics API supports it.
+//
+// To enable opt-in metrics set the OTEL_GO_X_HTTP_METRICS_OPTIN environment
+// variable to a comma-separated list of metric names (e.g.
+// "http.server.request.body.size,http.server.response.body.size").
 var OptInMetrics = newListFeature("HTTP_METRICS_OPTIN")
 
 // OptInSpanAttributes is an experimental feature flag that defines which
