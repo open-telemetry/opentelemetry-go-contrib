@@ -27,6 +27,7 @@ require (
 	go.opentelemetry.io/contrib/detectors/kubeadm v0.20.0
 	go.opentelemetry.io/contrib/detectors/openshift v0.20.0
 	go.opentelemetry.io/contrib/detectors/openstack/nova v0.20.0
+	go.opentelemetry.io/contrib/detectors/oraclecloud v0.20.0
 	go.opentelemetry.io/contrib/detectors/scaleway v0.20.0
 	go.opentelemetry.io/contrib/detectors/tencent/cvm v0.20.0
 	go.opentelemetry.io/contrib/detectors/upcloud v0.20.0
@@ -164,6 +165,8 @@ replace go.opentelemetry.io/contrib/detectors/hetzner => ../hetzner
 replace go.opentelemetry.io/contrib/detectors/ibmcloud/vpc => ../ibmcloud/vpc
 
 replace go.opentelemetry.io/contrib/detectors/k8sapi => ../k8sapi
+
+replace go.opentelemetry.io/contrib/detectors/oraclecloud => ../oraclecloud
 
 replace go.opentelemetry.io/contrib/detectors/vultr => ../vultr
 
