@@ -31,6 +31,9 @@ func (s *handlerSpan) SetStatus(code codes.Code, description string) {
 	s.Span.SetStatus(code, description)
 }
 
+// SetAttributes holds the lock while forwarding to the underlying span on
+// purpose, so the cached status code cannot diverge from the one the span
+// ends up with when calls race.
 func (s *handlerSpan) SetAttributes(kv ...attribute.KeyValue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

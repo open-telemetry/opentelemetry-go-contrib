@@ -50,7 +50,7 @@ func newInstrumentor(opts ...Option) instrumentor {
 }
 
 // Logic to start OTel Tracing.
-func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (context.Context, trace.Span) {
+func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (context.Context, *handlerSpan) {
 	// Add trace id to context
 	mc := i.configuration.EventToCarrier(eventJSON)
 	ctx = i.configuration.Propagator.Extract(ctx, mc)
@@ -86,17 +86,22 @@ func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (cont
 
 	ctx, span = i.tracer.Start(ctx, spanName, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attributes...))
 
-	// Hand the handler the same span through the context, wrapped so that a
-	// status chosen by the application is kept when the handler returns an error.
-	span = &handlerSpan{Span: span}
-	ctx = trace.ContextWithSpan(ctx, span)
+	// Wrapping the span is intentional. The handler gets the wrapper through
+	// the context so we can tell whether the application classified the
+	// outcome itself, and keep that classification when the handler returns
+	// an error. As a result trace.SpanFromContext in the handler no longer
+	// returns the SDK span type.
+	hs := &handlerSpan{Span: span}
+	ctx = trace.ContextWithSpan(ctx, hs)
 
-	return ctx, span
+	return ctx, hs
 }
 
 // Logic to wrap up OTel Tracing.
-func (i *instrumentor) tracingEnd(ctx context.Context, span trace.Span, err error) {
-	if hs, ok := span.(*handlerSpan); err != nil && (!ok || !hs.classifiedByApplication()) {
+func (i *instrumentor) tracingEnd(ctx context.Context, span *handlerSpan, err error) {
+	if err != nil && !span.classifiedByApplication() {
+		// These calls go through the wrapper. That is harmless here: they
+		// only refresh the cached state and forward to the underlying span.
 		span.SetAttributes(semconv.ErrorType(err))
 		span.SetStatus(codes.Error, err.Error())
 	}

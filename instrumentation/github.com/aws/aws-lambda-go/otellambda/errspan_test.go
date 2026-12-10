@@ -6,79 +6,45 @@ package otellambda
 import (
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"go.opentelemetry.io/otel/attribute"
+	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
-	"go.opentelemetry.io/otel/trace"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
-// orderedSpan records the last status code forwarded to it. The first call
-// carrying slowCode is held back until another call has been forwarded, which
-// forces the interleaving where the two callers reach the underlying span in
-// the opposite order to the one in which they updated the cache.
-type orderedSpan struct {
-	trace.Span
+// TestHandlerSpanConcurrentSetAttributes calls SetAttributes with different
+// status codes from many goroutines and checks that the classification
+// matches the status code the recording span ended up with.
+func TestHandlerSpanConcurrentSetAttributes(t *testing.T) {
+	for range 50 {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+		_, span := tp.Tracer("test").Start(t.Context(), "invoke")
+		hs := &handlerSpan{Span: span}
 
-	slowCode int64
-	forward  chan struct{}
-
-	mu   sync.Mutex
-	last int64
-}
-
-func (s *orderedSpan) SetAttributes(kv ...attribute.KeyValue) {
-	for _, a := range kv {
-		if a.Key != semconv.HTTPResponseStatusCodeKey {
-			continue
-		}
-		code := a.Value.AsInt64()
-		if code == s.slowCode {
-			select {
-			case <-s.forward:
-			case <-time.After(100 * time.Millisecond):
+		var wg sync.WaitGroup
+		for _, code := range []int{200, 400, 404, 500, 502, 503} {
+			for range 8 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					hs.SetAttributes(semconv.HTTPResponseStatusCode(code))
+				}()
 			}
 		}
-		s.mu.Lock()
-		s.last = code
-		s.mu.Unlock()
-		if code != s.slowCode {
-			close(s.forward)
+		wg.Wait()
+		hs.End()
+
+		ended := sr.Ended()
+		require.Len(t, ended, 1)
+		var got int64
+		for _, a := range ended[0].Attributes() {
+			if a.Key == semconv.HTTPResponseStatusCodeKey {
+				got = a.Value.AsInt64()
+			}
 		}
+		assert.Equal(t, got < 500, hs.classifiedByApplication())
 	}
-}
-
-// TestHandlerSpanConcurrentSetAttributes checks that the cached status code
-// matches the value the underlying span ends up with when SetAttributes is
-// called concurrently with different codes.
-func TestHandlerSpanConcurrentSetAttributes(t *testing.T) {
-	_, noopSpan := noop.NewTracerProvider().Tracer("test").Start(t.Context(), "invoke")
-	inner := &orderedSpan{Span: noopSpan, slowCode: 400, forward: make(chan struct{})}
-	hs := &handlerSpan{Span: inner}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		hs.SetAttributes(semconv.HTTPResponseStatusCode(400))
-	}()
-	go func() {
-		defer wg.Done()
-		// Give the 400 call a head start so it is the one held back.
-		time.Sleep(20 * time.Millisecond)
-		hs.SetAttributes(semconv.HTTPResponseStatusCode(500))
-	}()
-	wg.Wait()
-
-	inner.mu.Lock()
-	forwarded := inner.last
-	inner.mu.Unlock()
-	hs.mu.Lock()
-	cached := hs.httpCode
-	hs.mu.Unlock()
-
-	assert.Equal(t, forwarded, cached, "cached status code diverged from the span")
-	assert.Equal(t, cached >= 500, !hs.classifiedByApplication())
 }
