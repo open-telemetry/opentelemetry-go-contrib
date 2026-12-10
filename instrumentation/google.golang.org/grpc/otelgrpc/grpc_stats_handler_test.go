@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/baggage"
 	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -29,8 +31,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	testpb "google.golang.org/grpc/interop/grpc_testing"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
@@ -1116,6 +1120,81 @@ func TestNonErrorCodesOnlyAffectSpanStatus(t *testing.T) {
 				}
 			}
 			assert.True(t, found, "metric %s not recorded", tc.metricName)
+		})
+	}
+}
+
+// TestStatsHandlerPropagatesTraceContext checks that trace context and baggage
+// cross a real RPC between the client and server handlers.
+func TestStatsHandlerPropagatesTraceContext(t *testing.T) {
+	prop := propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
+
+	for _, tt := range []struct {
+		name string
+		md   []string // Outgoing metadata set by the caller.
+	}{
+		{name: "no outgoing metadata"},
+		{name: "outgoing metadata", md: []string{"x-request-id", "abc123"}},
+		{name: "existing traceparent", md: []string{"traceparent", "00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+
+			gotBaggage := make(chan baggage.Baggage, 1)
+			client := newGrpcTest(t, bufconn.Listen(1<<20),
+				[]grpc.DialOption{
+					grpc.WithStatsHandler(otelgrpc.NewClientHandler(
+						otelgrpc.WithTracerProvider(tp),
+						otelgrpc.WithPropagators(prop),
+					)),
+				},
+				[]grpc.ServerOption{
+					grpc.StatsHandler(otelgrpc.NewServerHandler(
+						otelgrpc.WithTracerProvider(tp),
+						otelgrpc.WithPropagators(prop),
+					)),
+					grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+						gotBaggage <- baggage.FromContext(ctx)
+						return handler(ctx, req)
+					}),
+				},
+			)
+
+			member, err := baggage.NewMember("k", "v")
+			require.NoError(t, err)
+			bag, err := baggage.New(member)
+			require.NoError(t, err)
+
+			ctx := baggage.ContextWithBaggage(t.Context(), bag)
+			ctx, parent := tp.Tracer("test").Start(ctx, "parent")
+			if tt.md != nil {
+				ctx = metadata.AppendToOutgoingContext(ctx, tt.md...)
+			}
+			_, err = client.EmptyCall(ctx, &testpb.Empty{})
+			require.NoError(t, err)
+			parent.End()
+
+			assert.Equal(t, bag.String(), (<-gotBaggage).String())
+
+			var clientSpan, serverSpan trace.ReadOnlySpan
+			require.Eventually(t, func() bool {
+				clientSpan, serverSpan = nil, nil
+				for _, s := range sr.Ended() {
+					switch s.SpanKind() {
+					case oteltrace.SpanKindClient:
+						clientSpan = s
+					case oteltrace.SpanKindServer:
+						serverSpan = s
+					}
+				}
+				return clientSpan != nil && serverSpan != nil
+			}, time.Second, 10*time.Millisecond)
+
+			assert.Equal(t, parent.SpanContext().SpanID(), clientSpan.Parent().SpanID())
+			assert.Equal(t, clientSpan.SpanContext().TraceID(), serverSpan.SpanContext().TraceID())
+			assert.Equal(t, clientSpan.SpanContext().SpanID(), serverSpan.Parent().SpanID())
+			assert.True(t, serverSpan.Parent().IsRemote())
 		})
 	}
 }
