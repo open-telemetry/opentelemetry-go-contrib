@@ -22,7 +22,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 const (
@@ -61,7 +63,7 @@ type tag struct {
 type tagsClient struct {
 	httpClient aws.HTTPClient
 	creds      aws.CredentialsProvider
-	retryer    aws.Retryer
+	retryer    aws.RetryerV2
 	signer     *v4.Signer
 	region     string
 	endpoint   string
@@ -84,9 +86,9 @@ func newTagsClientFromConfig(cfg aws.Config, region string) describeTagsAPI {
 	// the retryer of the config, the limit of the retryer wins here. The
 	// maximum attempts option is loaded into both, so it takes precedence
 	// over AWS_MAX_ATTEMPTS and the max_attempts of the shared config.
-	var retryer aws.Retryer
+	var retryer aws.RetryerV2
 	if cfg.Retryer != nil {
-		retryer = cfg.Retryer()
+		retryer = asRetryerV2(cfg.Retryer())
 	} else {
 		retryer = retry.NewStandard(func(o *retry.StandardOptions) {
 			if cfg.RetryMaxAttempts > 0 {
@@ -108,6 +110,22 @@ func newTagsClientFromConfig(cfg aws.Config, region string) describeTagsAPI {
 		now:         time.Now,
 		sleep:       sleepContext,
 	}
+}
+
+// asRetryerV2 returns the retryer as a [aws.RetryerV2]. A retryer without
+// attempt tokens gets one that does nothing, as in the AWS SDK.
+func asRetryerV2(r aws.Retryer) aws.RetryerV2 {
+	if v2, ok := r.(aws.RetryerV2); ok {
+		return v2
+	}
+	return noAttemptTokenRetryer{r}
+}
+
+// noAttemptTokenRetryer adds attempt tokens that do nothing to a retryer.
+type noAttemptTokenRetryer struct{ aws.Retryer }
+
+func (noAttemptTokenRetryer) GetAttemptToken(context.Context) (func(error) error, error) {
+	return func(error) error { return nil }, nil
 }
 
 // endpointSDKID is the SDK ID of the EC2 service, which names the service in
@@ -251,14 +269,10 @@ func baseEndpoint(cfg aws.Config) (string, bool, error) {
 		return endpoint, ok, nil
 	}
 
-	for _, source := range cfg.ConfigSources {
-		if p, isIgnorer := source.(interface {
-			GetIgnoreConfiguredEndpoints(context.Context) (bool, bool, error)
-		}); isIgnorer {
-			if ignore, found, _ := p.GetIgnoreConfiguredEndpoints(context.Background()); found && ignore {
-				return endpoint, ok, nil
-			}
-		}
+	// The first source that sets it wins, so an explicit false of the
+	// environment is not overridden by a true of the shared config.
+	if ignore, found, _ := awsconfig.GetIgnoreConfiguredEndpoints(context.Background(), cfg.ConfigSources); found && ignore {
+		return endpoint, ok, nil
 	}
 	for _, source := range cfg.ConfigSources {
 		p, isProvider := source.(interface {
@@ -294,22 +308,29 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 func (c *tagsClient) DescribeTags(ctx context.Context, instanceID, token string) (tagsPage, error) {
 	body := describeTagsBody(instanceID, token)
 
-	// The retry token of the previous failed attempt is released with the
-	// result of the next attempt, as the retry middleware of the AWS SDK does.
-	// It gives back retry quota after a success.
+	// The attempt token of the first attempt gives back retry quota after a
+	// success, and the retry token of a failed attempt is released with the
+	// result of the next one, as the retry middleware of the AWS SDK does.
+	releaseAttemptToken, tokenErr := c.retryer.GetAttemptToken(ctx)
+	if tokenErr != nil {
+		return tagsPage{}, fmt.Errorf("failed to get retry send token: %w", tokenErr)
+	}
 	releaseRetryToken := func(error) error { return nil }
 	for attempt := 1; ; attempt++ {
 		page, err := c.send(ctx, body)
 		if releaseErr := releaseRetryToken(err); releaseErr != nil && err != nil {
 			return tagsPage{}, fmt.Errorf("failed to release retry token after request error: %w", err)
 		}
+		if releaseErr := releaseAttemptToken(err); releaseErr != nil && err != nil {
+			return tagsPage{}, fmt.Errorf("failed to release initial token after request error: %w", err)
+		}
+		releaseAttemptToken = func(error) error { return nil }
 		if err == nil {
 			return page, nil
 		}
 		if ctx.Err() != nil || attempt >= c.retryer.MaxAttempts() || !c.retryer.IsErrorRetryable(err) {
 			return tagsPage{}, err
 		}
-		var tokenErr error
 		releaseRetryToken, tokenErr = c.retryer.GetRetryToken(ctx, err)
 		if tokenErr != nil {
 			return tagsPage{}, fmt.Errorf("%w: %w", err, tokenErr)
@@ -367,6 +388,14 @@ func (c *tagsClient) send(ctx context.Context, body string) (tagsPage, error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		// Wrap the error as the transport of the AWS SDK does, the retryer
+		// only retries a failed send if it is a request send error.
+		err = &smithyhttp.RequestSendError{Err: err}
+		select {
+		case <-ctx.Done():
+			err = &smithy.CanceledError{Err: ctx.Err()}
+		default:
+		}
 		return tagsPage{}, fmt.Errorf("DescribeTags request: %w", err)
 	}
 	defer resp.Body.Close()

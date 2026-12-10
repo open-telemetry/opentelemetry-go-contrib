@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -474,6 +475,29 @@ func TestTagsClientBaseEndpoint(t *testing.T) {
 			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
 		},
 		{
+			name: "environment false wins over ignore of the shared config",
+			env:  map[string]string{"AWS_ENDPOINT_URL_EC2": service},
+			cfg: aws.Config{ConfigSources: []any{
+				awsconfig.EnvConfig{IgnoreConfiguredEndpoints: aws.Bool(false)},
+				awsconfig.SharedConfig{
+					IgnoreConfiguredEndpoints: aws.Bool(true),
+					Services:                  sharedConfig.Services,
+				},
+			}},
+			want: service,
+		},
+		{
+			name: "ignore of the shared config",
+			cfg: aws.Config{ConfigSources: []any{
+				awsconfig.EnvConfig{},
+				awsconfig.SharedConfig{
+					IgnoreConfiguredEndpoints: aws.Bool(true),
+					Services:                  sharedConfig.Services,
+				},
+			}},
+			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
+		},
+		{
 			name: "fips with a base endpoint",
 			cfg: aws.Config{
 				BaseEndpoint:  aws.String(local),
@@ -815,7 +839,7 @@ func (w countWriter) Write(p []byte) (int, error) {
 // tokenRetryer records the retry tokens that are acquired and how they are
 // released.
 type tokenRetryer struct {
-	aws.Retryer
+	aws.RetryerV2
 
 	mu       sync.Mutex
 	acquired int
@@ -838,7 +862,7 @@ func (r *tokenRetryer) GetRetryToken(context.Context, error) (func(error) error,
 
 func TestTagsClientReleasesRetryTokens(t *testing.T) {
 	newRetryer := func(attempts int) *tokenRetryer {
-		return &tokenRetryer{Retryer: retry.NewStandard(func(o *retry.StandardOptions) { o.MaxAttempts = attempts })}
+		return &tokenRetryer{RetryerV2: retry.NewStandard(func(o *retry.StandardOptions) { o.MaxAttempts = attempts })}
 	}
 	serve := func(t *testing.T, failures int) *httptest.Server {
 		var calls atomic.Int32
@@ -899,3 +923,111 @@ func TestTagsClientReleasesRetryTokens(t *testing.T) {
 		assert.NoError(t, err)
 	})
 }
+
+// eofTransport closes the connection without a response for the first
+// failures requests and then serves the second page of tags.
+type eofTransport struct {
+	failures int
+	calls    int
+}
+
+func (r *eofTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.calls++
+	if r.calls <= r.failures {
+		return nil, &url.Error{Op: "Post", URL: "https://ec2.test", Err: io.EOF}
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(tagsPageTwo)),
+	}, nil
+}
+
+func TestTagsClientRetriesTransportError(t *testing.T) {
+	newClient := func(rt http.RoundTripper, attempts int) *tagsClient {
+		c := newTagsClientFromConfig(aws.Config{
+			Credentials:  credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""),
+			HTTPClient:   &http.Client{Transport: rt},
+			BaseEndpoint: aws.String("https://ec2.test"),
+			Retryer: func() aws.Retryer {
+				return retry.NewStandard(func(o *retry.StandardOptions) { o.MaxAttempts = attempts })
+			},
+		}, "us-west-2").(*tagsClient)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		return c
+	}
+
+	t.Run("succeeds after an initial EOF", func(t *testing.T) {
+		rt := &eofTransport{failures: 1}
+		page, err := newClient(rt, 3).DescribeTags(t.Context(), "i-1", "")
+		require.NoError(t, err)
+		assert.Len(t, page.Tags, 1)
+		assert.Equal(t, 2, rt.calls)
+	})
+
+	t.Run("gives up at the limit", func(t *testing.T) {
+		rt := &eofTransport{failures: 10}
+		_, err := newClient(rt, 3).DescribeTags(t.Context(), "i-1", "")
+		require.ErrorIs(t, err, io.EOF)
+		assert.Equal(t, 3, rt.calls)
+	})
+}
+
+// TestTagsClientRestoresRetryQuota checks that successful calls give back the
+// retry quota that failed retries used.
+func TestTagsClientRestoresRetryQuota(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, tagsPageTwo)
+	}))
+	t.Cleanup(srv.Close)
+
+	var attempts atomic.Int32
+	counting := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return srv.Client().Transport.RoundTrip(r)
+	})}
+	c := newTestTagsClient(t, srv, func(cfg *aws.Config) {
+		cfg.HTTPClient = counting
+		limiter := ratelimit.NewTokenRateLimit(10)
+		cfg.Retryer = func() aws.Retryer {
+			return retry.NewStandard(func(o *retry.StandardOptions) {
+				o.MaxAttempts = 3
+				o.RetryCost = 5
+				o.NoRetryIncrement = 1
+				o.RateLimiter = limiter
+			})
+		}
+	})
+
+	// The failing calls use up the quota of the retryer.
+	fail.Store(true)
+	for range 3 {
+		_, err := c.DescribeTags(t.Context(), "i-1", "")
+		require.Error(t, err)
+	}
+	attempts.Store(0)
+	_, err := c.DescribeTags(t.Context(), "i-1", "")
+	require.Error(t, err)
+	require.EqualValues(t, 1, attempts.Load(), "no quota is left for a retry")
+
+	// Successful calls give the quota back.
+	fail.Store(false)
+	for range 5 {
+		_, err := c.DescribeTags(t.Context(), "i-1", "")
+		require.NoError(t, err)
+	}
+	fail.Store(true)
+	attempts.Store(0)
+	_, err = c.DescribeTags(t.Context(), "i-1", "")
+	require.Error(t, err)
+	assert.EqualValues(t, 2, attempts.Load(), "the quota allows a retry again")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
