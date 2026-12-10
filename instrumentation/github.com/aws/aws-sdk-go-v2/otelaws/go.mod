@@ -4,11 +4,11 @@ go 1.26.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
-	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.5
-	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.4
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.2
-	github.com/aws/aws-sdk-go-v2/service/sns v1.48.4
-	github.com/aws/aws-sdk-go-v2/service/sqs v1.53.4
+	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.75.0
+	github.com/aws/aws-sdk-go-v2/service/route53 v1.74.0
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.0
+	github.com/aws/aws-sdk-go-v2/service/sns v1.49.0
+	github.com/aws/aws-sdk-go-v2/service/sqs v1.54.0
 	github.com/aws/smithy-go v1.29.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.48.0
