@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -395,14 +396,14 @@ func newIncludeExcludeFilter(lists *IncludeExclude) attribute.Filter {
 // keyMatcher matches attribute keys against a list of patterns.
 type keyMatcher struct {
 	literals map[string]struct{}
-	patterns []string
+	patterns [][]rune
 }
 
 func newKeyMatcher(entries []string) keyMatcher {
 	m := keyMatcher{literals: make(map[string]struct{}, len(entries))}
 	for _, e := range entries {
 		if strings.ContainsAny(e, "*?") {
-			m.patterns = append(m.patterns, e)
+			m.patterns = append(m.patterns, []rune(e))
 			continue
 		}
 		m.literals[e] = struct{}{}
@@ -427,31 +428,33 @@ func (m keyMatcher) match(key string) bool {
 }
 
 // wildcardMatch reports whether s matches pattern, where "*" matches zero or
-// more characters and "?" matches exactly one character.
-func wildcardMatch(pattern, s string) bool {
-	p, str := []rune(pattern), []rune(s)
+// more characters and "?" matches exactly one character. The pattern is
+// already decoded and s is walked in place, so no allocation is needed.
+func wildcardMatch(pattern []rune, s string) bool {
 	var pi, si int
 	star, mark := -1, 0
-	for si < len(str) {
+	for si < len(s) {
+		r, size := utf8.DecodeRuneInString(s[si:])
 		switch {
-		case pi < len(p) && p[pi] == '*':
+		case pi < len(pattern) && pattern[pi] == '*':
 			star, mark = pi, si
 			pi++
-		case pi < len(p) && (p[pi] == '?' || p[pi] == str[si]):
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == r):
 			pi++
-			si++
+			si += size
 		case star >= 0:
 			// backtrack: let the last star absorb one more character
-			mark++
+			_, w := utf8.DecodeRuneInString(s[mark:])
+			mark += w
 			pi, si = star+1, mark
 		default:
 			return false
 		}
 	}
-	for pi < len(p) && p[pi] == '*' {
+	for pi < len(pattern) && pattern[pi] == '*' {
 		pi++
 	}
-	return pi == len(p)
+	return pi == len(pattern)
 }
 
 func prometheusReader(ctx context.Context, prometheusConfig *ExperimentalPrometheusMetricExporter) (sdkmetric.Reader, error) {

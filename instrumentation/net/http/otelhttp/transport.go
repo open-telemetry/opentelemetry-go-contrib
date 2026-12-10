@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -28,13 +27,12 @@ import (
 type transport struct {
 	rt http.RoundTripper
 
-	tracer             trace.Tracer
-	propagators        propagation.TextMapPropagator
-	spanStartOptions   []trace.SpanStartOption
-	filters            []Filter
-	spanNameFormatter  func(string, *http.Request) string
-	clientTrace        func(context.Context) *httptrace.ClientTrace
-	metricAttributesFn func(*http.Request) []attribute.KeyValue
+	tracer            trace.Tracer
+	propagators       propagation.TextMapPropagator
+	spanStartOptions  []trace.SpanStartOption
+	filters           []Filter
+	spanNameFormatter func(string, *http.Request) string
+	clientTrace       func(context.Context) *httptrace.ClientTrace
 
 	semconv               semconv.HTTPClient
 	recordActiveRequests  bool
@@ -119,7 +117,6 @@ func (t *transport) applyConfig(c *config) {
 	})
 	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
-	t.metricAttributesFn = c.MetricAttributesFn
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
@@ -318,14 +315,9 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	span.SetAttributes(t.semconv.RequestTraceAttrs(r)...)
 	t.propagators.Inject(ctx, propagation.HeaderCarrier(r.Header))
 
-	// WithMetricAttributesFn runs once per request. It runs before RoundTrip
-	// only when active requests need it; otherwise it runs after, so it can
-	// read data set during the request and stays out of the duration.
-	var metricAttrs []attribute.KeyValue
 	res, err := func() (*http.Response, error) {
 		if t.recordActiveRequests {
-			metricAttrs = t.metricAttributesFromRequest(r)
-			opt := t.semconv.ActiveRequestsOption(r, append(labeler.Get(), metricAttrs...))
+			opt := t.semconv.ActiveRequestsOption(r, labeler.Get())
 			t.semconv.AddActiveRequests(ctx, 1, opt)
 			defer t.semconv.AddActiveRequests(ctx, -1, opt)
 		}
@@ -336,9 +328,6 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	requestDuration := time.Since(requestStartTime)
-	if !t.recordActiveRequests {
-		metricAttrs = t.metricAttributesFromRequest(r)
-	}
 	statusCode := 0
 	if err == nil {
 		statusCode = res.StatusCode
@@ -348,7 +337,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		Resp:                 res,
 		StatusCode:           statusCode,
 		Err:                  err,
-		AdditionalAttributes: append(labeler.Get(), metricAttrs...),
+		AdditionalAttributes: labeler.Get(),
 	})
 
 	if tracker != nil {
@@ -394,14 +383,6 @@ func ensureResponseBody(rt http.RoundTripper, r *http.Request, res *http.Respons
 		res.Body = http.NoBody
 		return res, nil
 	}
-}
-
-func (t *transport) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
-	var attributeForRequest []attribute.KeyValue
-	if t.metricAttributesFn != nil {
-		attributeForRequest = t.metricAttributesFn(r)
-	}
-	return attributeForRequest
 }
 
 // newWrappedBody returns a new and appropriately scoped *wrappedBody as an

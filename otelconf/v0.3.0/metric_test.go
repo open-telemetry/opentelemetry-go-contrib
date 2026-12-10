@@ -1410,6 +1410,46 @@ func TestNewIncludeExcludeFilter(t *testing.T) {
 			wantFail: []string{"ky", "keey"},
 		},
 		{
+			name: "star-only-matches-everything-including-empty-key",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"*"},
+			}),
+			wantPass: []string{"", "a", "service.name", "k\u00e9y"},
+			wantFail: nil,
+		},
+		{
+			name: "empty-key-does-not-match-literal-pattern",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"foo"},
+			}),
+			wantPass: []string{"foo"},
+			wantFail: []string{""},
+		},
+		{
+			name: "multiple-stars-backtrack",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"a*b*c"},
+			}),
+			wantPass: []string{"aXbYbZc", "abXbc"},
+			wantFail: []string{"aXbYbZ", "aXbYbZcd"},
+		},
+		{
+			name: "consecutive-stars",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"a**b"},
+			}),
+			wantPass: []string{"ab", "aXb", "aXXXb", "abab"},
+			wantFail: []string{"a", "b", "aXbX"},
+		},
+		{
+			name: "backtrack-over-multi-byte-characters",
+			attributeKeys: new(IncludeExclude{
+				Included: []string{"*\u00e9?z"},
+			}),
+			wantPass: []string{"\u00e9\u00e9\u00e9xz", "a\u00e9\u4e16z"},
+			wantFail: []string{"\u00e9z", "a\u00e9\u4e16\u4e16z"},
+		},
+		{
 			name: "exclude-wins-over-include-for-identical-entries",
 			attributeKeys: new(IncludeExclude{
 				Included: []string{"foo", "bar"},
@@ -1436,6 +1476,54 @@ func TestNewIncludeExcludeFilter(t *testing.T) {
 			}
 			for _, fail := range tt.wantFail {
 				require.False(t, got(attribute.KeyValue{Key: attribute.Key(fail), Value: attribute.StringValue("")}))
+			}
+		})
+	}
+}
+
+func BenchmarkNewIncludeExcludeFilter(b *testing.B) {
+	keys := []attribute.KeyValue{
+		attribute.String("service.name", ""),
+		attribute.String("http.request.method", ""),
+		attribute.String("process.command_args", ""),
+		attribute.String("secret.token", ""),
+		attribute.String("k\u00e9y.\u4e16\u754c", ""),
+	}
+	benchCases := []struct {
+		name  string
+		lists *IncludeExclude
+	}{
+		{
+			name: "literal",
+			lists: new(IncludeExclude{
+				Included: []string{"service.name", "http.request.method", "process.command_args"},
+				Excluded: []string{"secret.token"},
+			}),
+		},
+		{
+			name: "wildcard",
+			lists: new(IncludeExclude{
+				Included: []string{"http.*", "service.*", "process.?ommand_args"},
+				Excluded: []string{"secret.*"},
+			}),
+		},
+		{
+			name: "mixed",
+			lists: new(IncludeExclude{
+				Included: []string{"service.name", "http.*", "process.?ommand_args"},
+				Excluded: []string{"secret.token", "*.\u4e16\u754c"},
+			}),
+		},
+	}
+	for _, bc := range benchCases {
+		b.Run(bc.name, func(b *testing.B) {
+			filter := newIncludeExcludeFilter(bc.lists)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				for _, kv := range keys {
+					_ = filter(kv)
+				}
 			}
 		})
 	}
