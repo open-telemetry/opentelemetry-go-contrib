@@ -25,6 +25,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 func TestHTTPClientStatus(t *testing.T) {
@@ -1024,6 +1025,54 @@ func TestHTTPClientNewMethod(t *testing.T) {
 			assert.Equal(t, tt.wantOrig, gotOrig)
 		})
 	}
+}
+
+func TestHTTPClient_RequestTraceAttrs(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com:8080/path?query=test",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+	assert.ElementsMatch(t, []attribute.KeyValue{
+		attribute.String("http.request.method", "GET"),
+		attribute.String("url.full", "http://example.com:8080/path?query=test"),
+		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 8080),
+	}, got)
+}
+
+func TestHTTPClient_RequestTraceAttrs_NonHTTPProtocol(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"http://example.com/path",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+	req.Proto = "SPDY/3.1"
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+
+	assert.Contains(t, got, semconv.NetworkProtocolName("spdy"))
+	assert.Contains(t, got, semconv.NetworkProtocolVersion("3.1"))
+}
+
+func TestHTTPClient_MaxRequestTraceAttrs(t *testing.T) {
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		"get",
+		"https://example.com:8443/path?query=test",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	got := HTTPClient{}.RequestTraceAttrs(req)
+	require.LessOrEqual(t, len(got), MaxRequestTraceAttrs)
+	assert.Len(t, got, MaxRequestTraceAttrs)
 }
 
 func TestHTTPClient_MetricAttributes_NonHTTPProtocol(t *testing.T) {

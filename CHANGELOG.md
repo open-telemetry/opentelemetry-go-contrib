@@ -17,6 +17,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - ⚠️ **Breaking Change:** Make `http.server.request.body.size` and `http.server.response.body.size` opt-in in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
   To continue collecting them, add the metric names to the comma-separated `OTEL_GO_X_HTTP_METRICS_OPTIN` environment variable. (#10535)
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
+- Make HTTP client request attributes available to samplers at span creation time in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10356)
 
 ### Fixed
 
