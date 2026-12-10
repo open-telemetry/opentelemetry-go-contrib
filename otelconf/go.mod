@@ -33,7 +33,7 @@ require (
 	go.opentelemetry.io/otel/sdk/log/logtest v0.24.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	go.opentelemetry.io/proto/otlp v1.11.1
+	go.opentelemetry.io/proto/otlp v1.12.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf
 	google.golang.org/grpc v1.85.1
