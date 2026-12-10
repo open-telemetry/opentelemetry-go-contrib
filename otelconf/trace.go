@@ -69,6 +69,22 @@ func spanProcessorLimits(opts []sdktrace.TracerProviderOption, limits SpanLimits
 		spanLimits.AttributeValueLengthLimit = *limits.AttributeValueLengthLimit
 		hasLimits = true
 	}
+	if limits.EventCountLimit != nil {
+		spanLimits.EventCountLimit = *limits.EventCountLimit
+		hasLimits = true
+	}
+	if limits.LinkCountLimit != nil {
+		spanLimits.LinkCountLimit = *limits.LinkCountLimit
+		hasLimits = true
+	}
+	if limits.EventAttributeCountLimit != nil {
+		spanLimits.AttributePerEventCountLimit = *limits.EventAttributeCountLimit
+		hasLimits = true
+	}
+	if limits.LinkAttributeCountLimit != nil {
+		spanLimits.AttributePerLinkCountLimit = *limits.LinkAttributeCountLimit
+		hasLimits = true
+	}
 
 	if hasLimits {
 		opts = append(opts, sdktrace.WithRawSpanLimits(spanLimits))

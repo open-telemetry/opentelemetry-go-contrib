@@ -137,6 +137,43 @@ func TestTracerProvider(t *testing.T) {
 	}
 }
 
+func TestSpanProcessorLimitsApplied(t *testing.T) {
+	opts := spanProcessorLimits(nil, SpanLimits{
+		AttributeCountLimit:       new(1),
+		AttributeValueLengthLimit: new(2),
+		EventCountLimit:           new(1),
+		LinkCountLimit:            new(1),
+		EventAttributeCountLimit:  new(1),
+		LinkAttributeCountLimit:   new(1),
+	})
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(append(opts, sdktrace.WithSpanProcessor(sr))...)
+	defer func() { assert.NoError(t, tp.Shutdown(t.Context())) }()
+
+	attrs := []attribute.KeyValue{attribute.String("a", "abc"), attribute.String("b", "abc")}
+	link := trace.Link{
+		SpanContext: trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}}),
+		Attributes:  attrs,
+	}
+	_, span := tp.Tracer("test").Start(t.Context(), "span", trace.WithAttributes(attrs...), trace.WithLinks(link, link))
+	span.AddEvent("e", trace.WithAttributes(attrs...))
+	span.AddEvent("e", trace.WithAttributes(attrs...))
+	span.End()
+
+	require.Len(t, sr.Ended(), 1)
+	got := sr.Ended()[0]
+	assert.Equal(t, []attribute.KeyValue{attribute.String("a", "ab")}, got.Attributes())
+	assert.Equal(t, 1, got.DroppedAttributes())
+	require.Len(t, got.Events(), 1)
+	assert.Equal(t, 1, got.DroppedEvents())
+	assert.Len(t, got.Events()[0].Attributes, 1)
+	assert.Equal(t, 1, got.Events()[0].DroppedAttributeCount)
+	require.Len(t, got.Links(), 1)
+	assert.Equal(t, 1, got.DroppedLinks())
+	assert.Len(t, got.Links()[0].Attributes, 1)
+	assert.Equal(t, 1, got.Links()[0].DroppedAttributeCount)
+}
+
 func TestTracerProviderOptions(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
