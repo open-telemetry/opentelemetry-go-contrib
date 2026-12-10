@@ -12,7 +12,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
@@ -348,39 +350,97 @@ func lowMemory(ik sdkmetric.InstrumentKind) metricdata.Temporality {
 }
 
 // newIncludeExcludeFilter returns a Filter that includes attributes
-// in the include list and excludes attributes in the excludes list.
-// It returns an error if an attribute is in both lists
+// matching the include list and excludes attributes matching the exclude
+// list. Entries are case-sensitive patterns where "*" matches zero or more
+// characters and "?" matches exactly one character.
+//
+// Exclusions are evaluated after inclusions and always win, so an entry that
+// appears in both lists is excluded.
 //
 // If IncludeExclude is empty an include-all filter is returned.
-func newIncludeExcludeFilter(lists *IncludeExclude) (attribute.Filter, error) {
+func newIncludeExcludeFilter(lists *IncludeExclude) attribute.Filter {
 	if lists == nil {
-		return func(attribute.KeyValue) bool { return true }, nil
+		return func(attribute.KeyValue) bool { return true }
 	}
 
-	included := make(map[attribute.Key]struct{})
-	for _, k := range lists.Included {
-		included[attribute.Key(k)] = struct{}{}
-	}
-	excluded := make(map[attribute.Key]struct{})
-	for _, k := range lists.Excluded {
-		if _, ok := included[attribute.Key(k)]; ok {
-			return nil, fmt.Errorf("attribute cannot be in both include and exclude list: %s", k)
-		}
-		excluded[attribute.Key(k)] = struct{}{}
-	}
+	included := newKeyMatcher(lists.Included)
+	excluded := newKeyMatcher(lists.Excluded)
 	return func(kv attribute.KeyValue) bool {
 		// check if a value is excluded first
-		if _, ok := excluded[kv.Key]; ok {
+		if excluded.match(string(kv.Key)) {
 			return false
 		}
 
-		if len(included) == 0 {
+		if included.empty() {
 			return true
 		}
 
-		_, ok := included[kv.Key]
-		return ok
-	}, nil
+		return included.match(string(kv.Key))
+	}
+}
+
+// keyMatcher matches attribute keys against a list of patterns.
+type keyMatcher struct {
+	literals map[string]struct{}
+	patterns [][]rune
+}
+
+func newKeyMatcher(entries []string) keyMatcher {
+	m := keyMatcher{literals: make(map[string]struct{}, len(entries))}
+	for _, e := range entries {
+		if strings.ContainsAny(e, "*?") {
+			m.patterns = append(m.patterns, []rune(e))
+			continue
+		}
+		m.literals[e] = struct{}{}
+	}
+	return m
+}
+
+func (m keyMatcher) empty() bool {
+	return len(m.literals) == 0 && len(m.patterns) == 0
+}
+
+func (m keyMatcher) match(key string) bool {
+	if _, ok := m.literals[key]; ok {
+		return true
+	}
+	for _, p := range m.patterns {
+		if wildcardMatch(p, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// wildcardMatch reports whether s matches pattern, where "*" matches zero or
+// more characters and "?" matches exactly one character. The pattern is
+// already decoded and s is walked in place, so no allocation is needed.
+func wildcardMatch(pattern []rune, s string) bool {
+	var pi, si int
+	star, mark := -1, 0
+	for si < len(s) {
+		r, size := utf8.DecodeRuneInString(s[si:])
+		switch {
+		case pi < len(pattern) && pattern[pi] == '*':
+			star, mark = pi, si
+			pi++
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == r):
+			pi++
+			si += size
+		case star >= 0:
+			// backtrack: let the last star absorb one more character
+			_, w := utf8.DecodeRuneInString(s[mark:])
+			mark += w
+			pi, si = star+1, mark
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }
 
 func view(v View) (sdkmetric.View, error) {
@@ -389,11 +449,7 @@ func view(v View) (sdkmetric.View, error) {
 		return nil, err
 	}
 
-	s, err := stream(v.Stream)
-	if err != nil {
-		return nil, err
-	}
-	return sdkmetric.NewView(inst, s), nil
+	return sdkmetric.NewView(inst, stream(v.Stream)), nil
 }
 
 func instrument(vs ViewSelector) (sdkmetric.Instrument, error) {
@@ -418,17 +474,14 @@ func instrument(vs ViewSelector) (sdkmetric.Instrument, error) {
 	return inst, nil
 }
 
-func stream(vs ViewStream) (sdkmetric.Stream, error) {
-	f, err := newIncludeExcludeFilter(vs.AttributeKeys)
-	if err != nil {
-		return sdkmetric.Stream{}, err
-	}
+func stream(vs ViewStream) sdkmetric.Stream {
+	f := newIncludeExcludeFilter(vs.AttributeKeys)
 	return sdkmetric.Stream{
 		Name:            strOrEmpty(vs.Name),
 		Description:     strOrEmpty(vs.Description),
 		Aggregation:     aggregation(vs.Aggregation),
 		AttributeFilter: f,
-	}, nil
+	}
 }
 
 func aggregation(aggr *Aggregation) sdkmetric.Aggregation {
