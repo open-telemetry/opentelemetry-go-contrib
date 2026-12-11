@@ -69,6 +69,22 @@ func spanProcessorLimits(opts []sdktrace.TracerProviderOption, limits SpanLimits
 		spanLimits.AttributeValueLengthLimit = *limits.AttributeValueLengthLimit
 		hasLimits = true
 	}
+	if limits.EventCountLimit != nil {
+		spanLimits.EventCountLimit = *limits.EventCountLimit
+		hasLimits = true
+	}
+	if limits.LinkCountLimit != nil {
+		spanLimits.LinkCountLimit = *limits.LinkCountLimit
+		hasLimits = true
+	}
+	if limits.EventAttributeCountLimit != nil {
+		spanLimits.AttributePerEventCountLimit = *limits.EventAttributeCountLimit
+		hasLimits = true
+	}
+	if limits.LinkAttributeCountLimit != nil {
+		spanLimits.AttributePerLinkCountLimit = *limits.LinkAttributeCountLimit
+		hasLimits = true
+	}
 
 	if hasLimits {
 		opts = append(opts, sdktrace.WithRawSpanLimits(spanLimits))
@@ -279,13 +295,19 @@ func otlpHTTPSpanExporter(ctx context.Context, otlpConfig *OTLPHttpExporter) (sd
 		if err != nil {
 			return nil, errors.Join(newErrInvalid("endpoint parsing failed"), err)
 		}
-		opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlptracehttp.WithInsecure())
-		}
-		if u.Path != "" {
-			opts = append(opts, otlptracehttp.WithURLPath(u.Path))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlptracehttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlptracehttp.WithURLPath("/v1/traces"))
+			}
+		} else {
+			opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlptracehttp.WithURLPath(u.Path))
+			}
 		}
 	}
 	if otlpConfig.Compression != nil {
