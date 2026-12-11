@@ -25,6 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Support universe-prefixed (`u-*`) regions and zones when detecting `cloud.region` and `cloud.availability_zone` in `go.opentelemetry.io/contrib/detectors/gcp`. (#10539)
 - Set the semantic convention `SchemaURL` on the `Tracer` and `Meter` instrumentation scopes in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10535)
 - Preserve full Unix domain socket paths containing colons as `server.address` and omit `server.port` on server spans in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#10493)
 - Retain flush errors and request body read errors (including wrapped or joined `io.EOF`) in the shared wrappers of `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` and `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, so `Error()` reports failed I/O instead of staying nil or being overwritten by a clean `io.EOF`. (#10352)

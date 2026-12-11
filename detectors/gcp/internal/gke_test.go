@@ -175,3 +175,50 @@ func TestGKEAvailabilityZoneOrRegionErr(t *testing.T) {
 	assert.Equal(t, UndefinedLocation, zoneOrRegion)
 	assert.Empty(t, location)
 }
+
+func TestGKEAvailabilityZoneOrRegionFormats(t *testing.T) {
+	tests := []struct {
+		name        string
+		location    string
+		wantLocType LocationType
+		wantErr     bool
+	}{
+		{name: "standard region", location: "us-central1", wantLocType: Region},
+		{name: "standard zone", location: "us-central1-c", wantLocType: Zone},
+		{name: "AI zone", location: "us-west4-ai2b", wantLocType: Zone},
+		{name: "universe-prefixed region", location: "u-us-east1", wantLocType: Region},
+		{name: "universe-prefixed quarantine region", location: "u-europe-west1q", wantLocType: Region},
+		{name: "universe-prefixed zone", location: "u-us-east1-b", wantLocType: Zone},
+		{name: "universe-prefixed quarantine zone", location: "u-europe-west1q-a", wantLocType: Zone},
+		{name: "universe-prefixed AI zone", location: "u-us-west4-ai2b", wantLocType: Zone},
+		{name: "uppercase region accepted permissively", location: "US-CENTRAL1", wantLocType: Region},
+		{name: "empty", location: "", wantErr: true},
+		{name: "no hyphen", location: "uscentral1c", wantErr: true},
+		{name: "short universe-prefixed", location: "u-us", wantErr: true},
+		{name: "only universe prefix", location: "u-", wantErr: true},
+		{name: "double universe prefix", location: "u-u-us-east1", wantErr: true},
+		{name: "empty segment", location: "u--east1", wantErr: true},
+		{name: "leading hyphen", location: "-us-central1", wantErr: true},
+		{name: "trailing hyphen", location: "us-central1-", wantErr: true},
+		{name: "too many segments", location: "us-central1-a-b", wantErr: true},
+		{name: "universe-prefixed too many segments", location: "u-us-east1-a-b", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewTestDetector(newGKEFakeMetadataTransport(t,
+				"instance/attributes/cluster-location", tc.location,
+			), &FakeOSProvider{})
+			location, locType, err := d.GKEAvailabilityZoneOrRegion(t.Context())
+			if tc.wantErr {
+				assert.Error(t, err)
+				assert.Equal(t, UndefinedLocation, locType)
+				assert.Empty(t, location)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tc.wantLocType, locType)
+			assert.Equal(t, tc.location, location)
+		})
+	}
+}

@@ -89,11 +89,11 @@ func (d *Detector) GCEAvailabilityZoneAndRegion(ctx context.Context) (string, st
 	if zone == "" {
 		return "", "", errors.New("no zone detected from GCE metadata server")
 	}
-	splitZone := strings.SplitN(zone, "-", 3)
-	if len(splitZone) != 3 {
-		return "", "", fmt.Errorf("zone was not in the expected format: country-region-zone.  Got %v", zone)
+	region, err := RegionFromZone(zone)
+	if err != nil {
+		return "", "", err
 	}
-	return zone, strings.Join(splitZone[0:2], "-"), nil
+	return zone, region, nil
 }
 
 type ManagedInstanceGroup struct {
