@@ -11,9 +11,9 @@ require (
 	github.com/itchyny/gojq v0.12.20
 	github.com/stretchr/testify v1.12.1
 	github.com/wadey/gocovmerge v0.0.0-20160331181800-b5bfa59ec0ad
-	go.opentelemetry.io/build-tools/crosslink v0.31.0
-	go.opentelemetry.io/build-tools/gotmpl v0.31.0
-	go.opentelemetry.io/build-tools/multimod v0.31.0
+	go.opentelemetry.io/build-tools/crosslink v0.32.0
+	go.opentelemetry.io/build-tools/gotmpl v0.32.0
+	go.opentelemetry.io/build-tools/multimod v0.32.0
 	golang.org/x/exp v0.0.0-20261210151726-b1bff2ab1152
 	golang.org/x/tools v0.54.0
 	golang.org/x/vuln v1.11.0
