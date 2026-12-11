@@ -5,16 +5,12 @@ package eks
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -22,11 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 )
 
-const (
-	clusterARNTimeout        = 10 * time.Second
-	oidcDiscoveryTimeout     = 10 * time.Second
-	maxOIDCDiscoveryBodySize = 64 * 1024
-)
+const clusterARNTimeout = 10 * time.Second
 
 var (
 	errClusterNameUnavailable   = errors.New("EKS cluster name is unavailable")
@@ -55,57 +47,38 @@ var issuerDNSSuffixes = []string{
 	"csp.hci.ic.gov",
 }
 
-var (
-	loadAWSConfig = awsconfig.LoadDefaultConfig
-	newEKSClient  = func(cfg aws.Config) eksClient { return eks.NewFromConfig(cfg) }
-)
+// loadAWSConfig is replaced in tests.
+var loadAWSConfig = awsconfig.LoadDefaultConfig
 
 // WithClusterARN enables detection of aws.eks.cluster.arn. The detector calls
-// EKS DescribeCluster and reports the ARN only when the returned OIDC issuer
-// matches the issuer published by the live Kubernetes API server. The option
-// requires cluster.name from the amazon-cloudwatch/cluster-info ConfigMap and
-// valid AWS configuration for that cluster. If the AWS configuration has no
-// Region, the Region of the live OIDC issuer is used. If the ARN cannot be
-// established, Detect returns the other EKS attributes with
-// resource.ErrPartialResource.
+// EKS DescribeCluster for the detected k8s.cluster.name and reports the ARN
+// only when the returned OIDC issuer matches the issuer published by the live
+// Kubernetes API server. If the AWS configuration has no Region, the Region of
+// the live OIDC issuer is used. If the ARN cannot be established, Detect
+// returns the other EKS attributes with resource.ErrPartialResource.
 func WithClusterARN() Option {
-	return optionFunc(func(c *config) {
-		c.clusterARN = true
-	})
+	return optionFunc(func(c *config) { c.clusterARN = true })
 }
 
-type oidcIssuerProvider interface {
-	getOIDCIssuer(context.Context) (string, error)
+func withEKSClient(client eksClient) Option {
+	return optionFunc(func(c *config) { c.eksClient = client })
 }
 
+// eksClient captures the subset of EKS API methods needed by the detector.
 type eksClient interface {
 	DescribeCluster(context.Context, *eks.DescribeClusterInput, ...func(*eks.Options)) (*eks.DescribeClusterOutput, error)
 }
 
-type clusterARNDetector struct {
-	utils oidcIssuerProvider
+var _ eksClient = (*eks.Client)(nil)
 
-	initOnce sync.Once
-	sem      chan struct{}
-	client   eksClient
-}
+type clusterARNDetector struct{}
 
-func (d *clusterARNDetector) lock() chan struct{} {
-	d.initOnce.Do(func() { d.sem = make(chan struct{}, 1) })
-	return d.sem
-}
-
-var (
-	_ oidcIssuerProvider = (*eksDetectorUtils)(nil)
-	_ eksClient          = (*eks.Client)(nil)
-)
-
-func (d *clusterARNDetector) detect(ctx context.Context, clusterName string) (string, error) {
+func (*clusterARNDetector) detect(ctx context.Context, detector *resourceDetector, clusterName string) (string, error) {
 	if clusterName == "" {
 		return "", errClusterNameUnavailable
 	}
 
-	liveIssuer, err := d.utils.getOIDCIssuer(ctx)
+	liveIssuer, err := detector.utils.getOIDCIssuer(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errLiveIssuerUnavailable, err)
 	}
@@ -117,10 +90,13 @@ func (d *clusterARNDetector) detect(ctx context.Context, clusterName string) (st
 	awsCtx, cancel := context.WithTimeout(ctx, clusterARNTimeout)
 	defer cancel()
 
-	client, err := d.getClient(awsCtx, liveIssuer)
+	client, err := detector.getEKSClient(awsCtx, liveIssuer)
 	if err != nil {
 		if ctxErr := awsCtx.Err(); ctxErr != nil {
 			return "", ctxErr
+		}
+		if errors.Is(err, errAWSRegionUnavailable) {
+			return "", err
 		}
 		return "", fmt.Errorf("%w: %w", errAWSConfigUnavailable, err)
 	}
@@ -150,42 +126,31 @@ func (d *clusterARNDetector) detect(ctx context.Context, clusterName string) (st
 	return arn, nil
 }
 
-// getClient loads the AWS configuration synchronously with the caller's ctx.
-// Callers are serialized by a lock that is acquired with select so a caller
-// waiting on another caller's initialization still honors its own ctx. The
-// Region of issuer is passed as the default Region so it is used only when no
-// Region is configured, and so credential providers created while loading the
-// configuration, such as web identity and assume role, use it too.
-func (d *clusterARNDetector) getClient(ctx context.Context, issuer string) (eksClient, error) {
-	sem := d.lock()
-	select {
-	case sem <- struct{}{}:
-	default:
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+// getEKSClient returns an EKS client for the detector's AWS configuration. The
+// Region of issuer is used only when no Region is configured. For the default
+// configuration it is passed as the default Region, so credential providers
+// created while loading the configuration, such as web identity and assume
+// role, use it too.
+func (detector *resourceDetector) getEKSClient(ctx context.Context, issuer string) (eksClient, error) {
+	if detector.cfg.eksClient != nil {
+		return detector.cfg.eksClient, nil
 	}
-	defer func() { <-sem }()
-
-	if d.client != nil {
-		return d.client, nil
+	region := regionFromIssuer(issuer)
+	var optFns []func(*awsconfig.LoadOptions) error
+	if region != "" {
+		optFns = append(optFns, awsconfig.WithDefaultRegion(region))
 	}
-
-	var opts []func(*awsconfig.LoadOptions) error
-	if region := regionFromIssuer(issuer); region != "" {
-		opts = append(opts, awsconfig.WithDefaultRegion(region))
-	}
-	cfg, err := loadAWSConfig(ctx, opts...)
+	cfg, err := detector.getAWSConfig(ctx, optFns...)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.Region == "" {
+		cfg.Region = region
+	}
+	if cfg.Region == "" {
 		return nil, errAWSRegionUnavailable
 	}
-	d.client = newEKSClient(cfg)
-	return d.client, nil
+	return eks.NewFromConfig(cfg), nil
 }
 
 // regionFromIssuer returns the Region of an EKS OIDC issuer URL, or an empty
@@ -210,46 +175,4 @@ func regionFromIssuer(issuer string) string {
 
 func normalizeIssuer(issuer string) string {
 	return strings.TrimRight(strings.TrimSpace(issuer), "/")
-}
-
-type oidcDiscovery struct {
-	Issuer string `json:"issuer"`
-}
-
-func (eksUtils eksDetectorUtils) getOIDCIssuer(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
-	defer cancel()
-
-	u, err := url.JoinPath(eksUtils.host, "/.well-known/openid-configuration")
-	if err != nil {
-		return "", fmt.Errorf("failed to build OIDC discovery URL: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
-	if err != nil {
-		return "", fmt.Errorf("failed to create OIDC discovery request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := eksUtils.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("failed to retrieve OIDC discovery document: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("failed to retrieve OIDC discovery document: unexpected status %s", resp.Status)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOIDCDiscoveryBodySize+1))
-	if err != nil {
-		return "", fmt.Errorf("failed to read OIDC discovery document: %w", err)
-	}
-	if len(body) > maxOIDCDiscoveryBodySize {
-		return "", fmt.Errorf("OIDC discovery document exceeds %d bytes", maxOIDCDiscoveryBodySize)
-	}
-
-	var discovery oidcDiscovery
-	if err := json.Unmarshal(body, &discovery); err != nil {
-		return "", fmt.Errorf("failed to decode OIDC discovery document: %w", err)
-	}
-	return discovery.Issuer, nil
 }

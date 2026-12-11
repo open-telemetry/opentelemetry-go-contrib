@@ -8,12 +8,16 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -135,6 +139,43 @@ func TestTracerProvider(t *testing.T) {
 			require.NoError(t, shutdown(t.Context()))
 		})
 	}
+}
+
+func TestSpanProcessorLimitsApplied(t *testing.T) {
+	opts := spanProcessorLimits(nil, SpanLimits{
+		AttributeCountLimit:       new(1),
+		AttributeValueLengthLimit: new(2),
+		EventCountLimit:           new(1),
+		LinkCountLimit:            new(1),
+		EventAttributeCountLimit:  new(1),
+		LinkAttributeCountLimit:   new(1),
+	})
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(append(opts, sdktrace.WithSpanProcessor(sr))...)
+	defer func() { assert.NoError(t, tp.Shutdown(t.Context())) }()
+
+	attrs := []attribute.KeyValue{attribute.String("a", "abc"), attribute.String("b", "abc")}
+	link := trace.Link{
+		SpanContext: trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}}),
+		Attributes:  attrs,
+	}
+	_, span := tp.Tracer("test").Start(t.Context(), "span", trace.WithAttributes(attrs...), trace.WithLinks(link, link))
+	span.AddEvent("e", trace.WithAttributes(attrs...))
+	span.AddEvent("e", trace.WithAttributes(attrs...))
+	span.End()
+
+	require.Len(t, sr.Ended(), 1)
+	got := sr.Ended()[0]
+	assert.Equal(t, []attribute.KeyValue{attribute.String("a", "ab")}, got.Attributes())
+	assert.Equal(t, 1, got.DroppedAttributes())
+	require.Len(t, got.Events(), 1)
+	assert.Equal(t, 1, got.DroppedEvents())
+	assert.Len(t, got.Events()[0].Attributes, 1)
+	assert.Equal(t, 1, got.Events()[0].DroppedAttributeCount)
+	require.Len(t, got.Links(), 1)
+	assert.Equal(t, 1, got.DroppedLinks())
+	assert.Len(t, got.Links()[0].Attributes, 1)
+	assert.Equal(t, 1, got.Links()[0].DroppedAttributeCount)
 }
 
 func TestTracerProviderOptions(t *testing.T) {
@@ -1160,4 +1201,88 @@ func (*grpcTraceCollector) Export(
 	_ *v1.ExportTraceServiceRequest,
 ) (*v1.ExportTraceServiceResponse, error) {
 	return &v1.ExportTraceServiceResponse{}, nil
+}
+
+func Test_otlpHTTPSpanExporterIgnoresEndpointEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantPath string
+	}{
+		{name: "with path", path: "/custom/traces", wantPath: "/custom/traces"},
+		{name: "without path", wantPath: "/v1/traces"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var configured, env pathRecorder
+			httpsURL, caFile := startTLSServer(t, &configured)
+			httpSrv := httptest.NewServer(&env)
+			defer httpSrv.Close()
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", httpSrv.URL+"/env/traces")
+
+			exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLPHttpExporter{
+				Endpoint: new(httpsURL + tt.path),
+				Tls:      &HttpTls{CaFile: new(caFile)},
+			})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+			require.NoError(t, exporter.ExportSpans(t.Context(), tracetest.SpanStubs{{Name: "span"}}.Snapshots()))
+
+			assert.Equal(t, []string{tt.wantPath}, configured.Paths())
+			assert.Empty(t, env.Paths())
+		})
+	}
+}
+
+func Test_otlpHTTPSpanExporterEndpointWithOtherScheme(t *testing.T) {
+	var configured pathRecorder
+	httpsURL, caFile := startTLSServer(t, &configured)
+
+	// Only the host and the path are used from an endpoint with a scheme
+	// other than http or https.
+	exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLPHttpExporter{
+		Endpoint: new("other" + httpsURL[len("https"):] + "/custom/traces"),
+		Tls:      &HttpTls{CaFile: new(caFile)},
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	require.NoError(t, exporter.ExportSpans(t.Context(), tracetest.SpanStubs{{Name: "span"}}.Snapshots()))
+
+	assert.Equal(t, []string{"/custom/traces"}, configured.Paths())
+}
+
+// pathRecorder is an http.Handler that records the path of every request.
+type pathRecorder struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (r *pathRecorder) ServeHTTP(_ http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paths = append(r.paths, req.URL.Path)
+}
+
+func (r *pathRecorder) Paths() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.paths)
+}
+
+// startTLSServer starts an HTTPS server handling requests with h. It returns
+// the server URL and a file with the server certificate, which is self-signed.
+// It uses the certificate built into httptest, so no key is generated.
+func startTLSServer(t *testing.T, h http.Handler) (serverURL, caFile string) {
+	t.Helper()
+
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+
+	caFile = filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caFile, certPEM, 0o600))
+
+	return srv.URL, caFile
 }
