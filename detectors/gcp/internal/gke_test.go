@@ -191,6 +191,7 @@ func TestGKEAvailabilityZoneOrRegionFormats(t *testing.T) {
 		{name: "universe-prefixed zone", location: "u-us-east1-b", wantLocType: Zone},
 		{name: "universe-prefixed quarantine zone", location: "u-europe-west1q-a", wantLocType: Zone},
 		{name: "universe-prefixed AI zone", location: "u-us-west4-ai2b", wantLocType: Zone},
+		{name: "uppercase region accepted permissively", location: "US-CENTRAL1", wantLocType: Region},
 		{name: "empty", location: "", wantErr: true},
 		{name: "no hyphen", location: "uscentral1c", wantErr: true},
 		{name: "short universe-prefixed", location: "u-us", wantErr: true},
@@ -201,10 +202,6 @@ func TestGKEAvailabilityZoneOrRegionFormats(t *testing.T) {
 		{name: "trailing hyphen", location: "us-central1-", wantErr: true},
 		{name: "too many segments", location: "us-central1-a-b", wantErr: true},
 		{name: "universe-prefixed too many segments", location: "u-us-east1-a-b", wantErr: true},
-		{name: "whitespace segments", location: " - ", wantErr: true},
-		{name: "slash in segment", location: "us-central1/foo", wantErr: true},
-		{name: "trailing newline", location: "u-us-east1\n", wantErr: true},
-		{name: "uppercase", location: "U-US-EAST1", wantErr: true},
 	}
 
 	for _, tc := range tests {

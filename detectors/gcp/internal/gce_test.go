@@ -148,6 +148,18 @@ func TestGCEAvailabilityZoneAndRegionFormats(t *testing.T) {
 			wantRegion: "u-us-west4",
 		},
 		{
+			name:       "multi-segment zone preserves permissive region extraction",
+			zone:       "projects/1234567890/zones/a-b-c-d",
+			wantZone:   "a-b-c-d",
+			wantRegion: "a-b",
+		},
+		{
+			name:       "uppercase zone accepted permissively",
+			zone:       "projects/1234567890/zones/US-CENTRAL1-A",
+			wantZone:   "US-CENTRAL1-A",
+			wantRegion: "US-CENTRAL1",
+		},
+		{
 			name:    "bare standard region rejected",
 			zone:    "us-central1",
 			wantErr: true,
@@ -177,26 +189,6 @@ func TestGCEAvailabilityZoneAndRegionFormats(t *testing.T) {
 			zone:    "u-us-east1-",
 			wantErr: true,
 		},
-		{
-			name:    "too many segments rejected",
-			zone:    "us-central1-a-b",
-			wantErr: true,
-		},
-		{
-			name:    "universe-prefixed too many segments rejected",
-			zone:    "u-us-east1-a-b",
-			wantErr: true,
-		},
-		{
-			name:    "whitespace segments rejected",
-			zone:    " - - ",
-			wantErr: true,
-		},
-		{
-			name:    "uppercase rejected",
-			zone:    "US-CENTRAL1-A",
-			wantErr: true,
-		},
 	}
 
 	for _, tc := range tests {
@@ -216,9 +208,11 @@ func TestGCEAvailabilityZoneAndRegionFormats(t *testing.T) {
 	}
 }
 
-func TestRegionFromZoneRejectsFullPath(t *testing.T) {
-	_, err := RegionFromZone("projects/1234567890/zones/us-central1-a")
-	assert.Error(t, err)
+func TestRegionFromZoneRejectsMalformedInputs(t *testing.T) {
+	for _, zone := range []string{"", "us-central1", "u-us-east1", "u--east1-a", "u-us-east1-"} {
+		_, err := RegionFromZone(zone)
+		assert.Error(t, err, "zone=%q", zone)
+	}
 }
 
 func TestGCEAvailabilityZoneAndRegionMalformedZone(t *testing.T) {

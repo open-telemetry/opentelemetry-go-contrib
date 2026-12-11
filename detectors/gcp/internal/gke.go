@@ -20,6 +20,7 @@ package internal
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 const (
@@ -83,9 +84,9 @@ func (d *Detector) GKEAvailabilityZoneOrRegion(ctx context.Context) (string, Loc
 	if err != nil {
 		return "", UndefinedLocation, err
 	}
-	locType, err := classifyLocation(clusterLocation)
-	if err != nil {
-		return "", UndefinedLocation, err
+	locType := classifyLocation(clusterLocation)
+	if locType == UndefinedLocation {
+		return "", UndefinedLocation, fmt.Errorf("unrecognized location format: %v", clusterLocation)
 	}
 	return clusterLocation, locType, nil
 }

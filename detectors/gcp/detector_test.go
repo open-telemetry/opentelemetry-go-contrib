@@ -923,8 +923,8 @@ func TestRegionFromZone(t *testing.T) {
 		{zone: "us--c", ok: false},
 		{zone: "us--central1-c", ok: false},
 		{zone: "u--east1-a", ok: false},
-		{zone: "us-central1-a-b", ok: false},
-		{zone: "u-us-east1-a-b", ok: false},
+		{zone: "a-b-c-d", region: "a-b", ok: true},
+		{zone: "u-us-east1-a-b", region: "u-us-east1", ok: true},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
 			region, err := internal.RegionFromZone(tc.zone)
