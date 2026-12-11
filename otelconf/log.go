@@ -161,13 +161,19 @@ func otlpHTTPLogExporter(ctx context.Context, otlpConfig *OTLPHttpExporter) (sdk
 		if err != nil {
 			return nil, errors.Join(newErrInvalid("endpoint parsing failed"), err)
 		}
-		opts = append(opts, otlploghttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlploghttp.WithInsecure())
-		}
-		if u.Path != "" {
-			opts = append(opts, otlploghttp.WithURLPath(u.Path))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlploghttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlploghttp.WithURLPath("/v1/logs"))
+			}
+		} else {
+			opts = append(opts, otlploghttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlploghttp.WithURLPath(u.Path))
+			}
 		}
 	}
 	if otlpConfig.Compression != nil {

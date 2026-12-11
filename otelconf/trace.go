@@ -305,13 +305,19 @@ func otlpHTTPSpanExporter(ctx context.Context, otlpConfig *OTLPHttpExporter) (sd
 		if err != nil {
 			return nil, errors.Join(newErrInvalid("endpoint parsing failed"), err)
 		}
-		opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlptracehttp.WithInsecure())
-		}
-		if u.Path != "" {
-			opts = append(opts, otlptracehttp.WithURLPath(u.Path))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlptracehttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlptracehttp.WithURLPath("/v1/traces"))
+			}
+		} else {
+			opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlptracehttp.WithURLPath(u.Path))
+			}
 		}
 	}
 	if otlpConfig.Compression != nil {
