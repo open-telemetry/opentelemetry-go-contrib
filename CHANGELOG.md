@@ -70,6 +70,7 @@ This release updates Contrib to [OpenTelemetry Go v1.48.0](https://github.com/op
 - Add `RouteMiddleware` and `WithRouteTracking` option to preserve route telemetry across request-copying middleware in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10096)
 - Support exemplars on exponential (native) histograms in `go.opentelemetry.io/contrib/bridges/prometheus`. (#10041)
 - Convert Prometheus `UNIT` metadata to UCUM units in `go.opentelemetry.io/contrib/bridges/prometheus`. (#10042)
+- Extract `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url`, and `otel_scope_*` attributes into `instrumentation.Scope` and set `Version` on the default bridge scope in `go.opentelemetry.io/contrib/bridges/prometheus`. (#10080)
 - Add the opt-in `go.memory.detailed_type` attribute to `go.memory.used` and `go.cpu.detailed_state` attribute to `go.cpu.time` in `go.opentelemetry.io/contrib/instrumentation/runtime`. (#10021)
 - Add `WithMeterProvider` and enable the `http.server.request.duration`, `http.server.request.body.size`, and `http.server.response.body.size` metrics by default in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
   Set `OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN=http.response.body.size` to record response body sizes on server spans. (#10055, #10359, #10450)
