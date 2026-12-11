@@ -5,7 +5,6 @@ package x
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -362,20 +361,21 @@ func TestNewResourceWithDetectionDoesNotOverrideConfiguredAttributes(t *testing.
 	assert.Contains(t, gotAttrs, semconv.ServiceInstanceIDKey)
 }
 
-func TestNewResourceWithDetectionAttributesFilterError(t *testing.T) {
+func TestNewResourceWithDetectionAttributesFilterOverlap(t *testing.T) {
 	got, err := newResource(t.Context(), &Resource{
 		DetectionDevelopment: &ExperimentalResourceDetection{
 			Detectors: []ExperimentalResourceDetector{
 				{Host: ExperimentalHostResourceDetector{}},
 			},
 			Attributes: &IncludeExclude{
-				Included: []string{"foo"},
-				Excluded: []string{"foo"},
+				Included: []string{"host.*"},
+				Excluded: []string{"host.*"},
 			},
 		},
 	})
-	require.Equal(t, fmt.Errorf("attribute cannot be in both include and exclude list: foo"), err)
+	require.NoError(t, err)
 	assert.True(t, got.Set().HasValue(semconv.ServiceNameKey))
+	assert.False(t, got.Set().HasValue(semconv.HostNameKey))
 }
 
 func stubIMDS(t *testing.T) {

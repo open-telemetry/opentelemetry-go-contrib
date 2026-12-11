@@ -5,7 +5,9 @@ package otelgrpc
 
 import (
 	"context"
+	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -21,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/internal"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/internal/x"
 )
 
 type gRPCContextKey struct{}
@@ -44,11 +47,25 @@ type serverHandler struct {
 }
 
 // NewServerHandler creates a stats.Handler for a gRPC server.
+//
+// The following opt-in attributes are recorded on the rpc.server.call.duration
+// metric when listed, comma-separated, in the OTEL_GO_X_RPC_METRICS_OPTIN
+// environment variable when NewServerHandler is called:
+//
+//	server.address  Server address from the HTTP/2 :authority header.
+//	server.port     Server port from the HTTP/2 :authority header.
+//
+// Because these values come from client-supplied request headers, untrusted
+// clients can increase metric cardinality when enabled.
+//
+// This feature is experimental and may change.
 func NewServerHandler(opts ...Option) stats.Handler {
 	c := newConfig(opts)
 	if c.SpanKind == trace.SpanKindUnspecified {
 		c.SpanKind = trace.SpanKindServer
 	}
+	c.recordServerAddress = x.OptInMetrics.Enabled(string(semconv.ServerAddressKey))
+	c.recordServerPort = x.OptInMetrics.Enabled(string(semconv.ServerPortKey))
 
 	h := &serverHandler{config: c}
 
@@ -302,11 +319,27 @@ func (c *config) handleRPC(
 		}
 	case *stats.InPayload:
 	case *stats.InHeader:
-		if !rs.Client && rs.LocalAddr != nil {
-			if span.IsRecording() {
-				span.SetAttributes(serverAddrAttrs(rs.LocalAddr.String())...)
+		if !rs.Client {
+			if rs.LocalAddr != nil && span.IsRecording() {
+				addr, port, hasPort := parseServerNetAddr(rs.LocalAddr)
+				attrs := make([]attribute.KeyValue, 1, 2)
+				attrs[0] = semconv.ServerAddress(addr)
+				if hasPort {
+					attrs = append(attrs, semconv.ServerPort(port))
+				}
+				span.SetAttributes(attrs...)
 			}
-			// TODO: add server.address and server.port to metrics once the API supports opt-in attributes.
+			if gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx) {
+				if authorities := rs.Header.Get(":authority"); len(authorities) > 0 && authorities[0] != "" {
+					addr, port, hasPort := parseAuthority(authorities[0])
+					if c.recordServerAddress && addr != "" {
+						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
+					}
+					if c.recordServerPort && hasPort {
+						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
+					}
+				}
+			}
 		}
 	case *stats.OutPayload:
 	case *stats.OutTrailer:
@@ -375,6 +408,51 @@ func (c *config) handleRPC(
 
 	default:
 		return
+	}
+}
+
+// parseAuthority extracts host and port from an HTTP/2 :authority header value
+// of the form "host", "[ipv6]", "host:port", "[ipv6]:port", or ":port".
+func parseAuthority(authority string) (host string, port int, hasPort bool) {
+	if strings.HasPrefix(authority, "[") {
+		addrEnd := strings.IndexByte(authority, ']')
+		if addrEnd < 0 {
+			return "", 0, false
+		}
+		if addrEnd == len(authority)-1 {
+			h := authority[1:addrEnd]
+			if strings.Contains(h, "[") {
+				return "", 0, false
+			}
+			return h, 0, false
+		}
+	} else if !strings.Contains(authority, ":") {
+		return authority, 0, false
+	}
+
+	h, pStr, err := net.SplitHostPort(authority)
+	if err != nil {
+		return "", 0, false
+	}
+	if pStr == "" {
+		return h, 0, false
+	}
+	p, err := strconv.ParseUint(pStr, 10, 16)
+	if err != nil || p == 0 {
+		return h, 0, false
+	}
+	return h, int(p), true
+}
+
+// parseServerNetAddr extracts server address and numeric port from a net.Addr.
+// Unix domain socket addresses are returned verbatim without a port so socket
+// paths containing colons are not split as host:port pairs.
+func parseServerNetAddr(a net.Addr) (addr string, port int, hasPort bool) {
+	switch a.Network() {
+	case "unix", "unixgram", "unixpacket":
+		return a.String(), 0, false
+	default:
+		return parseServerAddr(a.String())
 	}
 }
 

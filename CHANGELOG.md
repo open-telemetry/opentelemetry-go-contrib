@@ -13,23 +13,44 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add node-level attributes (`cloud.account.id`, `cloud.availability_zone`, `cloud.region`, `host.id`, `host.image.id`, `host.name`, `host.type`) and EC2 instance tag cluster name resolution to `go.opentelemetry.io/contrib/detectors/aws/eks`, matching the `eks` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#9951)
 - Add `NewResourceDetectorWithOptions` and the options `WithAttributeFilter`, `WithKeySelector`, `WithNodeEnvVar`, and `WithAWSConfig` to `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
 - Detect EKS environment via IAM Roles for Service Accounts (IRSA), EKS Pod Identity, Kubernetes cluster server version, and the service account OIDC issuer in `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
+- Add `go.opentelemetry.io/contrib/detectors/oraclecloud`, a new resource detector for Oracle Cloud Infrastructure (OCI) instances, ported from `processor/resourcedetectionprocessor/internal/oraclecloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.platform`, `cloud.region`, `cloud.availability_zone`, `host.id`, `host.name`, `host.type`, `k8s.cluster.name`, and `oracle_cloud.realm`. (#9407)
+- Add opt-in `server.address` and `server.port` attributes to `rpc.server.call.duration` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`, enabled by listing them in the `OTEL_GO_X_RPC_METRICS_OPTIN` environment variable. (#10493)
 
 ### Changed
 
+- ⚠️ **Breaking Change:** Make `http.server.request.body.size` and `http.server.response.body.size` opt-in in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
+  To continue collecting them, add the metric names to the comma-separated `OTEL_GO_X_HTTP_METRICS_OPTIN` environment variable. (#10535)
 - Reduce heap allocations when converting `slog.Record` attributes in `go.opentelemetry.io/contrib/bridges/otelslog`. (#10388)
+- Reduce heap allocations and latency during trace context propagation in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` by no longer copying the gRPC metadata. The case of injecting a key that is already in the outgoing metadata is slower and has two extra allocations. (#10506)
 
 ### Fixed
 
+- Set the semantic convention `SchemaURL` on the `Tracer` and `Meter` instrumentation scopes in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10535)
+- Preserve full Unix domain socket paths containing colons as `server.address` and omit `server.port` on server spans in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`. (#10493)
+- Retain flush errors and request body read errors (including wrapped or joined `io.EOF`) in the shared wrappers of `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` and `go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux`, so `Error()` reports failed I/O instead of staying nil or being overwritten by a clean `io.EOF`. (#10352)
+- Apply `event_count_limit`, `link_count_limit`, `event_attribute_count_limit`, and `link_attribute_count_limit` from `tracer_provider.limits` to the tracer provider in `go.opentelemetry.io/contrib/otelconf`. (#10517)
 - Record the `db.namespace` attribute on the `db.client.operation.duration` metric for failed commands in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`, as is already done for successful commands. (#10288)
 - Format bracketed IPv6 MongoDB peer addresses without an explicit port correctly in `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo`. (#10101)
+- Keep the task attributes in `go.opentelemetry.io/contrib/detectors/aws/ecs` instead of returning an empty resource when the container metadata cannot be fetched, or when the container uses the `awslogs` driver without a log group or stream. The returned error now wraps `resource.ErrPartialResource`. (#10526)
 - Fix a panic when converting a typed nil pointer error in `go.opentelemetry.io/contrib/bridges/otellogr`, `go.opentelemetry.io/contrib/bridges/otellogrus`, `go.opentelemetry.io/contrib/bridges/otelslog`, and `go.opentelemetry.io/contrib/bridges/otelzap`. It is now converted to an empty value. (#10448)
 - Sort the `aws.dynamodb.table_names` attribute for `BatchGetItem` and `BatchWriteItem` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, so identical requests no longer produce a different value on each call. (#10338)
+- Guard against `nil` per-operation sampling strategies and missing `probabilisticSampling` fields in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#10329)
 - Set the `http.route` attribute on server spans when `http.Request.Pattern` is populated during request handling (such as by `http.ServeMux`) in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. (#10417)
+- Set the span status to `Error` and the `error.type` attribute when the handler returns an error in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-lambda-go/otellambda`, unless the application already set the span status or recorded an HTTP response status code below 500.
+  The span returned by `trace.SpanFromContext` inside the handler is now a wrapper around the SDK span, so code that type-asserts it to an SDK span type no longer matches. (#10355)
+- Do not send task metadata requests through the `HTTP_PROXY`/`HTTPS_PROXY` proxy in `go.opentelemetry.io/contrib/detectors/aws/ecs`. (#10308)
+- Report the response body as text, not as a list of characters, in the error returned when the remote sampling server answers with an error status in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#10529)
+- Match `*` and `?` wildcards in `IncludeExclude` attribute filters, and let exclusions win over inclusions instead of returning an error for an entry listed in both, in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x`, `go.opentelemetry.io/contrib/otelconf/v0.2.0` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`. (#10538)
 
 ### Removed
 
+- Remove the deprecated `DefaultMinimumReadMemStatsInterval` constant and `WithMinimumReadMemStatsInterval` option from `go.opentelemetry.io/contrib/instrumentation/runtime`.
+  Use `DefaultMinimumRefreshInterval` and `WithMinimumRefreshInterval` instead. (#10547)
 - Remove the deprecated `ReadBytesKey`, `ReadErrorKey`, `WroteBytesKey`, and `WriteErrorKey` constants from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
   For whole-message byte counts, use the `http.request.body.size` and `http.response.body.size` attributes on the server span. The removed per-operation keys have no direct semantic-convention replacements. (#10458)
+- Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
+- Remove the deprecated `WithPublicEndpoint` option from `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
+  Use `WithPublicEndpointFn` instead. (#10533)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->
