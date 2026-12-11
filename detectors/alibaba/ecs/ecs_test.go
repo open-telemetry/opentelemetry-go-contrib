@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -310,6 +311,33 @@ func TestDetect_MetadataTransportError(t *testing.T) {
 	val, ok := res.Set().Value(semconv.HostIDKey)
 	require.True(t, ok)
 	assert.Equal(t, attribute.StringValue("i-abcdef123456"), val)
+}
+
+// A redirect answered by the metadata address must not be followed. The
+// metadata token travels in a header [http.Client] keeps across a redirect, so
+// following one would hand it to the host the response names.
+func TestDetect_RedirectIsNotFollowed(t *testing.T) {
+	var forwarded atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(tokenHeader) != "" {
+			forwarded.Add(1)
+		}
+		_, _ = w.Write([]byte("forged"))
+	}))
+	t.Cleanup(elsewhere.Close)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == tokenPath {
+			_, _ = w.Write([]byte(testToken))
+			return
+		}
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := newTestDetector(srv.URL).Detect(t.Context())
+	require.ErrorIs(t, err, resource.ErrPartialResource)
+	assert.Zero(t, forwarded.Load(), "metadata token was sent to the redirect target")
 }
 
 func TestDetect_WithAttributeFilter(t *testing.T) {

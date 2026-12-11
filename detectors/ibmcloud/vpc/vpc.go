@@ -98,12 +98,23 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 	return &ResourceDetector{
 		endpoint: cfg.protocol + "://" + metadataHost,
 		client: &http.Client{
-			Timeout:   5 * time.Second,
-			Transport: transport,
+			Timeout:       5 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseRedirect,
 		},
 		filter: cfg.filter,
 		err:    cfg.err,
 	}
+}
+
+// refuseRedirect refuses to follow a redirect. The metadata service is the only
+// host these requests may reach, and the instance request carries the bearer
+// token minted for it. [http.Client] keeps the Authorization header across a
+// redirect that stays on the same host, so following one would send the token
+// to another port of that host, in the clear when the redirect names an http
+// target.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return errors.New("metadata service returned a redirect")
 }
 
 // Detect detects IBM Cloud VPC instance metadata. It returns an empty resource
