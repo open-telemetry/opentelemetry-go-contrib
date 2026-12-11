@@ -884,6 +884,18 @@ func TestEnvVarSettingForNewTracer(t *testing.T) {
 		}
 	})
 
+	t.Run("endpoint with a query", func(t *testing.T) {
+		const endpoint = "http://localhost:14250/sampling?cluster=east&zone=a"
+		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "endpoint="+endpoint+",pollingIntervalMs=5000")
+
+		_, errs := getEnvOptions()
+		require.Empty(t, errs)
+
+		cfg := newConfig()
+		assert.Equal(t, endpoint, cfg.samplingServerURL)
+		assert.Equal(t, 5*time.Second, cfg.samplingRefreshInterval)
+	})
+
 	t.Run("polling interval overflow uses default", func(t *testing.T) {
 		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "pollingIntervalMs=18446744073710")
 		_, errs := getEnvOptions()

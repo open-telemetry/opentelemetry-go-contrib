@@ -59,13 +59,14 @@ func getEnvOptions() ([]Option, []error) {
 
 	args := strings.SplitSeq(rawEnvArgs, ",")
 	for arg := range args {
-		keyValue := strings.Split(arg, "=")
-		if len(keyValue) != 2 {
+		// Split on the first "=" only: the endpoint URL may contain a query.
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
 			errs = append(errs, fmt.Errorf("argument %s is not of type '<key>=<value>'", arg))
 			continue
 		}
-		key := strings.Trim(keyValue[0], " ")
-		value := strings.Trim(keyValue[1], " ")
+		key = strings.Trim(key, " ")
+		value = strings.Trim(value, " ")
 
 		switch key {
 		case "endpoint":
