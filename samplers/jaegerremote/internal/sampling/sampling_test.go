@@ -37,6 +37,14 @@ func TestUnmarshalJSON(t *testing.T) {
 			},
 		},
 		{
+			name: "probabilistic strategy type by name",
+			json: `{"strategyType":"PROBABILISTIC","probabilisticSampling":{"samplingRate":0.42}}`,
+			want: sampling.StrategyResponse{
+				StrategyType:          sampling.StrategyTypeProbabilistic,
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: 0.42},
+			},
+		},
+		{
 			name: "numbers in strings",
 			json: `{"probabilisticSampling":{"samplingRate":"0.42"},"rateLimitingSampling":{"maxTracesPerSecond":"42"}}`,
 			want: sampling.StrategyResponse{
