@@ -8,11 +8,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -1172,18 +1174,17 @@ func (r *pathRecorder) Paths() []string {
 }
 
 // startTLSServer starts an HTTPS server handling requests with h. It returns
-// the server URL and the file of the CA that signed the server certificate.
+// the server URL and a file with the server certificate, which is self-signed.
+// It uses the certificate built into httptest, so no key is generated.
 func startTLSServer(t *testing.T, h http.Handler) (serverURL, caFile string) {
 	t.Helper()
 
-	material := testtls.Write(t)
-	cert, err := tls.LoadX509KeyPair(material.ServerCertPath, material.ServerKeyPath)
-	require.NoError(t, err)
-
-	srv := httptest.NewUnstartedServer(h)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
-	srv.StartTLS()
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 
-	return srv.URL, material.CACertPath
+	caFile = filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caFile, certPEM, 0o600))
+
+	return srv.URL, caFile
 }
