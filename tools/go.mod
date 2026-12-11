@@ -243,7 +243,7 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect
+	golang.org/x/telemetry v0.0.0-20261211134055-24ec0bb290ec // indirect
 	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
