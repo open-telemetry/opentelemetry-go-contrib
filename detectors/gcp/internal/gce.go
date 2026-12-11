@@ -211,7 +211,11 @@ func (d *Detector) computeHTTPClient(ctx context.Context, ud detectedUniverse) (
 	if d.httpClient != nil {
 		return d.httpClient, nil
 	}
-	creds, err := google.FindDefaultCredentials(ctx, computeInstancesGetScope)
+	findCreds := d.findDefaultCredentials
+	if findCreds == nil {
+		findCreds = google.FindDefaultCredentials
+	}
+	creds, err := findCreds(ctx, computeInstancesGetScope)
 	if err != nil {
 		return nil, err
 	}

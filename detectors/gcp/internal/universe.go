@@ -19,7 +19,6 @@ const (
 	universeDomainMetadataAttr = "universe/universe-domain"
 	universeDomainEnv          = "GOOGLE_CLOUD_UNIVERSE_DOMAIN"
 	defaultUniverseDomain      = "googleapis.com"
-	maxImpersonationDepth      = 8
 )
 
 // validateUniverseDomain ensures a universe domain is a valid bare DNS domain name
@@ -109,10 +108,9 @@ func (d *Detector) metadataUniverseDomain(ctx context.Context) (string, error) {
 }
 
 type credentialMetadata struct {
-	Type              string              `json:"type"`
-	UniverseDomain    string              `json:"universe_domain"`
-	TokenURL          string              `json:"token_url"`
-	SourceCredentials *credentialMetadata `json:"source_credentials"`
+	Type           string `json:"type"`
+	UniverseDomain string `json:"universe_domain"`
+	TokenURL       string `json:"token_url"`
 }
 
 // nonDefaultUniverseTokenSource returns a replacement TokenSource when
@@ -138,40 +136,10 @@ func nonDefaultUniverseTokenSource(credJSON []byte, credUD string) (oauth2.Token
 		return nil, nil
 	case google.ExternalAccountAuthorizedUser:
 		return nil, nil
-	case google.ImpersonatedServiceAccount:
-		if err := validateNonDefaultImpersonatedSource(cred.SourceCredentials, credUD); err != nil {
-			return nil, err
-		}
-		return nil, nil
 	default:
+		// Fail closed on impersonated_service_account, authorized_user,
+		// gdch_service_account, etc. Top-level external_account with
+		// service_account_impersonation_url is supported via ExternalAccount above.
 		return nil, fmt.Errorf("non-default universe domain %q is not supported for %q credentials", credUD, cred.Type)
 	}
-}
-
-func validateNonDefaultImpersonatedSource(src *credentialMetadata, credUD string) error {
-	credUD = normalizeUniverseDomain(credUD)
-	for range maxImpersonationDepth {
-		if src == nil {
-			return fmt.Errorf("non-default universe domain %q: missing source_credentials in %q credentials", credUD, google.ImpersonatedServiceAccount)
-		}
-		if srcUD := normalizeUniverseDomain(src.UniverseDomain); srcUD != "" && srcUD != credUD {
-			return fmt.Errorf("source_credentials universe domain %q does not match credentials universe domain %q", srcUD, credUD)
-		}
-		switch google.CredentialsType(src.Type) {
-		case google.ExternalAccount:
-			if strings.TrimSpace(src.TokenURL) == "" {
-				return fmt.Errorf("non-default universe domain %q requires an explicit token_url for %q source_credentials", credUD, google.ExternalAccount)
-			}
-			return nil
-		case google.ExternalAccountAuthorizedUser:
-			return nil
-		case google.ImpersonatedServiceAccount:
-			src = src.SourceCredentials
-		default:
-			// Reject service_account, authorized_user, gdch_service_account, etc. because
-			// golang.org/x/oauth2/google would exchange them via oauth2.googleapis.com/token.
-			return fmt.Errorf("non-default universe domain %q is not supported for %q credentials with %q source_credentials", credUD, google.ImpersonatedServiceAccount, src.Type)
-		}
-	}
-	return fmt.Errorf("non-default universe domain %q: %q credentials exceeded maximum source_credentials depth", credUD, google.ImpersonatedServiceAccount)
 }

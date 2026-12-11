@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"cloud.google.com/go/compute/metadata"
+	"golang.org/x/oauth2/google"
 )
 
 var errEnvVarNotFound = errors.New("environment variable not found")
@@ -49,10 +50,11 @@ const (
 
 // Detector collects resource information for all GCP platforms.
 type Detector struct {
-	metadata       *metadata.Client
-	os             osProvider
-	httpClient     *http.Client
-	computeBaseURL string
+	metadata               *metadata.Client
+	os                     osProvider
+	httpClient             *http.Client
+	computeBaseURL         string
+	findDefaultCredentials func(context.Context, ...string) (*google.Credentials, error)
 }
 
 // osProvider contains the subset of the os package functions used by Detector.

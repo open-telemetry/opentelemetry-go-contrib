@@ -10,9 +10,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 func generateTestPrivateKeyPEM(t *testing.T) string {
@@ -390,33 +391,20 @@ func TestGCEInstanceLabelsMetadataCredentialsUniverseValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var udRequests atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Metadata-Flavor", "Google")
-				switch r.URL.Path {
-				case "/computeMetadata/v1/project/project-id":
-					_, _ = w.Write([]byte("my-project"))
-				case "/computeMetadata/v1/instance/zone":
-					_, _ = w.Write([]byte("projects/1234567890/zones/u-us-east1-b"))
-				case "/computeMetadata/v1/instance/name":
-					_, _ = w.Write([]byte("my-instance"))
-				case "/computeMetadata/v1/universe/universe-domain":
+			baseTransport := newFakeMetadataTransport(t,
+				"instance/zone", "projects/1234567890/zones/u-us-east1-b",
+			)
+			metaTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, universeDomainMetadataAttr) {
 					udRequests.Add(1)
-					w.WriteHeader(tc.udStatus)
-					_, _ = w.Write([]byte(tc.udBody))
-				case "/computeMetadata/v1/instance/service-accounts/default/token":
-					_, _ = w.Write([]byte(`{"access_token":"meta-tok","expires_in":3600,"token_type":"Bearer"}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
+					return &http.Response{
+						StatusCode: tc.udStatus,
+						Status:     fmt.Sprintf("%d %s", tc.udStatus, http.StatusText(tc.udStatus)),
+						Body:       io.NopCloser(strings.NewReader(tc.udBody)),
+					}, nil
 				}
-			}))
-			defer srv.Close()
-
-			t.Setenv("GCE_METADATA_HOST", srv.Listener.Addr().String())
-			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-			t.Setenv(universeDomainEnv, tc.envUD)
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("APPDATA", home)
+				return baseTransport.RoundTrip(req)
+			})
 
 			var gotURL, gotAuth string
 			httpCalled := false
@@ -432,7 +420,19 @@ func TestGCEInstanceLabelsMetadataCredentialsUniverseValidation(t *testing.T) {
 				}),
 			})
 
-			d := NewDetector()
+			vars := map[string]string{}
+			if tc.envUD != "" {
+				vars[universeDomainEnv] = tc.envUD
+			}
+			d := &Detector{
+				metadata: newMetadataClientWithTransport(metaTransport),
+				os:       &FakeOSProvider{Vars: vars},
+				findDefaultCredentials: func(_ context.Context, _ ...string) (*google.Credentials, error) {
+					return &google.Credentials{
+						TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "meta-tok"}),
+					}, nil
+				},
+			}
 			labels, err := d.GCEInstanceLabels(ctx)
 			if tc.wantErrContains != "" {
 				assert.ErrorContains(t, err, tc.wantErrContains)
@@ -452,7 +452,7 @@ func TestGCEInstanceLabelsMetadataCredentialsUniverseValidation(t *testing.T) {
 	}
 }
 
-func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
+func TestGCEInstanceLabelsNonGDUFileCredentials(t *testing.T) {
 	subjectTokenFile := filepath.Join(t.TempDir(), "subject_token")
 	require.NoError(t, os.WriteFile(subjectTokenFile, []byte("subject-token-value"), 0o600))
 
@@ -499,22 +499,17 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 		), &FakeOSProvider{})
 
 		labels, err := d.GCEInstanceLabels(ctx)
-		assert.ErrorContains(t, err, `not supported for "impersonated_service_account" credentials with "service_account" source_credentials`)
+		assert.ErrorContains(t, err, `not supported for "impersonated_service_account" credentials`)
 		assert.Nil(t, labels)
 		assert.False(t, httpCalled, "must fail closed before dialing oauth2.googleapis.com or compute API")
 	})
 
-	t.Run("rejects nested impersonated_service_account with service_account source_credentials", func(t *testing.T) {
-		credPath := writeJSONFile(t, "nested_imp_sa.json", map[string]any{
+	t.Run("rejects impersonated_service_account with external_account source_credentials", func(t *testing.T) {
+		credPath := writeJSONFile(t, "imp_ext.json", map[string]any{
 			"type":                              "impersonated_service_account",
 			"universe_domain":                   "example.com",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target2@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials": map[string]any{
-				"type":                              "impersonated_service_account",
-				"universe_domain":                   "example.com",
-				"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target1@example.iam.gserviceaccount.com:generateAccessToken",
-				"source_credentials":                fakeServiceAccountPayload(t, "example.com"),
-			},
+			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
+			"source_credentials":                externalAccountSource("https://sts.example.com/v1/token", "example.com"),
 		})
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
 
@@ -531,59 +526,9 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 		), &FakeOSProvider{})
 
 		labels, err := d.GCEInstanceLabels(ctx)
-		assert.ErrorContains(t, err, `not supported for "impersonated_service_account" credentials with "service_account" source_credentials`)
+		assert.ErrorContains(t, err, `not supported for "impersonated_service_account" credentials`)
 		assert.Nil(t, labels)
 		assert.False(t, httpCalled)
-	})
-
-	t.Run("rejects impersonated_service_account with authorized_user source_credentials", func(t *testing.T) {
-		credPath := writeJSONFile(t, "imp_user.json", map[string]any{
-			"type":                              "impersonated_service_account",
-			"universe_domain":                   "example.com",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials": map[string]any{
-				"type":          "authorized_user",
-				"client_id":     "cid",
-				"client_secret": "csec",
-				"refresh_token": "rtok",
-			},
-		})
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
-
-		httpCalled := false
-		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
-			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-				httpCalled = true
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
-			}),
-		})
-
-		d := NewTestDetector(newFakeMetadataTransport(t,
-			"universe/universe-domain", "example.com",
-		), &FakeOSProvider{})
-
-		labels, err := d.GCEInstanceLabels(ctx)
-		assert.ErrorContains(t, err, `not supported for "impersonated_service_account" credentials with "authorized_user" source_credentials`)
-		assert.Nil(t, labels)
-		assert.False(t, httpCalled)
-	})
-
-	t.Run("rejects impersonated_service_account with mismatched source_credentials universe_domain", func(t *testing.T) {
-		credPath := writeJSONFile(t, "imp_mismatch.json", map[string]any{
-			"type":                              "impersonated_service_account",
-			"universe_domain":                   "example.com",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials":                externalAccountSource("https://sts.other.example/v1/token", "other.example"),
-		})
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
-
-		d := NewTestDetector(newFakeMetadataTransport(t,
-			"universe/universe-domain", "example.com",
-		), &FakeOSProvider{})
-
-		labels, err := d.GCEInstanceLabels(t.Context())
-		assert.ErrorContains(t, err, "source_credentials universe domain")
-		assert.Nil(t, labels)
 	})
 
 	t.Run("rejects non-default external_account missing token_url", func(t *testing.T) {
@@ -608,39 +553,22 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 		assert.False(t, httpCalled)
 	})
 
-	t.Run("rejects impersonated_service_account with external_account source missing token_url", func(t *testing.T) {
-		credPath := writeJSONFile(t, "imp_ext_no_url.json", map[string]any{
-			"type":                              "impersonated_service_account",
-			"universe_domain":                   "example.com",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials":                externalAccountSource("", "example.com"),
-		})
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
-
-		d := NewTestDetector(newFakeMetadataTransport(t,
-			"universe/universe-domain", "example.com",
-		), &FakeOSProvider{})
-
-		labels, err := d.GCEInstanceLabels(t.Context())
-		assert.ErrorContains(t, err, "requires an explicit token_url")
-		assert.Nil(t, labels)
-	})
-
-	t.Run("allows impersonated_service_account with external_account source and explicit token_url", func(t *testing.T) {
-		credPath := writeJSONFile(t, "imp_ext_ok.json", map[string]any{
-			"type":                              "impersonated_service_account",
-			"universe_domain":                   "example.com",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials":                externalAccountSource("https://sts.example.com/v1/token", "example.com"),
-		})
+	t.Run("allows non-default external_account with service_account_impersonation_url", func(t *testing.T) {
+		extCred := externalAccountSource("https://sts.example.com/v1/token", "EXAMPLE.COM")
+		extCred["service_account_impersonation_url"] = "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken"
+		credPath := writeJSONFile(t, "ext_imp_ok.json", extCred)
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
 
 		var hosts []string
+		var stsBody string
 		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				hosts = append(hosts, req.URL.Host)
 				switch req.URL.Host {
 				case "sts.example.com":
+					b, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					stsBody = string(b)
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -657,55 +585,7 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 					assert.Equal(t, "Bearer imp-tok", req.Header.Get("Authorization"))
 					return &http.Response{
 						StatusCode: http.StatusOK,
-						Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"impersonated"}}`)),
-					}, nil
-				default:
-					t.Errorf("unexpected host dialed: %s", req.URL.Host)
-					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(""))}, nil
-				}
-			}),
-		})
-
-		d := NewTestDetector(newFakeMetadataTransport(t,
-			"universe/universe-domain", "example.com",
-		), &FakeOSProvider{})
-
-		labels, err := d.GCEInstanceLabels(ctx)
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"env": "impersonated"}, labels)
-		assert.Equal(t, []string{"sts.example.com", "iamcredentials.example.com", "compute.example.com"}, hosts)
-	})
-
-	t.Run("allows impersonated_service_account with external_account source matching case-insensitively", func(t *testing.T) {
-		credPath := writeJSONFile(t, "imp_ext_case.json", map[string]any{
-			"type":                              "impersonated_service_account",
-			"universe_domain":                   "EXAMPLE.COM",
-			"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-			"source_credentials":                externalAccountSource("https://sts.example.com/v1/token", "example.com"),
-		})
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
-
-		var hosts []string
-		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				hosts = append(hosts, req.URL.Host)
-				switch req.URL.Host {
-				case "sts.example.com":
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"access_token":"sts-tok","token_type":"Bearer","expires_in":3600}`)),
-					}, nil
-				case "iamcredentials.example.com":
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"accessToken":"imp-tok","expireTime":"2099-01-01T00:00:00Z"}`)),
-					}, nil
-				case "compute.example.com":
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"impersonated-case"}}`)),
+						Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"wif-impersonated"}}`)),
 					}, nil
 				default:
 					t.Errorf("unexpected host dialed: %s", req.URL.Host)
@@ -722,8 +602,9 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 
 		labels, err := d.GCEInstanceLabels(ctx)
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"env": "impersonated-case"}, labels)
+		assert.Equal(t, map[string]string{"env": "wif-impersonated"}, labels)
 		assert.Equal(t, []string{"sts.example.com", "iamcredentials.example.com", "compute.example.com"}, hosts)
+		assert.Contains(t, stsBody, "cloud-platform")
 	})
 
 	t.Run("allows non-default external_account with explicit token_url", func(t *testing.T) {
@@ -800,28 +681,6 @@ func TestGCEInstanceLabelsNonGDUImpersonatedCredentials(t *testing.T) {
 
 		labels, err := d.GCEInstanceLabels(t.Context())
 		assert.ErrorContains(t, err, `not supported for "gdch_service_account" credentials`)
-		assert.Nil(t, labels)
-	})
-
-	t.Run("rejects excessively deep impersonation chain on non-default universe", func(t *testing.T) {
-		src := externalAccountSource("https://sts.example.com/v1/token", "example.com")
-		for range maxImpersonationDepth + 1 {
-			src = map[string]any{
-				"type":                              "impersonated_service_account",
-				"universe_domain":                   "example.com",
-				"service_account_impersonation_url": "https://iamcredentials.example.com/v1/projects/-/serviceAccounts/target@example.iam.gserviceaccount.com:generateAccessToken",
-				"source_credentials":                src,
-			}
-		}
-		credPath := writeJSONFile(t, "deep_imp.json", src)
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
-
-		d := NewTestDetector(newFakeMetadataTransport(t,
-			"universe/universe-domain", "example.com",
-		), &FakeOSProvider{})
-
-		labels, err := d.GCEInstanceLabels(t.Context())
-		assert.ErrorContains(t, err, "exceeded maximum source_credentials depth")
 		assert.Nil(t, labels)
 	})
 }
