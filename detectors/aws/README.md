@@ -98,4 +98,5 @@ URL is used.
 AWS configuration and `DescribeCluster` share a 10-second bound, and a shorter
 caller deadline limits the whole call. If identity cannot be established, the
 detector returns the other EKS attributes with `resource.ErrPartialResource`
-and no ARN. Without the option, the detector makes no OIDC or EKS requests.
+and no ARN. Without the option, the detector makes no `DescribeCluster`
+request.
