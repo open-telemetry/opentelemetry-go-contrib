@@ -66,7 +66,7 @@ func newTestDetector(t *testing.T, utils detectorUtils, opts ...Option) *resourc
 	for _, opt := range opts {
 		opt.apply(&cfg)
 	}
-	return &resourceDetector{cfg: cfg, utils: utils}
+	return newResourceDetector(cfg, utils)
 }
 
 type mockIMDSClient struct {

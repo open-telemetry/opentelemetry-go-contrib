@@ -135,6 +135,8 @@ type config struct {
 	awsConfig   *aws.Config
 	imdsClient  imdsClient
 	ec2Client   ec2Client
+	clusterARN  bool
+	eksClient   eksClient
 }
 
 // Option configures the detector returned by [NewResourceDetectorWithOptions].
@@ -183,8 +185,9 @@ func withEC2Client(client ec2Client) Option {
 
 // resourceDetector for detecting resources running on Amazon EKS.
 type resourceDetector struct {
-	cfg   config
-	utils detectorUtils
+	cfg        config
+	utils      detectorUtils
+	clusterARN *clusterARNDetector
 }
 
 // Compile time assertion that resourceDetector implements the resource.Detector interface.
@@ -213,10 +216,22 @@ func NewResourceDetectorWithOptions(opts ...Option) resource.Detector {
 		opt.apply(&cfg)
 	}
 
-	return &resourceDetector{cfg: cfg, utils: newK8sDetectorUtils()}
+	return newResourceDetector(cfg, newK8sDetectorUtils())
+}
+
+func newResourceDetector(cfg config, utils detectorUtils) *resourceDetector {
+	detector := &resourceDetector{cfg: cfg, utils: utils}
+	if cfg.clusterARN {
+		detector.clusterARN = &clusterARNDetector{}
+	}
+	return detector
 }
 
 // Detect returns a Resource describing the Amazon EKS environment being run in.
+//
+// With [WithClusterARN], Detect also reports aws.eks.cluster.arn. When the ARN
+// cannot be established, Detect returns the other EKS attributes together with
+// [resource.ErrPartialResource].
 func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	if !isEKS(ctx, detector.utils) {
 		return resource.Empty(), nil
@@ -254,7 +269,7 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 
 	// Cluster name: prefer EC2 instance tags, fallback to CloudWatch ConfigMap.
 	clusterName := nodeMeta.clusterName
-	if clusterName == "" && detector.wants(semconv.K8SClusterNameKey) {
+	if clusterName == "" && detector.wantsClusterName() {
 		clusterName = getClusterName(ctx, detector.utils)
 	}
 	if clusterName != "" {
@@ -272,6 +287,15 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 		}
 	}
 
+	var clusterARNErr error
+	if detector.clusterARN != nil && detector.wants(semconv.AWSEKSClusterARNKey) {
+		var arn string
+		arn, clusterARNErr = detector.clusterARN.detect(ctx, detector, clusterName)
+		if clusterARNErr == nil {
+			attributes = append(attributes, semconv.AWSEKSClusterARN(arn))
+		}
+	}
+
 	if detector.cfg.keySelector != nil || detector.cfg.filter != nil {
 		filtered := attributes[:0]
 		for _, kv := range attributes {
@@ -282,8 +306,18 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 		attributes = filtered
 	}
 
-	// Return new resource object with attributes
-	return resource.NewWithAttributes(semconv.SchemaURL, attributes...), nil
+	res := resource.NewWithAttributes(semconv.SchemaURL, attributes...)
+	if clusterARNErr != nil {
+		return res, fmt.Errorf("%w: EKS cluster ARN: %w", resource.ErrPartialResource, clusterARNErr)
+	}
+	return res, nil
+}
+
+// wantsClusterName reports whether the cluster name must be detected, either
+// to report k8s.cluster.name or to look up aws.eks.cluster.arn.
+func (detector *resourceDetector) wantsClusterName() bool {
+	return detector.wants(semconv.K8SClusterNameKey) ||
+		(detector.clusterARN != nil && detector.wants(semconv.AWSEKSClusterARNKey))
 }
 
 func (detector *resourceDetector) wants(key attribute.Key) bool {
@@ -291,18 +325,18 @@ func (detector *resourceDetector) wants(key attribute.Key) bool {
 }
 
 func (detector *resourceDetector) needsEC2(meta nodeMetadata) bool {
-	return detector.wants(semconv.K8SClusterNameKey) ||
+	return detector.wantsClusterName() ||
 		(meta.accountID == "" && detector.wants(semconv.CloudAccountIDKey)) ||
 		(meta.imageID == "" && detector.wants(semconv.HostImageIDKey)) ||
 		(meta.instanceType == "" && detector.wants(semconv.HostTypeKey)) ||
 		(meta.hostname == "" && detector.wants(semconv.HostNameKey))
 }
 
-func (detector *resourceDetector) getAWSConfig(ctx context.Context) (aws.Config, error) {
+func (detector *resourceDetector) getAWSConfig(ctx context.Context, optFns ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
 	if detector.cfg.awsConfig != nil {
 		return *detector.cfg.awsConfig, nil
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	cfg, err := loadAWSConfig(ctx, optFns...)
 	if err != nil {
 		return aws.Config{}, err
 	}
@@ -344,7 +378,7 @@ func (detector *resourceDetector) detectNodeMetadata(ctx context.Context) nodeMe
 		!detector.wants(semconv.HostImageIDKey) &&
 		!detector.wants(semconv.HostTypeKey) &&
 		!detector.wants(semconv.HostNameKey) &&
-		!detector.wants(semconv.K8SClusterNameKey) {
+		!detector.wantsClusterName() {
 		return nodeMetadata{}
 	}
 
@@ -679,7 +713,7 @@ func getClusterName(ctx context.Context, utils detectorUtils) string {
 	if err != nil {
 		return ""
 	}
-	return resp["cluster.name"]
+	return strings.TrimSpace(resp["cluster.name"])
 }
 
 // getContainerID returns the containerID if currently running within a container.
