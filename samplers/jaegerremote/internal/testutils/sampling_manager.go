@@ -21,7 +21,7 @@ package testutils
 import (
 	"sync"
 
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 )
 
 func newSamplingManager() *samplingManager {
@@ -42,9 +42,9 @@ func (s *samplingManager) GetSamplingStrategy(serviceName string) (any, error) {
 	if strategy, ok := s.sampling[serviceName]; ok {
 		return strategy, nil
 	}
-	return &jaeger_api_v2.SamplingStrategyResponse{
-		StrategyType: jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-		ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+	return &sampling.StrategyResponse{
+		StrategyType: sampling.StrategyTypeProbabilistic,
+		ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 			SamplingRate: 0.01,
 		},
 	}, nil
