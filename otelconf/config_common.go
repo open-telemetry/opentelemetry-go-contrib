@@ -256,6 +256,17 @@ func validateCardinalityLimits(plain *CardinalityLimits) error {
 	return nil
 }
 
+// validateAttributeLimits handles validation for AttributeLimits.
+func validateAttributeLimits(plain *AttributeLimits) error {
+	if plain.AttributeCountLimit != nil && 0 > *plain.AttributeCountLimit {
+		return newErrGreaterOrEqualZero("attribute_count_limit")
+	}
+	if plain.AttributeValueLengthLimit != nil && 0 > *plain.AttributeValueLengthLimit {
+		return newErrGreaterOrEqualZero("attribute_value_length_limit")
+	}
+	return nil
+}
+
 // validateSpanLimits handles validation for SpanLimits.
 func validateSpanLimits(plain *SpanLimits) error {
 	if plain.AttributeCountLimit != nil && 0 > *plain.AttributeCountLimit {
