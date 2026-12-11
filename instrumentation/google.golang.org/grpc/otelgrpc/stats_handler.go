@@ -28,14 +28,25 @@ import (
 
 type gRPCContextKey struct{}
 
-// dialTargetContextKey carries the dial target seeded by client interceptors
-// so the stats handler can use the hostname for server.address instead of the
-// post-DNS IP from RemoteAddr.
+// dialTargetContextKey carries the dialTarget seeded by the client
+// interceptors of NewClientOptions.
 type dialTargetContextKey struct{}
+
+// dialTarget holds the server address attributes derived from a client's dial
+// target, stamped with the handler they were seeded for. The context carries
+// it into every RPC derived from the call, including nested RPCs on other
+// connections, so only the owning handler may use it.
+type dialTarget struct {
+	owner *clientHandler
+	attrs []attribute.KeyValue
+}
 
 type gRPCContext struct {
 	metricAttrs []attribute.KeyValue
 	record      bool
+	// dialTarget reports that the handler applied dial target attributes it
+	// owns, so the resolved peer address must not be recorded.
+	dialTarget bool
 }
 
 type serverHandler struct {
@@ -183,6 +194,10 @@ type clientHandler struct {
 
 // NewClientHandler creates a stats.Handler for a gRPC client.
 func NewClientHandler(opts ...Option) stats.Handler {
+	return newClientHandler(opts...)
+}
+
+func newClientHandler(opts ...Option) *clientHandler {
 	c := newConfig(opts)
 	if c.SpanKind == trace.SpanKindUnspecified {
 		c.SpanKind = trace.SpanKindClient
@@ -233,11 +248,19 @@ func (h *clientHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) cont
 		record = h.Filter(info)
 	}
 
+	// Dial target attributes seeded by this handler's NewClientOptions
+	// interceptors. Seeds owned by other handlers reach here through nested
+	// RPCs made with a context derived from their call.
+	var dialAttrs []attribute.KeyValue
+	if dt, ok := ctx.Value(dialTargetContextKey{}).(dialTarget); ok && dt.owner == h {
+		dialAttrs = dt.attrs
+	}
+
 	if record {
 		spanAttributes := attrs
-		if len(h.SpanAttributes) > 0 {
-			spanAttributes = make([]attribute.KeyValue, 0, len(attrs)+len(h.SpanAttributes))
-			spanAttributes = append(append(spanAttributes, attrs...), h.SpanAttributes...)
+		if len(h.SpanAttributes) > 0 || len(dialAttrs) > 0 {
+			spanAttributes = make([]attribute.KeyValue, 0, len(attrs)+len(h.SpanAttributes)+len(dialAttrs))
+			spanAttributes = append(append(append(spanAttributes, attrs...), h.SpanAttributes...), dialAttrs...)
 		}
 		ctx, _ = h.tracer.Start(
 			ctx,
@@ -248,16 +271,17 @@ func (h *clientHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) cont
 	}
 
 	var metricAttrs []attribute.KeyValue
-	if len(h.MetricAttributes) == 0 {
+	if len(h.MetricAttributes) == 0 && len(dialAttrs) == 0 {
 		metricAttrs = attrs
 	} else {
-		metricAttrs = make([]attribute.KeyValue, 0, len(attrs)+len(h.MetricAttributes))
-		metricAttrs = append(append(metricAttrs, attrs...), h.MetricAttributes...)
+		metricAttrs = make([]attribute.KeyValue, 0, len(attrs)+len(h.MetricAttributes)+len(dialAttrs))
+		metricAttrs = append(append(append(metricAttrs, attrs...), h.MetricAttributes...), dialAttrs...)
 	}
 
 	gctx := gRPCContext{
 		metricAttrs: metricAttrs,
 		record:      record,
+		dialTarget:  len(dialAttrs) > 0,
 	}
 
 	if h.MetricAttributesFn != nil {
@@ -305,18 +329,6 @@ func (c *config) handleRPC(
 
 	switch rs := rs.(type) {
 	case *stats.Begin:
-		// Set server.address early from the dial target when available.
-		if rs.Client {
-			if target, ok := ctx.Value(dialTargetContextKey{}).(string); ok && target != "" {
-				attrs := serverAddrAttrsFromCanonicalTarget(target)
-				if span.IsRecording() {
-					span.SetAttributes(attrs...)
-				}
-				if gctx != nil {
-					gctx.metricAttrs = append(gctx.metricAttrs, attrs...)
-				}
-			}
-		}
 	case *stats.InPayload:
 	case *stats.InHeader:
 		if !rs.Client {
@@ -344,9 +356,10 @@ func (c *config) handleRPC(
 	case *stats.OutPayload:
 	case *stats.OutTrailer:
 	case *stats.OutHeader:
-		// Only use the resolved IP from RemoteAddr when no dial target was seeded.
+		// Only use the resolved peer address when no dial target was seeded for
+		// this handler.
 		if rs.Client && rs.RemoteAddr != nil && (span.IsRecording() || gctx != nil) {
-			if target, ok := ctx.Value(dialTargetContextKey{}).(string); !ok || target == "" {
+			if gctx == nil || !gctx.dialTarget {
 				attrs := serverAddrAttrs(rs.RemoteAddr.String())
 				if span.IsRecording() {
 					span.SetAttributes(attrs...)
