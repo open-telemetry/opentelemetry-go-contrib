@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"cloud.google.com/go/compute/metadata"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
 
@@ -160,13 +161,26 @@ func (d *Detector) computeInstance(ctx context.Context) (*computeInstance, error
 		return nil, err
 	}
 
-	client, err := d.computeHTTPClient(ctx)
+	baseURL := d.computeBaseURL
+	var ud detectedUniverse
+	if baseURL == "" {
+		ud, err = d.resolveUniverseDomain(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if ud.domain == defaultUniverseDomain {
+			baseURL = defaultComputeBaseURL
+		} else {
+			baseURL = (&url.URL{
+				Scheme: "https",
+				Host:   "compute." + ud.domain,
+				Path:   "/compute/v1",
+			}).String()
+		}
+	}
+	client, err := d.computeHTTPClient(ctx, ud)
 	if err != nil {
 		return nil, err
-	}
-	baseURL := d.computeBaseURL
-	if baseURL == "" {
-		baseURL = defaultComputeBaseURL
 	}
 	reqURL := fmt.Sprintf("%s/projects/%s/zones/%s/instances/%s",
 		strings.TrimRight(baseURL, "/"),
@@ -193,11 +207,51 @@ func (d *Detector) computeInstance(ctx context.Context) (*computeInstance, error
 	return &instance, nil
 }
 
-func (d *Detector) computeHTTPClient(ctx context.Context) (*http.Client, error) {
+func (d *Detector) computeHTTPClient(ctx context.Context, ud detectedUniverse) (*http.Client, error) {
 	if d.httpClient != nil {
 		return d.httpClient, nil
 	}
-	return google.DefaultClient(ctx, computeInstancesGetScope)
+	findCreds := d.findDefaultCredentials
+	if findCreds == nil {
+		findCreds = google.FindDefaultCredentials
+	}
+	creds, err := findCreds(ctx, computeInstancesGetScope)
+	if err != nil {
+		return nil, err
+	}
+	ts := creds.TokenSource
+	udDomain := normalizeUniverseDomain(ud.domain)
+	if len(creds.JSON) > 0 {
+		credUD, err := creds.GetUniverseDomain()
+		if err != nil {
+			return nil, err
+		}
+		credUD = normalizeUniverseDomain(credUD)
+		if credUD == "" {
+			credUD = defaultUniverseDomain
+		}
+		if udDomain != "" && credUD != udDomain {
+			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", credUD, udDomain)
+		}
+		if credUD != defaultUniverseDomain {
+			overrideTS, err := nonDefaultUniverseTokenSource(creds.JSON, credUD)
+			if err != nil {
+				return nil, err
+			}
+			if overrideTS != nil {
+				ts = overrideTS
+			}
+		}
+	} else if ud.fromEnv && udDomain != "" {
+		metaUD, err := d.metadataUniverseDomain(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if metaUD != udDomain {
+			return nil, fmt.Errorf("credentials universe domain %q does not match detected universe domain %q", metaUD, udDomain)
+		}
+	}
+	return oauth2.NewClient(ctx, ts), nil
 }
 
 func lastPathSegment(s string) string {
