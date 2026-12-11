@@ -93,7 +93,9 @@ to `/.well-known/openid-configuration`. Kubernetes' built-in
 `system:service-account-issuer-discovery` ClusterRole provides the last
 permission. The Region comes from the AWS configuration, such as `AWS_REGION`
 or `WithAWSConfig`. If none is configured, the Region in the live OIDC issuer
-URL is used.
+URL is used. A configuration passed with `WithAWSConfig` keeps its own
+credential providers, so give it a Region if those need one, for example for
+IRSA.
 
 AWS configuration and `DescribeCluster` share a 10-second bound, and a shorter
 caller deadline limits the whole call. If identity cannot be established, the

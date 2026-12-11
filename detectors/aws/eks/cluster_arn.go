@@ -54,7 +54,9 @@ var loadAWSConfig = awsconfig.LoadDefaultConfig
 // EKS DescribeCluster for the detected k8s.cluster.name and reports the ARN
 // only when the returned OIDC issuer matches the issuer published by the live
 // Kubernetes API server. If the AWS configuration has no Region, the Region of
-// the live OIDC issuer is used. If the ARN cannot be established, Detect
+// the live OIDC issuer is used. A configuration passed with [WithAWSConfig]
+// keeps its own credential providers, so give it a Region if they need one,
+// for example for IRSA. If the ARN cannot be established, Detect
 // returns the other EKS attributes with resource.ErrPartialResource.
 func WithClusterARN() Option {
 	return optionFunc(func(c *config) { c.clusterARN = true })
