@@ -162,7 +162,7 @@ const (
 // The events do not include per-call byte-count attributes. Total request and
 // response body sizes are recorded on the span according to HTTP semantic
 // conventions.
-func WithMessageEvents(events ...Event) HandlerOption {
+func WithMessageEvents(events ...Event) Option {
 	return optionFunc(func(c *config) {
 		for _, e := range events {
 			switch e {
@@ -196,7 +196,7 @@ func WithClientTrace(f func(context.Context) *httptrace.ClientTrace) TransportOp
 	})
 }
 
-// WithServerName returns an Option that sets the name of the (virtual) server
+// WithServerName returns a [HandlerOption] that sets the name of the (virtual) server
 // handling requests.
 //
 // It is the only source of the server.address and server.port attributes on

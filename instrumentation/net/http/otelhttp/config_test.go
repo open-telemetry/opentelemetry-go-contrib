@@ -244,7 +244,6 @@ func TestOptionTypes(t *testing.T) {
 
 	baseHandlerOpts := []otelhttp.HandlerOption{
 		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return false }),
-		otelhttp.WithMessageEvents(otelhttp.ReadEvents),
 		otelhttp.WithServerName("example.com"),
 		otelhttp.WithRouteTracking(),
 	}
@@ -343,6 +342,7 @@ func TestOptionTypes(t *testing.T) {
 				otelhttp.WithSpanNameFormatter(func(_ string, _ *http.Request) string {
 					return "custom-span-name"
 				}),
+				otelhttp.WithMessageEvents(otelhttp.ReadEvents),
 				otelhttp.WithMetricAttributesFn(func(*http.Request) []attribute.KeyValue { return nil }),
 			}
 

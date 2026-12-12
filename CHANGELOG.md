@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- Add `HandlerOption` and `TransportOption` type aliases for `Option` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, update `NewHandler`, `NewMiddleware`, and `NewTransport` to accept them, and update `WithPublicEndpointFn`, `WithMessageEvents`, `WithServerName`, `WithRouteTracking`, and `WithClientTrace` return types accordingly. (#10364)
+- Add `HandlerOption` and `TransportOption` type aliases for `Option` in `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, update `NewHandler`, `NewMiddleware`, and `NewTransport` to accept them, and update `WithPublicEndpointFn`, `WithServerName`, `WithRouteTracking`, and `WithClientTrace` return types accordingly. `HandlerOption` and `TransportOption` will become distinct interfaces in a future release, so callers spreading `[]Option` into `NewHandler`, `NewMiddleware`, or `NewTransport` should migrate to `[]HandlerOption` or `[]TransportOption`. (#10364)
 
 ### Fixed
 
