@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	// maxSpanNames is the maximum number of unique span names for which
-	// completed span samples are retained.
+	// maxSpanNames is the default maximum number of unique span names for
+	// which completed span samples are retained. It is configurable with
+	// [WithMaxSpanNames].
 	maxSpanNames = 2000
 
 	// maxActiveSpans is the maximum number of concurrently active spans
@@ -52,12 +53,19 @@ type perMethodSummary struct {
 }
 
 type spanState struct {
+	// config is resolved when the state is created and is constant for its
+	// lifetime.
+	config
+
 	// Cannot keep track of the active Spans per name because the Span interface,
 	// allows the name to be changed, and that will leak memory.
 	activeSpansStore activeSpanStore
 	spanSampleStores sync.Map
 	sampleMu         sync.Mutex
 	spanNamesCount   atomic.Int64
+	// notSampled is the number of ended spans that were not sampled because
+	// the unique span name limit had been reached.
+	notSampled atomic.Int64
 }
 
 // stoppedState is a sentinel stored in SpanProcessor.state after Shutdown.
@@ -66,20 +74,23 @@ var stoppedState = new(spanState)
 // SpanProcessor is an sdktrace.SpanProcessor implementation that exposes zpages functionality for opentelemetry-go.
 //
 // It tracks up to 2000 active spans across sharded FIFO queues and stores latency
-// and error samples for up to 2000 unique span names.
+// and error samples for up to 2000 unique span names, configurable with
+// [WithMaxSpanNames].
 // Once a shard reaches capacity, newly started spans evict the oldest active spans
 // in that shard (including long-running spans if leaked spans fill that shard), so
 // active counts reported by tracez may undercount once a shard limit is reached.
-// Once 2000 unique span names are admitted, those names are retained until Shutdown
+// Once the unique span name limit is reached, those names are retained until Shutdown
 // (never evicted) and ended spans with unseen names are not sampled.
+// The tracez page reports both the evicted active spans and the unsampled ended
+// spans so neither loss is silent.
 type SpanProcessor struct {
 	state atomic.Pointer[spanState]
 }
 
-// NewSpanProcessor returns a new SpanProcessor.
-func NewSpanProcessor() *SpanProcessor {
+// NewSpanProcessor returns a new SpanProcessor configured with opts.
+func NewSpanProcessor(opts ...SpanProcessorOption) *SpanProcessor {
 	sp := &SpanProcessor{}
-	sp.state.Store(&spanState{})
+	sp.state.Store(&spanState{config: newConfig(opts...)})
 	return sp
 }
 
@@ -88,7 +99,10 @@ func NewSpanProcessor() *SpanProcessor {
 func (ssm *SpanProcessor) loadState() *spanState {
 	st := ssm.state.Load()
 	if st == nil {
-		fresh := &spanState{}
+		// Only a zero-value SpanProcessor has no state: NewSpanProcessor
+		// stores one and Shutdown stores stoppedState. No options were
+		// applied, so the state gets the default configuration.
+		fresh := &spanState{config: newConfig()}
 		if ssm.state.CompareAndSwap(nil, fresh) {
 			return fresh
 		}
@@ -149,11 +163,12 @@ func (st *spanState) getOrCreateSampleStore(name string) *sampleStore {
 	// Add(1), observing full here guarantees all maxSpanNames stores are
 	// visible to the subsequent Load, so a miss cannot race with the
 	// insertion of an accepted span name.
-	full := st.spanNamesCount.Load() >= maxSpanNames
+	full := st.spanNamesCount.Load() >= st.maxSpanNames
 	if value, ok := st.spanSampleStores.Load(name); ok {
 		return value.(*sampleStore)
 	}
 	if full {
+		st.notSampled.Add(1)
 		return nil
 	}
 
@@ -163,13 +178,14 @@ func (st *spanState) getOrCreateSampleStore(name string) *sampleStore {
 	if value, ok := st.spanSampleStores.Load(name); ok {
 		return value.(*sampleStore)
 	}
-	if st.spanNamesCount.Load() >= maxSpanNames {
+	if st.spanNamesCount.Load() >= st.maxSpanNames {
+		st.notSampled.Add(1)
 		return nil
 	}
 
 	store := newSampleStore(defaultBucketCapacity, defaultBucketCapacity)
 	// Store before incrementing spanNamesCount so observing
-	// spanNamesCount >= maxSpanNames implies all stored names are visible.
+	// spanNamesCount >= limit implies all stored names are visible.
 	st.spanSampleStores.Store(name, store)
 	st.spanNamesCount.Add(1)
 	return store
@@ -232,6 +248,36 @@ func (ssm *SpanProcessor) spansPerMethod() map[string]*perMethodSummary {
 		}
 	}
 	return out
+}
+
+// retentionStatus describes what SpanProcessor dropped because of its
+// retention limits.
+type retentionStatus struct {
+	// maxSpanNames is the configured unique span name limit, zero if the
+	// SpanProcessor has no state, and spanNamesFull reports whether samples
+	// are retained for that many names.
+	maxSpanNames  int64
+	spanNamesFull bool
+	// notSampled is the number of ended spans that were not sampled because
+	// the span name limit had been reached.
+	notSampled int64
+	// evictedActiveSpans is the number of active spans dropped to make room
+	// for newer ones.
+	evictedActiveSpans int64
+}
+
+// retentionStatus returns what the retention limits have dropped so far.
+func (ssm *SpanProcessor) retentionStatus() retentionStatus {
+	st := ssm.currentState()
+	if st == nil {
+		return retentionStatus{}
+	}
+	return retentionStatus{
+		maxSpanNames:       st.maxSpanNames,
+		spanNamesFull:      st.spanNamesCount.Load() >= st.maxSpanNames,
+		notSampled:         st.notSampled.Load(),
+		evictedActiveSpans: st.activeSpansStore.evictedCount(),
+	}
 }
 
 // activeSpans returns the active spans for the given name.
@@ -347,7 +393,11 @@ type activeSpanShard struct {
 	entries map[[24]byte]*activeSpanEntry
 	head    *activeSpanEntry // oldest active span
 	tail    *activeSpanEntry // newest active span
-	_       [32]byte         // prevent false sharing across cache lines
+	// evicted is the number of active spans dropped from this shard to make
+	// room for newer ones. It is guarded by mu.
+	evicted int64
+	// Pad the shard to 64 bytes to prevent false sharing across cache lines.
+	_ [24]byte
 }
 
 // activeSpanStore is a sharded, bounded, concurrency-safe store of active spans.
@@ -369,6 +419,19 @@ func (s *activeSpanStore) remove(key [24]byte) {
 	s.shardFor(key).remove(key)
 }
 
+// evictedCount returns the number of active spans dropped across all shards
+// to make room for newer ones.
+func (s *activeSpanStore) evictedCount() int64 {
+	var n int64
+	for i := range s.shards {
+		shard := &s.shards[i]
+		shard.mu.Lock()
+		n += shard.evicted
+		shard.mu.Unlock()
+	}
+	return n
+}
+
 func (s *activeSpanStore) snapshot() []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
 	for i := range s.shards {
@@ -384,6 +447,7 @@ func (s *activeSpanStore) Clear() {
 		shard.entries = nil
 		shard.head = nil
 		shard.tail = nil
+		shard.evicted = 0
 		shard.mu.Unlock()
 	}
 }
@@ -408,6 +472,7 @@ func (s *activeSpanShard) add(key [24]byte, span sdktrace.ReadOnlySpan) {
 	var e *activeSpanEntry
 	if len(s.entries) >= maxActiveSpansPerShard {
 		e = s.head
+		s.evicted++
 		delete(s.entries, e.key)
 		s.unlink(e)
 		e.key = key
