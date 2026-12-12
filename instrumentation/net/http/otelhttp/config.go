@@ -29,6 +29,7 @@ type config struct {
 	ReadEvent         bool
 	WriteEvent        bool
 	RouteTracking     bool
+	DisableURLQuery   bool
 	Filters           []Filter
 	SpanNameFormatter func(string, *http.Request) string
 	ClientTrace       func(context.Context) *httptrace.ClientTrace
@@ -200,5 +201,14 @@ func WithServerName(server string) Option {
 func WithRouteTracking() Option {
 	return optionFunc(func(c *config) {
 		c.RouteTracking = true
+	})
+}
+
+// WithDisableURLQuery omits the url.query attribute from server spans created
+// by [NewHandler] or [NewMiddleware] before span sampling, while keeping the
+// original request URL intact for the wrapped handler.
+func WithDisableURLQuery() Option {
+	return optionFunc(func(c *config) {
+		c.DisableURLQuery = true
 	})
 }

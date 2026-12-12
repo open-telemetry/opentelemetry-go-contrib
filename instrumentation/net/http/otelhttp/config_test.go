@@ -225,3 +225,72 @@ func TestWithServerName(t *testing.T) {
 		})
 	}
 }
+
+type queryInspectingSampler struct {
+	sawURLQuery bool
+}
+
+func (s *queryInspectingSampler) ShouldSample(p trace.SamplingParameters) trace.SamplingResult {
+	for _, attr := range p.Attributes {
+		if attr.Key == "url.query" {
+			s.sawURLQuery = true
+		}
+	}
+	return trace.SamplingResult{Decision: trace.RecordAndSample}
+}
+
+func (*queryInspectingSampler) Description() string { return "queryInspectingSampler" }
+
+func TestWithDisableURLQuery(t *testing.T) {
+	for _, disable := range []bool{false, true} {
+		name := "default captures url.query"
+		if disable {
+			name = "WithDisableURLQuery omits url.query before sampling"
+		}
+		t.Run(name, func(t *testing.T) {
+			sampler := &queryInspectingSampler{}
+			spanRecorder := tracetest.NewSpanRecorder()
+			provider := trace.NewTracerProvider(
+				trace.WithSampler(sampler),
+				trace.WithSpanProcessor(spanRecorder),
+			)
+
+			var opts []otelhttp.Option
+			opts = append(opts, otelhttp.WithTracerProvider(provider))
+			if disable {
+				opts = append(opts, otelhttp.WithDisableURLQuery())
+			}
+
+			var seenRawQuery string
+			h := otelhttp.NewHandler(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					seenRawQuery = r.URL.RawQuery
+					w.WriteHeader(http.StatusNoContent)
+				}),
+				"query-test",
+				opts...,
+			)
+
+			rr := httptest.NewRecorder()
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/callback?ticket=demo-only", http.NoBody)
+			assert.NoError(t, err)
+
+			h.ServeHTTP(rr, r)
+
+			assert.Equal(t, "ticket=demo-only", seenRawQuery)
+			assert.Equal(t, !disable, sampler.sawURLQuery)
+
+			spans := spanRecorder.Ended()
+			if !assert.Len(t, spans, 1) {
+				return
+			}
+			var hasURLQuery bool
+			for _, attr := range spans[0].Attributes() {
+				if attr.Key == "url.query" {
+					hasURLQuery = true
+				}
+			}
+			assert.Equal(t, !disable, hasURLQuery)
+		})
+	}
+}
