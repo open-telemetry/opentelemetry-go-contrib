@@ -20,6 +20,10 @@ import (
 
 const defaultEndpoint = "http://169.254.169.254/v1.json"
 
+// maxResponseSize bounds the metadata response, so that an unexpected answer on
+// the metadata address cannot exhaust memory.
+const maxResponseSize = 1 << 20
+
 // Compile-time interface assertion.
 var _ resource.Detector = (*ResourceDetector)(nil)
 
@@ -110,7 +114,7 @@ func (d *ResourceDetector) fetchMetadata(ctx context.Context) (*metadataResponse
 		return nil, onVultr, fmt.Errorf("metadata request returned status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxResponseSize))
 	if err != nil {
 		return nil, true, err
 	}

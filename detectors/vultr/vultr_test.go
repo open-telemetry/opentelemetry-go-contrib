@@ -5,8 +5,10 @@ package vultr
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -200,4 +202,20 @@ func TestDetect_WithAttributeFilter(t *testing.T) {
 		assert.True(t, ok, "expected %s to be present", kv.Key)
 		assert.Equal(t, kv.Value, val)
 	}
+}
+
+func TestDetect_ResponseTooLarge(t *testing.T) {
+	t.Parallel()
+
+	// The padding keeps the document valid JSON, so only the size limit can
+	// reject it.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat(" ", maxResponseSize)+"{}")
+	}))
+	t.Cleanup(srv.Close)
+
+	res, err := newTestDetector(srv.URL).Detect(t.Context())
+	var maxBytesErr *http.MaxBytesError
+	require.ErrorAs(t, err, &maxBytesErr)
+	assert.Nil(t, res)
 }
