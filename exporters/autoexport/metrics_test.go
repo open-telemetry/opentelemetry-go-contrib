@@ -436,3 +436,33 @@ func TestMultipleMetricProducerWithOTLPExporter(t *testing.T) {
 	ts.Close()
 	goleak.VerifyNone(t)
 }
+
+func TestMetricExporterPrometheusIPv6Host(t *testing.T) {
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback is not available: %v", err)
+	}
+	require.NoError(t, l.Close())
+
+	for _, host := range []string{"::1", "[::1]"} {
+		t.Run(host, func(t *testing.T) {
+			assertNoOtelHandleErrors(t)
+
+			t.Setenv("OTEL_METRICS_EXPORTER", "prometheus")
+			t.Setenv("OTEL_EXPORTER_PROMETHEUS_HOST", host)
+			t.Setenv("OTEL_EXPORTER_PROMETHEUS_PORT", "0")
+
+			r, err := NewMetricReader(t.Context())
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				assert.NoError(t, r.Shutdown(context.WithoutCancel(t.Context())))
+			})
+
+			rws, ok := r.(readerWithServer)
+			require.True(t, ok, "expected readerWithServer but got %v", r)
+			addr, _, err := net.SplitHostPort(rws.addr.String())
+			require.NoError(t, err)
+			assert.Equal(t, "::1", addr)
+		})
+	}
+}
