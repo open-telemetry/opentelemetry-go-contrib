@@ -5,3 +5,4 @@
 Bridges go.uber.org/zap log entries and fields to OpenTelemetry logs. Use NewCore to create the bridge.
 
 [Package documentation](https://pkg.go.dev/go.opentelemetry.io/contrib/bridges/otelzap)
+
