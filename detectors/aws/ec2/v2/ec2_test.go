@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -134,6 +136,8 @@ func TestNewResourceDetectorWithOptions(t *testing.T) {
 		expectedLogger      logging.Logger
 		expectedMaxAttempts *int
 		expectedMaxBackoff  *time.Duration
+
+		expectedDescribeTag int
 	}{
 		{
 			name: "no options",
@@ -142,6 +146,11 @@ func TestNewResourceDetectorWithOptions(t *testing.T) {
 			name:           "with logger",
 			opts:           []Option{WithAWSLogger(logger)},
 			expectedLogger: logger,
+		},
+		{
+			name:                "with describe tags",
+			opts:                []Option{WithDescribeTags(regexp.MustCompile("^Name$"))},
+			expectedDescribeTag: 1,
 		},
 		{
 			name: "with retry settings",
@@ -162,6 +171,7 @@ func TestNewResourceDetectorWithOptions(t *testing.T) {
 			assert.Equal(t, tc.expectedLogger, cfg.logger)
 			assert.Equal(t, tc.expectedMaxAttempts, cfg.maxAttempts)
 			assert.Equal(t, tc.expectedMaxBackoff, cfg.maxBackoff)
+			assert.Len(t, cfg.describeTagPatterns, tc.expectedDescribeTag)
 		})
 	}
 }
@@ -579,6 +589,286 @@ func TestDetectIMDSTags(t *testing.T) {
 	}
 }
 
+// fakeTagsClient serves DescribeTags responses one page per call and records
+// the requests it receives.
+type fakeTagsClient struct {
+	pages  []tagsPage
+	errAt  int // 1-based call number that fails, zero for none.
+	err    error
+	tokens []string
+	ids    []string
+}
+
+func (f *fakeTagsClient) DescribeTags(_ context.Context, instanceID, token string) (tagsPage, error) {
+	f.ids = append(f.ids, instanceID)
+	f.tokens = append(f.tokens, token)
+	n := len(f.ids)
+	if f.errAt == n {
+		return tagsPage{}, f.err
+	}
+	return f.pages[n-1], nil
+}
+
+func ec2Tag(key, value string) tag {
+	return tag{Key: aws.String(key), Value: aws.String(value)}
+}
+
+// stubTagsClient replaces the EC2 API client construction seam. The returned
+// region is the one the client was configured with.
+func stubTagsClient(t *testing.T, c describeTagsAPI) (region *string, calls *int) {
+	t.Helper()
+	orig := newTagsClient
+	t.Cleanup(func() { newTagsClient = orig })
+	region, calls = new(string), new(int)
+	newTagsClient = func(_ aws.Config, r string) describeTagsAPI {
+		*calls++
+		*region = r
+		return c
+	}
+	return region, calls
+}
+
+func newTagsTestIMDSClient() *mockClient {
+	clientMock := new(mockClient)
+	clientMock.On("GetInstanceIdentityDocument", mock.Anything, mock.Anything, mock.Anything).
+		Return(validIdentityDocument(), nil)
+	clientMock.On("GetMetadata", mock.Anything, &imds.GetMetadataInput{Path: "hostname"}, mock.Anything).
+		Return(mockMetadataOutput("ip-12-34-56-78.us-west-2.compute.internal"), nil)
+	return clientMock
+}
+
+func TestDetectDescribeTags(t *testing.T) {
+	baseAttrs := []attribute.KeyValue{
+		semconv.CloudProviderAWS,
+		semconv.CloudPlatformAWSEC2,
+		semconv.CloudRegion("us-west-2"),
+		semconv.CloudAvailabilityZone("us-west-2b"),
+		semconv.CloudAccountID("123456789012"),
+		semconv.HostID("i-1234567890abcdef0"),
+		semconv.HostImageID("ami-5fb8c835"),
+		semconv.HostType("t2.micro"),
+		semconv.HostName("ip-12-34-56-78.us-west-2.compute.internal"),
+	}
+
+	testCases := []struct {
+		name          string
+		opts          []Option
+		fake          *fakeTagsClient
+		expectedAttrs []attribute.KeyValue
+		expectedErr   error
+		expectedCalls int
+	}{
+		{
+			name:          "disabled by default",
+			fake:          &fakeTagsClient{},
+			expectedAttrs: baseAttrs,
+		},
+		{
+			name:          "no patterns",
+			opts:          []Option{WithDescribeTags()},
+			fake:          &fakeTagsClient{},
+			expectedAttrs: baseAttrs,
+		},
+		{
+			name: "matching tags",
+			opts: []Option{WithDescribeTags(regexp.MustCompile("^Name$"), regexp.MustCompile("^env"), nil)},
+			fake: &fakeTagsClient{pages: []tagsPage{{
+				Tags: []tag{
+					ec2Tag("Name", "web-1"),
+					ec2Tag("environment", "prod"),
+					ec2Tag("team", "payments"),
+					{Key: aws.String("env-nil-value")},
+					{Value: aws.String("nil-key")},
+				},
+			}}},
+			expectedAttrs: append(slices.Clone(baseAttrs),
+				attribute.String("ec2.tag.Name", "web-1"),
+				attribute.String("ec2.tag.environment", "prod"),
+			),
+			expectedCalls: 1,
+		},
+		{
+			name: "tags across pages",
+			opts: []Option{WithDescribeTags(regexp.MustCompile(".*"))},
+			fake: &fakeTagsClient{pages: []tagsPage{
+				{Tags: []tag{ec2Tag("a", "1")}, NextToken: "page2"},
+				{Tags: []tag{ec2Tag("b", "2")}},
+			}},
+			expectedAttrs: append(slices.Clone(baseAttrs),
+				attribute.String("ec2.tag.a", "1"),
+				attribute.String("ec2.tag.b", "2"),
+			),
+			expectedCalls: 2,
+		},
+		{
+			name: "error on a later page keeps earlier tags",
+			opts: []Option{WithDescribeTags(regexp.MustCompile(".*"))},
+			fake: &fakeTagsClient{
+				pages: []tagsPage{
+					{Tags: []tag{ec2Tag("a", "1")}, NextToken: "page2"},
+				},
+				errAt: 2,
+				err:   errors.New("UnauthorizedOperation"),
+			},
+			expectedAttrs: append(slices.Clone(baseAttrs), attribute.String("ec2.tag.a", "1")),
+			expectedErr:   resource.ErrPartialResource,
+			expectedCalls: 2,
+		},
+		{
+			name: "error on the first page",
+			opts: []Option{WithDescribeTags(regexp.MustCompile(".*"))},
+			fake: &fakeTagsClient{
+				errAt: 1,
+				err:   errors.New("UnauthorizedOperation"),
+			},
+			expectedAttrs: baseAttrs,
+			expectedErr:   resource.ErrPartialResource,
+			expectedCalls: 1,
+		},
+		{
+			name: "repeated next token stops pagination",
+			opts: []Option{WithDescribeTags(regexp.MustCompile(".*"))},
+			fake: &fakeTagsClient{pages: []tagsPage{
+				{Tags: []tag{ec2Tag("a", "1")}, NextToken: "page2"},
+				{Tags: []tag{ec2Tag("b", "2")}, NextToken: "page2"},
+			}},
+			expectedAttrs: append(slices.Clone(baseAttrs),
+				attribute.String("ec2.tag.a", "1"),
+				attribute.String("ec2.tag.b", "2"),
+			),
+			expectedErr:   resource.ErrPartialResource,
+			expectedCalls: 2,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			region, newCalls := stubTagsClient(t, tc.fake)
+
+			res, err := detectWithClient(t, newTagsTestIMDSClient(), tc.opts...)
+			if tc.expectedErr != nil {
+				assert.ErrorIs(t, err, tc.expectedErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, resource.NewWithAttributes(semconv.SchemaURL, tc.expectedAttrs...), res)
+
+			require.Len(t, tc.fake.ids, tc.expectedCalls)
+			if tc.expectedCalls > 0 {
+				assert.Equal(t, "us-west-2", *region)
+				assert.Equal(t, 1, *newCalls)
+				assert.Equal(t, "i-1234567890abcdef0", tc.fake.ids[0])
+				assert.Empty(t, tc.fake.tokens[0])
+				if tc.expectedCalls > 1 {
+					assert.Equal(t, "page2", tc.fake.tokens[1])
+				}
+			} else {
+				assert.Zero(t, *newCalls)
+			}
+		})
+	}
+}
+
+func TestDetectDescribeTagsClientConstruction(t *testing.T) {
+	t.Run("config load error is a partial result", func(t *testing.T) {
+		errLoad := errors.New("load config failed")
+		var loadCalls int
+		stubClientSeams(
+			t,
+			func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				loadCalls++
+				if loadCalls == 1 {
+					return aws.Config{}, nil
+				}
+				return aws.Config{}, errLoad
+			},
+			func(aws.Config, ...func(*imds.Options)) client { return newTagsTestIMDSClient() },
+		)
+		_, calls := stubTagsClient(t, &fakeTagsClient{})
+
+		res, err := NewResourceDetectorWithOptions(WithDescribeTags(regexp.MustCompile(".*"))).Detect(t.Context())
+		assert.ErrorIs(t, err, resource.ErrPartialResource)
+		assert.ErrorContains(t, err, errLoad.Error())
+		assert.Zero(t, *calls)
+		_, ok := res.Set().Value(semconv.HostIDKey)
+		assert.True(t, ok)
+	})
+
+	t.Run("client is created once and reused", func(t *testing.T) {
+		fake := &fakeTagsClient{pages: []tagsPage{
+			{Tags: []tag{ec2Tag("Name", "web-1")}},
+			{Tags: []tag{ec2Tag("Name", "web-1")}},
+		}}
+		_, calls := stubTagsClient(t, fake)
+		stubClientSeams(
+			t,
+			func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				return aws.Config{}, nil
+			},
+			func(aws.Config, ...func(*imds.Options)) client { return newTagsTestIMDSClient() },
+		)
+
+		d := NewResourceDetectorWithOptions(WithDescribeTags(regexp.MustCompile(".*")))
+		for range 2 {
+			_, err := d.Detect(t.Context())
+			require.NoError(t, err)
+		}
+		assert.Equal(t, 1, *calls)
+		assert.Len(t, fake.ids, 2)
+	})
+
+	t.Run("retry limits apply to the tags client", func(t *testing.T) {
+		var retryer aws.Retryer
+		orig := newTagsClient
+		t.Cleanup(func() { newTagsClient = orig })
+		newTagsClient = func(cfg aws.Config, region string) describeTagsAPI {
+			c := newTagsClientFromConfig(cfg, region)
+			retryer = c.(*tagsClient).retryer
+			return &fakeTagsClient{pages: []tagsPage{{}}}
+		}
+		stubClientSeams(
+			t,
+			func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				return aws.Config{}, nil
+			},
+			func(aws.Config, ...func(*imds.Options)) client { return newTagsTestIMDSClient() },
+		)
+
+		_, err := NewResourceDetectorWithOptions(
+			WithDescribeTags(regexp.MustCompile(".*")),
+			WithMaxAttempts(7),
+		).Detect(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, retryer)
+		assert.Equal(t, 7, retryer.MaxAttempts())
+	})
+}
+
+func TestDetectBothTagSources(t *testing.T) {
+	clientMock := newTagsTestIMDSClient()
+	clientMock.On("GetMetadata", mock.Anything, &imds.GetMetadataInput{Path: "tags/instance"}, mock.Anything).
+		Return(mockMetadataOutput("Name"), nil).Once()
+	clientMock.On("GetMetadata", mock.Anything, &imds.GetMetadataInput{Path: "tags/instance/Name"}, mock.Anything).
+		Return(mockMetadataOutput("web-1"), nil).Once()
+	stubTagsClient(t, &fakeTagsClient{pages: []tagsPage{{
+		Tags: []tag{ec2Tag("Name", "web-1"), ec2Tag("team", "payments")},
+	}}})
+
+	res, err := detectWithClient(t, clientMock,
+		WithIMDSTags(regexp.MustCompile("^Name$")),
+		WithDescribeTags(regexp.MustCompile(".*")),
+	)
+	require.NoError(t, err)
+
+	v, ok := res.Set().Value("ec2.tag.Name")
+	require.True(t, ok)
+	assert.Equal(t, "web-1", v.AsString())
+	v, ok = res.Set().Value("ec2.tag.team")
+	require.True(t, ok)
+	assert.Equal(t, "payments", v.AsString())
+	clientMock.AssertExpectations(t)
+}
+
 func TestRecordErrors(t *testing.T) {
 	doc := validIdentityDocument()
 
@@ -655,3 +945,88 @@ func newAwsResponseError(statusCode int) *awshttp.ResponseError {
 		RequestID:     "test123",
 	}
 }
+
+func TestDetectDescribeTagsLoadsConfigWithInstanceRegion(t *testing.T) {
+	t.Run("region is a config load option", func(t *testing.T) {
+		var loaded awsconfig.LoadOptions
+		var loadCalls int
+		stubClientSeams(
+			t,
+			func(_ context.Context, optFns ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				loadCalls++
+				// The first load is the IMDS client, the second the tags client.
+				if loadCalls == 2 {
+					for _, fn := range optFns {
+						require.NoError(t, fn(&loaded))
+					}
+				}
+				return aws.Config{}, nil
+			},
+			func(aws.Config, ...func(*imds.Options)) client { return newTagsTestIMDSClient() },
+		)
+		stubTagsClient(t, &fakeTagsClient{pages: []tagsPage{{}}})
+
+		_, err := NewResourceDetectorWithOptions(WithDescribeTags(regexp.MustCompile(".*"))).Detect(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "us-west-2", loaded.Region)
+	})
+
+	t.Run("assume-role profile without a region", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config")
+		credsPath := filepath.Join(dir, "credentials")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(
+			"[profile target]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = base\n",
+		), 0o600))
+		require.NoError(t, os.WriteFile(credsPath, []byte(
+			"[base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = secret\n",
+		), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", cfgPath)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credsPath)
+		t.Setenv("AWS_PROFILE", "target")
+		t.Setenv("AWS_REGION", "")
+		t.Setenv("AWS_DEFAULT_REGION", "")
+
+		t.Setenv("AWS_ACCESS_KEY_ID", "")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+		t.Setenv("AWS_SESSION_TOKEN", "")
+
+		// retrieve loads the config and retrieves credentials, which makes
+		// the assume-role provider call STS. It returns the hosts that the
+		// stubbed HTTP client was asked for.
+		retrieve := func(extra ...func(*awsconfig.LoadOptions) error) (hosts []string, err error) {
+			stub := stubHTTPClient(func(r *http.Request) (*http.Response, error) {
+				hosts = append(hosts, r.URL.Host)
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     http.Header{"Content-Type": []string{"text/xml"}},
+					Body: io.NopCloser(strings.NewReader(
+						`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>denied</Message></Error></ErrorResponse>`,
+					)),
+					Request: r,
+				}, nil
+			})
+			opts := append([]func(*awsconfig.LoadOptions) error{awsconfig.WithHTTPClient(stub)}, extra...)
+			cfg, loadErr := loadConfig(t.Context(), config{}, opts...)
+			require.NoError(t, loadErr)
+			_, err = cfg.Credentials.Retrieve(t.Context())
+			return hosts, err
+		}
+
+		hosts, err := retrieve()
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "Missing Region")
+		assert.Empty(t, hosts)
+
+		hosts, err = retrieve(awsconfig.WithRegion("us-west-2"))
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "Missing Region")
+		assert.ErrorContains(t, err, "AccessDenied")
+		assert.Equal(t, []string{"sts.us-west-2.amazonaws.com"}, hosts)
+	})
+}
+
+// stubHTTPClient is an [aws.HTTPClient] that answers requests with fn.
+type stubHTTPClient func(*http.Request) (*http.Response, error)
+
+func (f stubHTTPClient) Do(r *http.Request) (*http.Response, error) { return f(r) }

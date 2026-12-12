@@ -32,7 +32,10 @@ var (
 	newIMDSClient     = func(cfg aws.Config, optFns ...func(*imds.Options)) client {
 		return imds.NewFromConfig(cfg, optFns...)
 	}
+	newTagsClient = newTagsClientFromConfig
 )
+
+const tagAttributePrefix = "ec2.tag."
 
 // client implements methods to capture EC2 environment metadata information.
 type client interface {
@@ -46,6 +49,9 @@ type resourceDetector struct {
 
 	mu sync.Mutex
 	c  client
+	// tc is the EC2 API client used to describe instance tags. It is only
+	// created when tags are requested through WithDescribeTags.
+	tc describeTagsAPI
 }
 
 // compile time assertion that imds.Client implements client.
@@ -106,6 +112,25 @@ func WithIMDSTags(patterns ...*regexp.Regexp) Option {
 	})
 }
 
+// WithDescribeTags adds the EC2 instance tags whose keys match any of the
+// patterns as "ec2.tag.<key>" resource attributes. Tags are read with the EC2
+// DescribeTags API, so the instance credentials must allow the
+// "ec2:DescribeTags" action. Unlike [WithIMDSTags], this does not require
+// access to tags in instance metadata to be enabled. Tags are not read if no
+// patterns are provided.
+//
+// The request goes to the EC2 endpoint of the region of the instance, in the
+// FIPS or dual-stack variant if the AWS SDK configuration enables it. A base
+// endpoint overrides it, either from AWS_ENDPOINT_URL_EC2 and the EC2 entry of
+// the services section of the shared config, or from AWS_ENDPOINT_URL and the
+// endpoint_url of the profile. A FIPS or dual-stack setting together with a
+// custom endpoint is an error, as it is for the AWS SDK.
+func WithDescribeTags(patterns ...*regexp.Regexp) Option {
+	return optionFunc(func(c *config) {
+		c.describeTagPatterns = patterns
+	})
+}
+
 // Option configures an AWS SDK client.
 type Option interface {
 	apply(*config)
@@ -120,6 +145,8 @@ type config struct {
 	maxAttempts *int
 	maxBackoff  *time.Duration
 	tagPatterns []*regexp.Regexp
+
+	describeTagPatterns []*regexp.Regexp
 }
 
 func (detector *resourceDetector) getClient(ctx context.Context) (client, error) {
@@ -169,6 +196,14 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 
 	attributes = append(attributes, m.attributes...)
 
+	if len(detector.cfg.describeTagPatterns) > 0 {
+		tags, err := detector.describeTags(ctx, doc.Region, doc.InstanceID)
+		attributes = append(attributes, tags...)
+		if err != nil {
+			m.errs = append(m.errs, fmt.Errorf("describe tags: %w", err))
+		}
+	}
+
 	if len(m.errs) > 0 {
 		err = fmt.Errorf("%w: %s", resource.ErrPartialResource, m.errs)
 	}
@@ -176,22 +211,102 @@ func (detector *resourceDetector) Detect(ctx context.Context) (*resource.Resourc
 	return resource.NewWithAttributes(semconv.SchemaURL, attributes...), err
 }
 
+// describeTags returns the matching tags of the instance as resource
+// attributes. Tags read before a failing page are returned with the error.
+func (detector *resourceDetector) describeTags(ctx context.Context, region, instanceID string) ([]attribute.KeyValue, error) {
+	tc, err := detector.getTagsClient(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	var attrs []attribute.KeyValue
+	var token string
+	for {
+		page, err := tc.DescribeTags(ctx, instanceID, token)
+		if err != nil {
+			return attrs, err
+		}
+		for _, t := range page.Tags {
+			if t.Key == nil || t.Value == nil {
+				continue
+			}
+			key := *t.Key
+			if slices.ContainsFunc(detector.cfg.describeTagPatterns, func(re *regexp.Regexp) bool {
+				return re != nil && re.MatchString(key)
+			}) {
+				attrs = append(attrs, attribute.String(tagAttributePrefix+key, *t.Value))
+			}
+		}
+		if page.NextToken == "" {
+			return attrs, nil
+		}
+		if page.NextToken == token {
+			return attrs, errors.New("next token did not change")
+		}
+		token = page.NextToken
+	}
+}
+
+func (detector *resourceDetector) getTagsClient(ctx context.Context, region string) (describeTagsAPI, error) {
+	detector.mu.Lock()
+	defer detector.mu.Unlock()
+	if detector.tc != nil {
+		return detector.tc, nil
+	}
+
+	// The instance region goes into the config rather than only the client,
+	// because credential providers such as assume-role build their own STS
+	// client from the config region while it is being loaded.
+	cfg, err := loadConfig(ctx, detector.cfg, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, err
+	}
+	detector.tc = newTagsClient(cfg, region)
+	return detector.tc, nil
+}
+
 func newClient(ctx context.Context, c config) (client, error) {
+	cfg, err := loadConfig(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
+	var imdsOptFns []func(*imds.Options)
+	if c.maxBackoff != nil {
+		imdsOptFns = append(imdsOptFns, func(o *imds.Options) {
+			o.DisableDefaultMaxBackoff = true
+		})
+	}
+
+	return newIMDSClient(cfg, imdsOptFns...), nil
+}
+
+// loadConfig loads the AWS SDK configuration with the logger and retry limits
+// of c applied, followed by any extra load options.
+func loadConfig(ctx context.Context, c config, extra ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
 	if c.maxAttempts != nil && *c.maxAttempts <= 0 {
-		return nil, fmt.Errorf("max attempts must be greater than zero: %d", *c.maxAttempts)
+		return aws.Config{}, fmt.Errorf("max attempts must be greater than zero: %d", *c.maxAttempts)
 	}
 	if c.maxBackoff != nil && *c.maxBackoff <= 0 {
-		return nil, fmt.Errorf("max backoff must be greater than zero: %s", *c.maxBackoff)
+		return aws.Config{}, fmt.Errorf("max backoff must be greater than zero: %s", *c.maxBackoff)
 	}
 
 	var optFns []func(*awsconfig.LoadOptions) error
+	if c.maxAttempts != nil {
+		// Clients that copy the retry limit from the config, as the STS client
+		// of an assume-role profile does, would otherwise take it from
+		// AWS_MAX_ATTEMPTS or the shared config instead of the option.
+		optFns = append(optFns, awsconfig.WithRetryMaxAttempts(*c.maxAttempts))
+	}
 	if c.logger != nil {
 		optFns = append(optFns, awsconfig.WithLogger(c.logger))
 	}
 
+	optFns = append(optFns, extra...)
+
 	cfg, err := loadDefaultConfig(ctx, optFns...)
 	if err != nil {
-		return nil, err
+		return aws.Config{}, err
 	}
 
 	if c.maxAttempts != nil || c.maxBackoff != nil {
@@ -211,14 +326,7 @@ func newClient(ctx context.Context, c config) (client, error) {
 		}
 	}
 
-	var imdsOptFns []func(*imds.Options)
-	if c.maxBackoff != nil {
-		imdsOptFns = append(imdsOptFns, func(o *imds.Options) {
-			o.DisableDefaultMaxBackoff = true
-		})
-	}
-
-	return newIMDSClient(cfg, imdsOptFns...), nil
+	return cfg, nil
 }
 
 type metadata struct {
@@ -245,7 +353,7 @@ func (m *metadata) addTags(ctx context.Context, patterns []*regexp.Regexp) {
 		}) {
 			continue
 		}
-		m.add(ctx, attribute.Key("ec2.tag."+key), "tags/instance/"+key)
+		m.add(ctx, attribute.Key(tagAttributePrefix+key), "tags/instance/"+key)
 	}
 }
 
