@@ -768,6 +768,22 @@ func TestDefaultSamplingStrategyFetcher_ResponseBodySizeLimit(t *testing.T) {
 	}
 }
 
+func TestHTTPSamplingStrategyFetcherErrorResponseBody(t *testing.T) {
+	for _, body := range []string{"boom", "café"} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+
+			fetcher := newHTTPSamplingStrategyFetcher(srv.URL)
+			_, err := fetcher.Fetch("client app")
+			assert.EqualError(t, err, "status code: 500, body: "+body)
+		})
+	}
+}
+
 func TestEnvVarSettingForNewTracer(t *testing.T) {
 	type testConfig struct {
 		samplingServerURL       string
