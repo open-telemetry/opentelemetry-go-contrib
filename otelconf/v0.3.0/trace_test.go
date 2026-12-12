@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1087,4 +1088,57 @@ func (*grpcTraceCollector) Export(
 	_ *v1.ExportTraceServiceRequest,
 ) (*v1.ExportTraceServiceResponse, error) {
 	return &v1.ExportTraceServiceResponse{}, nil
+}
+
+func Test_otlpGRPCSpanExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCTraceCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCSpanExporter(t.Context(), &OTLP{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	input := tracetest.SpanStubs{
+		{
+			Name: "test-span",
+		},
+	}
+
+	assert.Error(t, exporter.ExportSpans(t.Context(), input.Snapshots()))
+}
+
+func Test_otlpHTTPSpanExporterIgnoresInsecureEnv(t *testing.T) {
+	// The server serves plaintext HTTP. The configured endpoint has an https
+	// scheme, so the export must not reach it.
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", srv.URL)
+
+	exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLP{
+		Endpoint: new("https" + srv.URL[len("http"):] + "/v1/traces"),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	input := tracetest.SpanStubs{
+		{
+			Name: "test-span",
+		},
+	}
+
+	assert.Error(t, exporter.ExportSpans(t.Context(), input.Snapshots()))
+	assert.Zero(t, requests.Load())
 }

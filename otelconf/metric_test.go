@@ -1857,3 +1857,43 @@ func Test_otlpHTTPMetricExporterEndpointWithOtherScheme(t *testing.T) {
 
 	assert.Equal(t, []string{"/custom/metrics"}, configured.Paths())
 }
+
+func Test_otlpGRPCMetricExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCMetricCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCMetricExporter(t.Context(), &OTLPGrpcMetricExporter{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	res, err := resource.New(t.Context())
+	require.NoError(t, err)
+
+	assert.Error(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{
+		Resource: res,
+		ScopeMetrics: []metricdata.ScopeMetrics{
+			{
+				Metrics: []metricdata.Metrics{
+					{
+						Name: "test-metric",
+						Data: metricdata.Gauge[int64]{
+							DataPoints: []metricdata.DataPoint[int64]{
+								{
+									Value: 1,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}))
+}

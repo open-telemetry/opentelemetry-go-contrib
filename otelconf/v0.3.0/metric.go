@@ -147,19 +147,27 @@ func otlpHTTPMetricExporter(ctx context.Context, otlpConfig *OTLPMetric) (sdkmet
 		if err != nil {
 			return nil, err
 		}
-		opts = append(opts, otlpmetrichttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlpmetrichttp.WithInsecure())
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlpmetrichttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlpmetrichttp.WithURLPath("/v1/metrics"))
+			}
 		} else {
+			opts = append(opts, otlpmetrichttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlpmetrichttp.WithURLPath(u.Path))
+			}
+		}
+
+		if u.Scheme != "http" {
 			tlsConfig, err := tls.CreateConfig(otlpConfig.Certificate, otlpConfig.ClientCertificate, otlpConfig.ClientKey)
 			if err != nil {
 				return nil, err
 			}
 			opts = append(opts, otlpmetrichttp.WithTLSClientConfig(tlsConfig))
-		}
-		if u.Path != "" {
-			opts = append(opts, otlpmetrichttp.WithURLPath(u.Path))
 		}
 	}
 	if otlpConfig.Compression != nil {
@@ -211,18 +219,25 @@ func otlpGRPCMetricExporter(ctx context.Context, otlpConfig *OTLPMetric) (sdkmet
 
 			u = &url.URL{Host: endpoint}
 		}
-		// ParseRequestURI leaves the Host field empty when no
-		// scheme is specified (i.e. localhost:4317). This check is
-		// here to support the case where a user may not specify a
-		// scheme. The code does its best effort here by using
-		// otlpConfig.Endpoint as-is in that case
-		if u.Host != "" {
-			opts = append(opts, otlpmetricgrpc.WithEndpoint(u.Host))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the transport
+			// security from the scheme, so it is not taken from an endpoint or
+			// insecure environment variable.
+			opts = append(opts, otlpmetricgrpc.WithEndpointURL(endpoint))
 		} else {
-			opts = append(opts, otlpmetricgrpc.WithEndpoint(*otlpConfig.Endpoint))
-		}
-		if u.Scheme == "http" || (u.Scheme != "https" && otlpConfig.Insecure != nil && *otlpConfig.Insecure) {
-			opts = append(opts, otlpmetricgrpc.WithInsecure())
+			// ParseRequestURI leaves the Host field empty when no
+			// scheme is specified (i.e. localhost:4317). This check is
+			// here to support the case where a user may not specify a
+			// scheme. The code does its best effort here by using
+			// otlpConfig.Endpoint as-is in that case.
+			if u.Host != "" {
+				opts = append(opts, otlpmetricgrpc.WithEndpoint(u.Host))
+			} else {
+				opts = append(opts, otlpmetricgrpc.WithEndpoint(endpoint))
+			}
+			if otlpConfig.Insecure != nil && *otlpConfig.Insecure {
+				opts = append(opts, otlpmetricgrpc.WithInsecure())
+			}
 		}
 	}
 
