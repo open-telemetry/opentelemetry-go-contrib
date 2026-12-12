@@ -53,6 +53,10 @@ type perMethodSummary struct {
 }
 
 type spanState struct {
+	// config is resolved when the state is created and is constant for its
+	// lifetime.
+	config
+
 	// Cannot keep track of the active Spans per name because the Span interface,
 	// allows the name to be changed, and that will leak memory.
 	activeSpansStore activeSpanStore
@@ -81,28 +85,13 @@ var stoppedState = new(spanState)
 // spans so neither loss is silent.
 type SpanProcessor struct {
 	state atomic.Pointer[spanState]
-
-	// maxSpanNames is the maximum number of unique span names completed span
-	// samples are retained for. A value of zero or less, as in a zero-value
-	// SpanProcessor, means the maxSpanNames default.
-	maxSpanNames int64
 }
 
 // NewSpanProcessor returns a new SpanProcessor configured with opts.
 func NewSpanProcessor(opts ...SpanProcessorOption) *SpanProcessor {
-	cfg := newConfig(opts...)
-	sp := &SpanProcessor{maxSpanNames: cfg.maxSpanNames}
-	sp.state.Store(&spanState{})
+	sp := &SpanProcessor{}
+	sp.state.Store(&spanState{config: newConfig(opts...)})
 	return sp
-}
-
-// spanNameLimit returns the maximum number of unique span names completed span
-// samples are retained for.
-func (ssm *SpanProcessor) spanNameLimit() int64 {
-	if ssm.maxSpanNames <= 0 {
-		return maxSpanNames
-	}
-	return ssm.maxSpanNames
 }
 
 // loadState returns the active spanState, initializing one lazily for a
@@ -110,7 +99,10 @@ func (ssm *SpanProcessor) spanNameLimit() int64 {
 func (ssm *SpanProcessor) loadState() *spanState {
 	st := ssm.state.Load()
 	if st == nil {
-		fresh := &spanState{}
+		// Only a zero-value SpanProcessor has no state: NewSpanProcessor
+		// stores one and Shutdown stores stoppedState. No options were
+		// applied, so the state gets the default configuration.
+		fresh := &spanState{config: newConfig()}
 		if ssm.state.CompareAndSwap(nil, fresh) {
 			return fresh
 		}
@@ -159,19 +151,19 @@ func (ssm *SpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 		st.activeSpansStore.remove(spanKey(sc))
 	}
 
-	store := st.getOrCreateSampleStore(span.Name(), ssm.spanNameLimit())
+	store := st.getOrCreateSampleStore(span.Name())
 	if store == nil {
 		return
 	}
 	store.sampleSpan(span)
 }
 
-func (st *spanState) getOrCreateSampleStore(name string, limit int64) *sampleStore {
+func (st *spanState) getOrCreateSampleStore(name string) *sampleStore {
 	// Check capacity before the map lookup. Because Store happens-before
-	// Add(1), observing full here guarantees all limit stores are visible to
-	// the subsequent Load, so a miss cannot race with the insertion of an
-	// accepted span name.
-	full := st.spanNamesCount.Load() >= limit
+	// Add(1), observing full here guarantees all maxSpanNames stores are
+	// visible to the subsequent Load, so a miss cannot race with the
+	// insertion of an accepted span name.
+	full := st.spanNamesCount.Load() >= st.maxSpanNames
 	if value, ok := st.spanSampleStores.Load(name); ok {
 		return value.(*sampleStore)
 	}
@@ -186,7 +178,7 @@ func (st *spanState) getOrCreateSampleStore(name string, limit int64) *sampleSto
 	if value, ok := st.spanSampleStores.Load(name); ok {
 		return value.(*sampleStore)
 	}
-	if st.spanNamesCount.Load() >= limit {
+	if st.spanNamesCount.Load() >= st.maxSpanNames {
 		st.notSampled.Add(1)
 		return nil
 	}
@@ -261,8 +253,9 @@ func (ssm *SpanProcessor) spansPerMethod() map[string]*perMethodSummary {
 // retentionStatus describes what SpanProcessor dropped because of its
 // retention limits.
 type retentionStatus struct {
-	// maxSpanNames is the configured unique span name limit, and
-	// spanNamesFull reports whether samples are retained for that many names.
+	// maxSpanNames is the configured unique span name limit, zero if the
+	// SpanProcessor has no state, and spanNamesFull reports whether samples
+	// are retained for that many names.
 	maxSpanNames  int64
 	spanNamesFull bool
 	// notSampled is the number of ended spans that were not sampled because
@@ -275,14 +268,13 @@ type retentionStatus struct {
 
 // retentionStatus returns what the retention limits have dropped so far.
 func (ssm *SpanProcessor) retentionStatus() retentionStatus {
-	limit := ssm.spanNameLimit()
 	st := ssm.currentState()
 	if st == nil {
-		return retentionStatus{maxSpanNames: limit}
+		return retentionStatus{}
 	}
 	return retentionStatus{
-		maxSpanNames:       limit,
-		spanNamesFull:      st.spanNamesCount.Load() >= limit,
+		maxSpanNames:       st.maxSpanNames,
+		spanNamesFull:      st.spanNamesCount.Load() >= st.maxSpanNames,
 		notSampled:         st.notSampled.Load(),
 		evictedActiveSpans: st.activeSpansStore.evictedCount(),
 	}

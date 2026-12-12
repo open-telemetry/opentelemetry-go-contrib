@@ -1018,10 +1018,11 @@ func TestSpanProcessorMaxSpanNamesOption(t *testing.T) {
 	assert.Equal(t, 2, totalLatencySamples(zsp, "first-span"))
 	assert.Equal(t, int64(1), zsp.retentionStatus().notSampled)
 
-	// Shutdown releases the counters along with the rest of the state.
+	// Shutdown releases the configuration and the counters along with the rest
+	// of the state.
 	require.NoError(t, zsp.Shutdown(t.Context()))
 	status = zsp.retentionStatus()
-	assert.Equal(t, int64(2), status.maxSpanNames)
+	assert.Zero(t, status.maxSpanNames)
 	assert.False(t, status.spanNamesFull)
 	assert.Zero(t, status.notSampled)
 }
