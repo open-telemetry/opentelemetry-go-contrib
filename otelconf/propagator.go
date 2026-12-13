@@ -22,6 +22,16 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		return propagation.NewCompositeTextMapPropagator(), nil
 	}
 
+	if p.CompositeList != nil {
+		for name := range strings.SplitSeq(*p.CompositeList, ",") {
+			if strings.EqualFold(name, "ottrace") {
+				if _, err := autoprop.TextMapPropagator(name); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
 	names := map[string]struct{}{}
 	for _, propagator := range p.Composite {
 		for key := range propagator.AdditionalProperties {
