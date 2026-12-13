@@ -55,13 +55,6 @@ type ProducerOption interface {
 // to modify this setting in [Start] and [NewProducer].
 const DefaultMinimumRefreshInterval time.Duration = 15 * time.Second
 
-// DefaultMinimumReadMemStatsInterval is the default minimum interval between
-// refreshes of the runtime metrics. Use the [WithMinimumRefreshInterval] option
-// to modify this setting in [Start] and [NewProducer].
-//
-// Deprecated: Use [DefaultMinimumRefreshInterval] instead.
-const DefaultMinimumReadMemStatsInterval time.Duration = DefaultMinimumRefreshInterval
-
 // WithMinimumRefreshInterval sets a minimum interval between refreshes of the
 // runtime metrics. This setting is ignored when d is less than or equal to zero.
 func WithMinimumRefreshInterval(d time.Duration) ProducerOption {
@@ -77,15 +70,6 @@ func (o minimumRefreshIntervalOption) apply(c *config) {
 }
 
 func (o minimumRefreshIntervalOption) applyProducer(c *config) { o.apply(c) }
-
-// WithMinimumReadMemStatsInterval sets a minimum interval between refreshes of
-// the runtime metrics. This setting is ignored when d is less than or equal to
-// zero.
-//
-// Deprecated: Use [WithMinimumRefreshInterval] instead.
-func WithMinimumReadMemStatsInterval(d time.Duration) Option {
-	return WithMinimumRefreshInterval(d)
-}
 
 // WithMeterProvider sets the Metric implementation to use for
 // reporting.  If this option is not used, the global metric.MeterProvider

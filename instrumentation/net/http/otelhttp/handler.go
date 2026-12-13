@@ -13,7 +13,6 @@ import (
 
 	"github.com/felixge/httpsnoop"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
@@ -27,16 +26,15 @@ type middleware struct {
 	operation string
 	server    string
 
-	tracer             trace.Tracer
-	propagators        propagation.TextMapPropagator
-	spanStartOptions   []trace.SpanStartOption
-	readEvent          bool
-	writeEvent         bool
-	routeTracking      bool
-	filters            []Filter
-	spanNameFormatter  func(string, *http.Request) string
-	publicEndpointFn   func(*http.Request) bool
-	metricAttributesFn func(*http.Request) []attribute.KeyValue
+	tracer            trace.Tracer
+	propagators       propagation.TextMapPropagator
+	spanStartOptions  []trace.SpanStartOption
+	readEvent         bool
+	writeEvent        bool
+	routeTracking     bool
+	filters           []Filter
+	spanNameFormatter func(string, *http.Request) string
+	publicEndpointFn  func(*http.Request) bool
 
 	semconv semconv.HTTPServer
 }
@@ -90,7 +88,6 @@ func (h *middleware) configure(c *config) {
 		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
 		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
 	})
-	h.metricAttributesFn = c.MetricAttributesFn
 }
 
 // serveHTTP sets up tracing and calls the given next http.Handler with the span
@@ -261,7 +258,7 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 			Req:                  rCtx,
 			StatusCode:           statusCode,
 			Route:                capturedRoute,
-			AdditionalAttributes: append(labeler.Get(), h.metricAttributesFromRequest(rCtx)...),
+			AdditionalAttributes: labeler.Get(),
 		},
 		MetricData: semconv.MetricData{
 			RequestSize:     bytesRead,
@@ -375,12 +372,4 @@ func isConnectRedirectPattern(r *http.Request) bool {
 		cleaned += "/"
 	}
 	return r.Pattern == cleaned+"/"
-}
-
-func (h *middleware) metricAttributesFromRequest(r *http.Request) []attribute.KeyValue {
-	var attributeForRequest []attribute.KeyValue
-	if h.metricAttributesFn != nil {
-		attributeForRequest = h.metricAttributesFn(r)
-	}
-	return attributeForRequest
 }

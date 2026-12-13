@@ -48,6 +48,9 @@ type config struct {
 
 	ReceivedEvent bool
 	SentEvent     bool
+
+	recordServerAddress bool
+	recordServerPort    bool
 }
 
 // Option applies an option value for a config.
