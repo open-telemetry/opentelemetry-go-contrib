@@ -29,7 +29,7 @@ const (
 )
 
 // Middleware sets up a handler to start tracing the incoming
-// requests.  The service parameter should describe the name of the
+// requests. The service parameter should describe the name of the
 // (virtual) server handling the request.
 func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	cfg := config{}
@@ -53,21 +53,24 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
 	)
+
+	httpServer := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
+		RecordRequestBodySize:  true,
+		RecordResponseBodySize: true,
+	})
+
 	return func(handler http.Handler) http.Handler {
 		return traceware{
-			service:           service,
-			tracer:            tracer,
-			propagators:       cfg.Propagators,
-			handler:           handler,
-			spanNameFormatter: cfg.spanNameFormatter,
-			publicEndpoint:    cfg.PublicEndpoint,
-			publicEndpointFn:  cfg.PublicEndpointFn,
-			filters:           cfg.Filters,
-			meter:             meter,
-			semconv: semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
-				RecordRequestBodySize:  true,
-				RecordResponseBodySize: true,
-			}),
+			service:            service,
+			tracer:             tracer,
+			propagators:        cfg.Propagators,
+			handler:            handler,
+			spanNameFormatter:  cfg.spanNameFormatter,
+			publicEndpoint:     cfg.PublicEndpoint,
+			publicEndpointFn:   cfg.PublicEndpointFn,
+			filters:            cfg.Filters,
+			meter:              meter,
+			semconv:            httpServer,
 			metricAttributesFn: cfg.MetricAttributesFn,
 		}
 	}
