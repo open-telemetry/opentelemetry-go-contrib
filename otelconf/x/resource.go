@@ -87,10 +87,7 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 }
 
 func newDetectedResource(ctx context.Context, detection *ExperimentalResourceDetection, build resourceBuilder) (*resource.Resource, error) {
-	filter, err := newIncludeExcludeFilter(detection.Attributes)
-	if err != nil {
-		return nil, err
-	}
+	filter := newIncludeExcludeFilter(detection.Attributes)
 
 	opts := resourceOpts(detection.Detectors)
 	if len(opts) == 0 {

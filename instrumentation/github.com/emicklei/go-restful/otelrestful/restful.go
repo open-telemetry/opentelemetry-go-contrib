@@ -23,11 +23,19 @@ import (
 // ScopeName is the instrumentation scope name.
 const ScopeName = "go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful"
 
-// OTelFilter returns a restful.FilterFunction which will trace an incoming request.
+// OTelFilter returns a restful.FilterFunction which will trace and record
+// HTTP server metrics for an incoming request.
 //
 // The service parameter should describe the name of the (virtual) server handling
-// the request.  Options can be applied to configure the tracer and propagators
-// used for this filter.
+// the request. Options can be applied to configure the tracer, meter, and
+// propagators used for this filter.
+//
+// The following opt-in metrics are produced when listed, comma-separated, in
+// the OTEL_GO_X_HTTP_METRICS_OPTIN environment variable when OTelFilter is
+// called:
+//
+//	http.server.request.body.size   By  Size of HTTP server request bodies.
+//	http.server.response.body.size  By  Size of HTTP server response bodies.
 //
 // The following opt-in span attributes are recorded when listed,
 // comma-separated, in the OTEL_GO_X_HTTP_SPAN_ATTRIBUTES_OPTIN environment
@@ -35,7 +43,7 @@ const ScopeName = "go.opentelemetry.io/contrib/instrumentation/github.com/emickl
 //
 //	http.response.body.size  Size of the HTTP response body in bytes.
 //
-// This feature is experimental and may change.
+// These opt-in features are experimental and may change.
 func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 	cfg := config{}
 	for _, opt := range opts {
@@ -47,6 +55,7 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 	tracer := cfg.TracerProvider.Tracer(
 		ScopeName,
 		oteltrace.WithInstrumentationVersion(Version),
+		oteltrace.WithSchemaURL(otelsemconv.SchemaURL),
 	)
 	if cfg.Propagators == nil {
 		cfg.Propagators = otel.GetTextMapPropagator()
@@ -57,11 +66,12 @@ func OTelFilter(service string, opts ...Option) restful.FilterFunction {
 	meter := cfg.MeterProvider.Meter(
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
+		metric.WithSchemaURL(otelsemconv.SchemaURL),
 	)
 
 	semconvServer := semconv.NewHTTPServer(meter, semconv.HTTPServerOptions{
-		RecordRequestBodySize:  true,
-		RecordResponseBodySize: true,
+		RecordRequestBodySize:  x.OptInMetrics.Enabled("http.server.request.body.size"),
+		RecordResponseBodySize: x.OptInMetrics.Enabled("http.server.response.body.size"),
 	})
 	recordRespBodySizeSpanAttr := x.OptInSpanAttributes.Enabled(string(otelsemconv.HTTPResponseBodySizeKey))
 
