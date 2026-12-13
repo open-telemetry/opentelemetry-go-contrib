@@ -995,3 +995,55 @@ func (*grpcLogsCollector) Export(
 ) (*collogpb.ExportLogsServiceResponse, error) {
 	return &collogpb.ExportLogsServiceResponse{}, nil
 }
+
+func Test_otlpHTTPLogExporterIgnoresEndpointEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantPath string
+	}{
+		{name: "with path", path: "/custom/logs", wantPath: "/custom/logs"},
+		{name: "without path", wantPath: "/v1/logs"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var configured, env pathRecorder
+			httpsURL, caFile := startTLSServer(t, &configured)
+			httpSrv := httptest.NewServer(&env)
+			defer httpSrv.Close()
+			t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", httpSrv.URL+"/env/logs")
+
+			exporter, err := otlpHTTPLogExporter(t.Context(), &OTLPHttpExporter{
+				Endpoint: new(httpsURL + tt.path),
+				Tls:      &HttpTls{CaFile: new(caFile)},
+			})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+			logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+			require.NoError(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+
+			assert.Equal(t, []string{tt.wantPath}, configured.Paths())
+			assert.Empty(t, env.Paths())
+		})
+	}
+}
+
+func Test_otlpHTTPLogExporterEndpointWithOtherScheme(t *testing.T) {
+	var configured pathRecorder
+	httpsURL, caFile := startTLSServer(t, &configured)
+
+	// Only the host and the path are used from an endpoint with a scheme
+	// other than http or https.
+	exporter, err := otlpHTTPLogExporter(t.Context(), &OTLPHttpExporter{
+		Endpoint: new("other" + httpsURL[len("https"):] + "/custom/logs"),
+		Tls:      &HttpTls{CaFile: new(caFile)},
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+	require.NoError(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+
+	assert.Equal(t, []string{"/custom/logs"}, configured.Paths())
+}
