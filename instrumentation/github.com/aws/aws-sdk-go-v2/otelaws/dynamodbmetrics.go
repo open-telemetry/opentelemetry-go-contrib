@@ -60,29 +60,53 @@ func NewDynamoDBMetricRecorder(meter metric.Meter) MetricRecorder {
 func dynamoDBCollectionName(params any) string {
 	switch v := params.(type) {
 	case *dynamodb.GetItemInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.PutItemInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.UpdateItemInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.DeleteItemInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.QueryInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.ScanInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.CreateTableInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.DeleteTableInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.DescribeTableInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.UpdateTableInput:
-		return aws.ToString(v.TableName)
+		if v != nil {
+			return aws.ToString(v.TableName)
+		}
 	case *dynamodb.BatchGetItemInput:
-		return singleTableNameKey(v.RequestItems)
+		if v != nil {
+			return singleTableNameKey(v.RequestItems)
+		}
 	case *dynamodb.BatchWriteItemInput:
-		return singleTableNameKey(v.RequestItems)
+		if v != nil {
+			return singleTableNameKey(v.RequestItems)
+		}
 	}
 	return ""
 }
