@@ -99,6 +99,7 @@ func TestDynamoDBClientOperationDuration(t *testing.T) {
 			attrs := []attribute.KeyValue{
 				attribute.String("db.system.name", "aws.dynamodb"),
 				attribute.String("db.operation.name", "GetItem"),
+				attribute.String("db.collection.name", "table1"),
 			}
 			if tc.wantErrorType != "" {
 				attrs = append(attrs, attribute.String("error.type", tc.wantErrorType))

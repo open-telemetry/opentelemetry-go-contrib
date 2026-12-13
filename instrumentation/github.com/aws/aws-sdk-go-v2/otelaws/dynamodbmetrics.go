@@ -6,6 +6,7 @@ package otelaws
 import (
 	"context"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	v2Middleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/smithy-go/middleware"
@@ -32,7 +33,7 @@ func NewDynamoDBMetricRecorder(meter metric.Meter) MetricRecorder {
 		otel.Handle(err)
 	}
 
-	return func(ctx context.Context, _ middleware.InitializeInput, _ middleware.InitializeOutput, opErr error) {
+	return func(ctx context.Context, in middleware.InitializeInput, _ middleware.InitializeOutput, opErr error) {
 		if v2Middleware.GetServiceID(ctx) != dynamodb.ServiceID {
 			return
 		}
@@ -41,9 +42,12 @@ func NewDynamoDBMetricRecorder(meter metric.Meter) MetricRecorder {
 			return
 		}
 
-		attrs := make([]attribute.KeyValue, 0, 2)
+		attrs := make([]attribute.KeyValue, 0, 3)
 		if operation := v2Middleware.GetOperationName(ctx); operation != "" {
 			attrs = append(attrs, duration.AttrOperationName(operation))
+		}
+		if table := dynamoDBCollectionName(in.Parameters); table != "" {
+			attrs = append(attrs, duration.AttrCollectionName(table))
 		}
 		if opErr != nil {
 			attrs = append(attrs, errorTypeAttr(opErr))
@@ -51,4 +55,44 @@ func NewDynamoDBMetricRecorder(meter metric.Meter) MetricRecorder {
 
 		duration.Record(ctx, elapsed.Seconds(), dbconv.SystemNameAWSDynamoDB, attrs...)
 	}
+}
+
+func dynamoDBCollectionName(params any) string {
+	switch v := params.(type) {
+	case *dynamodb.GetItemInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.PutItemInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.UpdateItemInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.DeleteItemInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.QueryInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.ScanInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.CreateTableInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.DeleteTableInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.DescribeTableInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.UpdateTableInput:
+		return aws.ToString(v.TableName)
+	case *dynamodb.BatchGetItemInput:
+		return singleTableNameKey(v.RequestItems)
+	case *dynamodb.BatchWriteItemInput:
+		return singleTableNameKey(v.RequestItems)
+	}
+	return ""
+}
+
+func singleTableNameKey[V any](m map[string]V) string {
+	if len(m) != 1 {
+		return ""
+	}
+	for k := range m {
+		return k
+	}
+	return ""
 }
