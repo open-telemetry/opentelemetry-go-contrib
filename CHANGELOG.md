@@ -54,9 +54,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
 - Remove the deprecated `WithPublicEndpoint` option from `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
   Use `WithPublicEndpointFn` instead. (#10533)
-
-### Removed
-
 - Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `autoprop` and `otelconf`. (#10521)
 
 <!-- Released section -->
