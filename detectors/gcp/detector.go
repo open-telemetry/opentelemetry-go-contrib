@@ -152,6 +152,7 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.add(ctx, semconv.FaaSVersionKey, d.detector.FaaSVersion)
 		b.add(ctx, semconv.FaaSInstanceKey, d.detector.FaaSID)
 		region := b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		b.addOptional(ctx, semconv.CloudAvailabilityZoneKey, d.detector.FaaSAvailabilityZone)
 		b.addCloudResourceID("//run.googleapis.com/projects/%s/locations/%s/services/%s", projectID, region, faasName)
 	case internal.CloudRunWorkerPool:
 		b.attrs = append(b.attrs, semconv.CloudPlatformGCPCloudRun)
@@ -173,6 +174,7 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.add(ctx, semconv.GCPCloudRunJobExecutionKey, d.detector.CloudRunJobExecution)
 		b.addInt(ctx, semconv.GCPCloudRunJobTaskIndexKey, d.detector.CloudRunJobTaskIndex)
 		region := b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		b.addOptional(ctx, semconv.CloudAvailabilityZoneKey, d.detector.FaaSAvailabilityZone)
 		b.addCloudResourceID("//run.googleapis.com/projects/%s/locations/%s/jobs/%s", projectID, region, faasName)
 	case internal.CloudFunctions:
 		b.attrs = append(b.attrs, semconv.CloudPlatformGCPCloudFunctions)
@@ -180,6 +182,7 @@ func (d *detector) Detect(ctx context.Context) (*resource.Resource, error) {
 		b.add(ctx, semconv.FaaSVersionKey, d.detector.FaaSVersion)
 		b.add(ctx, semconv.FaaSInstanceKey, d.detector.FaaSID)
 		region := b.add(ctx, semconv.CloudRegionKey, d.detector.FaaSCloudRegion)
+		b.addOptional(ctx, semconv.CloudAvailabilityZoneKey, d.detector.FaaSAvailabilityZone)
 		b.addCloudResourceID("//cloudfunctions.googleapis.com/projects/%s/locations/%s/functions/%s", projectID, region, faasName)
 	case internal.AppEngineFlex:
 		b.attrs = append(b.attrs, semconv.CloudPlatformGCPAppEngine)
@@ -232,6 +235,17 @@ func (r *resourceBuilder) add(ctx context.Context, key attribute.Key, detect fun
 	}
 	r.attrs = append(r.attrs, key.String(v))
 	return v
+}
+
+func (r *resourceBuilder) addOptional(ctx context.Context, key attribute.Key, detect func(context.Context) (string, error)) {
+	v, err := detect(ctx)
+	if err != nil {
+		r.errs = append(r.errs, err)
+		return
+	}
+	if v != "" {
+		r.attrs = append(r.attrs, key.String(v))
+	}
 }
 
 func (r *resourceBuilder) addCloudResourceID(format, projectID, region, name string) {

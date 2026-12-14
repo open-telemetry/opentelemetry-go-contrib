@@ -339,6 +339,13 @@ func TestMetadataGettersContextPropagation(t *testing.T) {
 			},
 		},
 		{
+			name: "FaaSAvailabilityZone",
+			call: func(ctx context.Context, d *Detector) error {
+				_, err := d.FaaSAvailabilityZone(ctx)
+				return err
+			},
+		},
+		{
 			name: "AppEngineStandardAvailabilityZone",
 			call: func(ctx context.Context, d *Detector) error {
 				_, err := d.AppEngineStandardAvailabilityZone(ctx)

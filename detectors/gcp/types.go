@@ -21,6 +21,7 @@ type gcpDetector interface {
 	FaaSVersion(context.Context) (string, error)
 	FaaSID(context.Context) (string, error)
 	FaaSCloudRegion(context.Context) (string, error)
+	FaaSAvailabilityZone(context.Context) (string, error)
 	AppEngineFlexAvailabilityZoneAndRegion(context.Context) (string, string, error)
 	AppEngineStandardAvailabilityZone(context.Context) (string, error)
 	AppEngineStandardCloudRegion(context.Context) (string, error)
