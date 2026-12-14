@@ -43,6 +43,7 @@ const (
 	fakeInstanceName        = "my-instance"
 	fakeInstanceHostname    = fakeInstanceName + "." + fakeZone + ".c." + fakeProjectID + ".internal"
 	fakeInstanceMachineType = "projects/123456789012/machineTypes/n1-standard1"
+	fakeInstanceImage       = "projects/debian-cloud/global/images/debian-12-bookworm-v20240110"
 )
 
 type FakeMetadataTransport struct {
@@ -113,6 +114,7 @@ func newFakeMetadataTransport(t *testing.T, keyValues ...string) *FakeMetadataTr
 		"instance/name":              fakeInstanceName,
 		"instance/hostname":          fakeInstanceHostname,
 		"instance/machine-type":      fakeInstanceMachineType,
+		"instance/image":             fakeInstanceImage,
 		"instance/zone":              fmt.Sprintf("projects/%s/zones/%s", fakeProjectNumber, fakeZone),
 	}
 	for i := 0; i < len(keyValues); i += 2 {

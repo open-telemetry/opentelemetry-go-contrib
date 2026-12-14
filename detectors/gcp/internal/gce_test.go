@@ -45,6 +45,83 @@ func TestGCEHostTypeErr(t *testing.T) {
 	assert.Empty(t, hostType)
 }
 
+func TestGCEHostImageName(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rawImage string
+		want     string
+	}{
+		{
+			name:     "full resource path",
+			rawImage: fakeInstanceImage,
+			want:     "debian-12-bookworm-v20240110",
+		},
+		{
+			name:     "surrounding whitespace",
+			rawImage: "  projects/cos-cloud/global/images/cos-stable-109-17800-147-54\n",
+			want:     "cos-stable-109-17800-147-54",
+		},
+		{
+			name:     "bare image name",
+			rawImage: "debian-12-bookworm-v20240110",
+			want:     "debian-12-bookworm-v20240110",
+		},
+		{
+			name:     "trailing slash without image name",
+			rawImage: "projects/cos-cloud/global/images/",
+			want:     "",
+		},
+		{
+			name:     "trailing slash and whitespace",
+			rawImage: "projects/cos-cloud/global/images/ \n",
+			want:     "",
+		},
+		{
+			name:     "empty value",
+			rawImage: "",
+			want:     "",
+		},
+		{
+			name:     "whitespace only",
+			rawImage: "  \n",
+			want:     "",
+		},
+		{
+			name:     "slash only",
+			rawImage: "/",
+			want:     "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewTestDetector(newFakeMetadataTransport(t,
+				imageMetadataAttr, tc.rawImage,
+			), &FakeOSProvider{})
+			imageName, err := d.GCEHostImageName(t.Context())
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, imageName)
+		})
+	}
+}
+
+func TestGCEHostImageNameNotDefined(t *testing.T) {
+	fmpi := newFakeMetadataTransport(t)
+	delete(fmpi.Metadata, imageMetadataAttr)
+	d := NewTestDetector(fmpi, &FakeOSProvider{})
+
+	imageName, err := d.GCEHostImageName(t.Context())
+	assert.NoError(t, err)
+	assert.Empty(t, imageName)
+}
+
+func TestGCEHostImageNameErr(t *testing.T) {
+	d := NewTestDetector(&FakeMetadataTransport{
+		Err: fmt.Errorf("fake error"),
+	}, &FakeOSProvider{})
+	imageName, err := d.GCEHostImageName(t.Context())
+	assert.Error(t, err)
+	assert.Empty(t, imageName)
+}
+
 func TestGCEHostID(t *testing.T) {
 	d := NewTestDetector(newFakeMetadataTransport(t), &FakeOSProvider{})
 	instanceID, err := d.GCEHostID(t.Context())

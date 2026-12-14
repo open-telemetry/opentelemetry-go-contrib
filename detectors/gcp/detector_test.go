@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -211,6 +212,7 @@ func TestDetect(t *testing.T) {
 				gceHostID:              "1472385723456792345",
 				gceHostName:            "my-gke-node-1234",
 				gceHostType:            "n1-standard1",
+				gceHostImageName:       "debian-12-bookworm-v20240110",
 				gceAvailabilityZone:    "us-central1-c",
 				gceRegion:              "us-central1",
 				gcpGceInstanceName:     "my-gke-node-1234",
@@ -219,6 +221,63 @@ func TestDetect(t *testing.T) {
 					"env": "prod",
 				},
 			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-gke-node-1234"),
+				semconv.HostImageName("debian-12-bookworm-v20240110"),
+				semconv.GCPGCEInstanceNameKey.String("my-gke-node-1234"),
+				semconv.GCPGCEInstanceHostnameKey.String("hostname"),
+				semconv.HostType("n1-standard1"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+			),
+		},
+		{
+			desc: "GCE without host image name",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:              "my-project",
+				cloudPlatform:          internal.GCE,
+				gceHostID:              "1472385723456792345",
+				gceHostName:            "my-gke-node-1234",
+				gceHostType:            "n1-standard1",
+				gceAvailabilityZone:    "us-central1-c",
+				gceRegion:              "us-central1",
+				gcpGceInstanceName:     "my-gke-node-1234",
+				gcpGceInstanceHostname: "hostname",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-gke-node-1234"),
+				semconv.GCPGCEInstanceNameKey.String("my-gke-node-1234"),
+				semconv.GCPGCEInstanceHostnameKey.String("hostname"),
+				semconv.HostType("n1-standard1"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-c"),
+			),
+		},
+		{
+			desc: "GCE with host image name error",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:              "my-project",
+				cloudPlatform:          internal.GCE,
+				gceHostID:              "1472385723456792345",
+				gceHostName:            "my-gke-node-1234",
+				gceHostType:            "n1-standard1",
+				gceHostImageNameErr:    fmt.Errorf("failed to get host image"),
+				gceAvailabilityZone:    "us-central1-c",
+				gceRegion:              "us-central1",
+				gcpGceInstanceName:     "my-gke-node-1234",
+				gcpGceInstanceHostname: "hostname",
+			}},
+			expectErr: true,
 			expectedResource: resource.NewWithAttributes(
 				semconv.SchemaURL,
 				semconv.CloudProviderGCP,
@@ -1009,6 +1068,139 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 	), res)
 }
 
+func TestDetectGCEHostImageName(t *testing.T) {
+	for _, tc := range []struct {
+		desc             string
+		imageStatus      int
+		imageBody        string
+		expectErr        bool
+		expectedResource *resource.Resource
+	}{
+		{
+			desc:        "image present",
+			imageStatus: http.StatusOK,
+			imageBody:   "projects/debian-cloud/global/images/debian-12-bookworm-v20240110",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostType("e2-medium"),
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-instance"),
+				semconv.HostImageName("debian-12-bookworm-v20240110"),
+				semconv.GCPGCEInstanceName("my-instance"),
+				semconv.GCPGCEInstanceHostname("my-instance.us-central1-c.c.my-project.internal"),
+			),
+		},
+		{
+			desc:        "image empty",
+			imageStatus: http.StatusOK,
+			imageBody:   "",
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostType("e2-medium"),
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-instance"),
+				semconv.GCPGCEInstanceName("my-instance"),
+				semconv.GCPGCEInstanceHostname("my-instance.us-central1-c.c.my-project.internal"),
+			),
+		},
+		{
+			desc:        "image not defined",
+			imageStatus: http.StatusNotFound,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostType("e2-medium"),
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-instance"),
+				semconv.GCPGCEInstanceName("my-instance"),
+				semconv.GCPGCEInstanceHostname("my-instance.us-central1-c.c.my-project.internal"),
+			),
+		},
+		{
+			desc:        "image metadata error returns partial resource",
+			imageStatus: http.StatusForbidden,
+			imageBody:   "forbidden",
+			expectErr:   true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPComputeEngine,
+				semconv.CloudAvailabilityZone("us-central1-c"),
+				semconv.CloudRegion("us-central1"),
+				semconv.HostType("e2-medium"),
+				semconv.HostID("1472385723456792345"),
+				semconv.HostName("my-instance"),
+				semconv.GCPGCEInstanceName("my-instance"),
+				semconv.GCPGCEInstanceHostname("my-instance.us-central1-c.c.my-project.internal"),
+			),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			metadataResp := map[string]string{
+				"/computeMetadata/v1/project/project-id":    "my-project",
+				"/computeMetadata/v1/instance/id":           "1472385723456792345",
+				"/computeMetadata/v1/instance/name":         "my-instance",
+				"/computeMetadata/v1/instance/hostname":     "my-instance.us-central1-c.c.my-project.internal",
+				"/computeMetadata/v1/instance/machine-type": "projects/123456789012/machineTypes/e2-medium",
+				"/computeMetadata/v1/instance/zone":         "projects/123456789012/zones/us-central1-c",
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/computeMetadata/v1/instance/image" {
+					w.WriteHeader(tc.imageStatus)
+					_, _ = w.Write([]byte(tc.imageBody))
+					return
+				}
+				v, ok := metadataResp[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(v))
+			}))
+			defer srv.Close()
+
+			for _, env := range []string{
+				"BMS_PROJECT_ID",
+				"KUBERNETES_SERVICE_HOST",
+				"K_CONFIGURATION",
+				"FUNCTION_TARGET",
+				"CLOUD_RUN_JOB",
+				"CLOUD_RUN_WORKER_POOL",
+				"CLOUD_RUN_INSTANCE",
+				"GAE_ENV",
+				"GAE_SERVICE",
+			} {
+				t.Setenv(env, "")
+				require.NoError(t, os.Unsetenv(env))
+			}
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+			res, err := NewDetector().Detect(t.Context())
+			if tc.expectErr {
+				require.ErrorIs(t, err, resource.ErrPartialResource)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedResource, res)
+		})
+	}
+}
+
 func TestGCEDetectHostType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/computeMetadata/v1/instance/machine-type" {
@@ -1092,6 +1284,7 @@ type fakeGCPDetector struct {
 	migErr                          error
 	gceLabelsErr                    error
 	gceHostNameErr                  error
+	gceHostImageNameErr             error
 	cloudPlatformCalls              int
 	cloudPlatformCtx                context.Context
 	onProjectID                     func(context.Context) (string, error)
@@ -1120,6 +1313,7 @@ type fakeGCPDetector struct {
 	gceHostType                     string
 	gceHostID                       string
 	gceHostName                     string
+	gceHostImageName                string
 	gcpGceInstanceName              string
 	gcpGceInstanceHostname          string
 	gcpGceInstanceLabels            map[string]string
@@ -1291,6 +1485,16 @@ func (f *fakeGCPDetector) GCEHostName(_ context.Context) (string, error) {
 		return "", f.gceHostNameErr
 	}
 	return f.gceHostName, nil
+}
+
+func (f *fakeGCPDetector) GCEHostImageName(_ context.Context) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.gceHostImageNameErr != nil {
+		return "", f.gceHostImageNameErr
+	}
+	return f.gceHostImageName, nil
 }
 
 func (f *fakeGCPDetector) GCEInstanceName(_ context.Context) (string, error) {
