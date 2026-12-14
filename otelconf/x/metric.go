@@ -217,13 +217,19 @@ func otlpHTTPMetricExporter(ctx context.Context, otlpConfig *OTLPHttpMetricExpor
 		if err != nil {
 			return nil, errors.Join(newErrInvalid("endpoint parsing failed"), err)
 		}
-		opts = append(opts, otlpmetrichttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlpmetrichttp.WithInsecure())
-		}
-		if u.Path != "" {
-			opts = append(opts, otlpmetrichttp.WithURLPath(u.Path))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlpmetrichttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlpmetrichttp.WithURLPath("/v1/metrics"))
+			}
+		} else {
+			opts = append(opts, otlpmetrichttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlpmetrichttp.WithURLPath(u.Path))
+			}
 		}
 	}
 	if otlpConfig.Compression != nil {
