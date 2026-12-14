@@ -7,8 +7,11 @@
 package semconv
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -158,4 +161,39 @@ func standardizeHTTPMethod(method string) string {
 func durationToSeconds(d time.Duration) float64 {
 	// Use floating point division here for higher precision (instead of Seconds method).
 	return float64(d) / float64(time.Second)
+}
+
+// errorType is shared by the client and server so the same error has the same
+// classification. Only custom ErrorType methods are looked up through wrapped
+// errors; otherwise the concrete type keeps attribute cardinality bounded.
+func errorType(err error) attribute.KeyValue {
+	var et interface{ ErrorType() string }
+	if errors.As(err, &et) {
+		if value := et.ErrorType(); value != "" {
+			return semconvNew.ErrorTypeKey.String(value)
+		}
+	}
+
+	t := reflect.TypeOf(err)
+	if t == nil {
+		return semconvNew.ErrorTypeOther
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	var value string
+	if t.PkgPath() == "" || t.Name() == "" {
+		// t.PkgPath() == "" covers builtin and unnamed types.
+		// t.Name() == "" covers anonymous struct types that implement error,
+		// which are uncommon but possible. Fall back to t.String() for both.
+		value = t.String()
+	} else {
+		value = fmt.Sprintf("%s.%s", t.PkgPath(), t.Name())
+	}
+
+	if value == "" {
+		return semconvNew.ErrorTypeOther
+	}
+
+	return semconvNew.ErrorTypeKey.String(value)
 }

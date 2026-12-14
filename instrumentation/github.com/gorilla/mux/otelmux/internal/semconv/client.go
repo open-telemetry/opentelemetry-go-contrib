@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -401,37 +400,10 @@ func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
 	}
 }
 
-// ErrorType returns an error.type attribute for the given error. The otelhttp
-// Transport calls the underlying RoundTripper directly, so transport failures
-// arrive as *net.OpError (connection refused, timeout, etc.) rather than
-// *url.Error (which http.Client.Do adds above the Transport layer). This
-// function intentionally does not unwrap further: reporting a single concrete
-// type per failure keeps attribute cardinality bounded, as required by the
-// OTel spec (error.type SHOULD have low cardinality). Callers that need
-// finer-grained error distinctions should inspect the error themselves.
+// ErrorType returns an error.type attribute, honoring a custom ErrorType method
+// and otherwise using the concrete error type without unwrapping it.
 func (HTTPClient) ErrorType(err error) attribute.KeyValue {
-	t := reflect.TypeOf(err)
-	if t == nil {
-		return semconv.ErrorTypeOther
-	}
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	var value string
-	if t.PkgPath() == "" || t.Name() == "" {
-		// t.PkgPath() == "" covers builtin and unnamed types.
-		// t.Name() == "" covers anonymous struct types that implement error,
-		// which are uncommon but possible. Fall back to t.String() for both.
-		value = t.String()
-	} else {
-		value = fmt.Sprintf("%s.%s", t.PkgPath(), t.Name())
-	}
-
-	if value == "" {
-		return semconv.ErrorTypeOther
-	}
-
-	return semconv.ErrorTypeKey.String(value)
+	return errorType(err)
 }
 
 func (n HTTPClient) RecordMetrics(ctx context.Context, md MetricData, opts MetricOpts) {
