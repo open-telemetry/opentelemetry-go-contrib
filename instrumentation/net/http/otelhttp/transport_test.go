@@ -2561,3 +2561,183 @@ func assertMetricByName(t *testing.T, metrics []metricdata.Metrics, name string)
 	require.FailNow(t, "expected metric not found", "metric: %s", name)
 	return metricdata.Metrics{}
 }
+
+func connectionDurationPoints(t *testing.T, reader *sdkmetric.ManualReader) []metricdata.HistogramDataPoint[float64] {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "http.client.connection.duration" {
+				continue
+			}
+			assert.Equal(t, "s", m.Unit)
+			hist, ok := m.Data.(metricdata.Histogram[float64])
+			require.True(t, ok)
+			return hist.DataPoints
+		}
+	}
+	return nil
+}
+
+func TestTransportConnectionDuration(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.connection.duration")
+	t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
+
+	newServer := func(t *testing.T) (*httptest.Server, string, int) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		}))
+		t.Cleanup(ts.Close)
+		host, portStr, err := net.SplitHostPort(ts.Listener.Addr().String())
+		require.NoError(t, err)
+		port, err := strconv.Atoi(portStr)
+		require.NoError(t, err)
+		return ts, host, port
+	}
+
+	get := func(t *testing.T, client *http.Client, url string) error {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		require.NoError(t, err)
+		return resp.Body.Close()
+	}
+
+	t.Run("keep-alive reuse records one connection", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		ts, host, port := newServer(t)
+
+		base := &http.Transport{}
+		t.Cleanup(base.CloseIdleConnections)
+		client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+		for range 3 {
+			require.NoError(t, get(t, client, ts.URL))
+		}
+
+		points := connectionDurationPoints(t, reader)
+		require.Len(t, points, 1)
+		assert.Equal(t, uint64(1), points[0].Count)
+		assert.Positive(t, points[0].Sum)
+		assert.Equal(t, attribute.NewSet(
+			attribute.String("server.address", host),
+			attribute.Int("server.port", port),
+		), points[0].Attributes)
+	})
+
+	t.Run("without keep-alive every request records a connection", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		ts, _, _ := newServer(t)
+
+		base := &http.Transport{DisableKeepAlives: true}
+		client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+		for range 3 {
+			require.NoError(t, get(t, client, ts.URL))
+		}
+
+		points := connectionDurationPoints(t, reader)
+		require.Len(t, points, 1)
+		assert.Equal(t, uint64(3), points[0].Count)
+	})
+
+	t.Run("failed dial is not recorded", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		addr := ln.Addr().String()
+		require.NoError(t, ln.Close())
+
+		base := &http.Transport{}
+		client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+		require.Error(t, get(t, client, "http://"+addr))
+
+		assert.Empty(t, connectionDurationPoints(t, reader))
+	})
+
+	t.Run("user client trace still runs", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		ts, _, _ := newServer(t)
+
+		var connectDone, ctxTraceConnectDone atomic.Int32
+		base := &http.Transport{}
+		t.Cleanup(base.CloseIdleConnections)
+		client := &http.Client{Transport: NewTransport(
+			base,
+			WithMeterProvider(mp),
+			WithClientTrace(func(context.Context) *httptrace.ClientTrace {
+				return &httptrace.ClientTrace{
+					ConnectDone: func(string, string, error) { connectDone.Add(1) },
+				}
+			}),
+		)}
+
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			ConnectDone: func(string, string, error) { ctxTraceConnectDone.Add(1) },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+
+		assert.Equal(t, int32(1), connectDone.Load())
+		assert.Equal(t, int32(1), ctxTraceConnectDone.Load())
+		points := connectionDurationPoints(t, reader)
+		require.Len(t, points, 1)
+		assert.Equal(t, uint64(1), points[0].Count)
+	})
+
+	t.Run("url.scheme opt-in attribute", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "url.scheme")
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		ts, _, _ := newServer(t)
+
+		base := &http.Transport{}
+		t.Cleanup(base.CloseIdleConnections)
+		client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+		require.NoError(t, get(t, client, ts.URL))
+
+		points := connectionDurationPoints(t, reader)
+		require.Len(t, points, 1)
+		v, ok := points[0].Attributes.Value("url.scheme")
+		require.True(t, ok)
+		assert.Equal(t, "http", v.AsString())
+	})
+}
+
+func TestTransportConnectionDurationDisabled(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.active_requests")
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	base := &http.Transport{}
+	defer base.CloseIdleConnections()
+	var connectStarts atomic.Int32
+	client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		ConnectStart: func(string, string) { connectStarts.Add(1) },
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	assert.Equal(t, int32(1), connectStarts.Load())
+	assert.Empty(t, connectionDurationPoints(t, reader))
+}

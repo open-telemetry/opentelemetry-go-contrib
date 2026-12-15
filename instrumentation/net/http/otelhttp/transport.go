@@ -37,6 +37,7 @@ type transport struct {
 	semconv               semconv.HTTPClient
 	recordActiveRequests  bool
 	recordRequestBodySize bool
+	recordConnDuration    bool
 }
 
 var _ http.RoundTripper = &transport{}
@@ -62,9 +63,17 @@ var _ http.RoundTripper = &transport{}
 //
 //	http.client.active_requests    {request}  Number of active HTTP requests.
 //	http.client.request.body.size  {By}       Size of HTTP client request bodies.
+//	http.client.connection.duration  s        Time to establish outbound connections.
 //
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns.
+//
+// http.client.connection.duration is measured with [httptrace.ClientTrace]
+// hooks, so it only sees connections dialed by an [http.Transport] (or any
+// base that honors client traces). It covers the time from the start to the
+// end of a successful network connect, not the TLS handshake, and failed
+// dials are not recorded. http.client.open_connections is not produced,
+// because net/http does not report when a connection is closed.
 //
 // The following opt-in metric attributes are recorded when listed,
 // comma-separated, in the OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment
@@ -114,7 +123,10 @@ func (t *transport) applyConfig(c *config) {
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
 		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
 		RecordURLScheme:       x.OptInMetricAttributes.Enabled("url.scheme"),
+
+		RecordConnectionDuration: x.OptInMetrics.Enabled(connectionDurationMetric),
 	})
+	t.recordConnDuration = x.OptInMetrics.Enabled(connectionDurationMetric)
 	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
 }
@@ -270,6 +282,35 @@ func (b *trackedRequestBody) Close() error {
 	return b.body.Close()
 }
 
+const connectionDurationMetric = "http.client.connection.duration"
+
+// connectionTrace returns a client trace that records the duration of every
+// successful connect made for req. A request can dial several addresses at
+// once, so start times are kept per network and address.
+func (t *transport) connectionTrace(ctx context.Context, req *http.Request) *httptrace.ClientTrace {
+	var (
+		mu     sync.Mutex
+		starts = make(map[string]time.Time)
+	)
+	return &httptrace.ClientTrace{
+		ConnectStart: func(network, addr string) {
+			mu.Lock()
+			starts[network+"/"+addr] = time.Now()
+			mu.Unlock()
+		},
+		ConnectDone: func(network, addr string, err error) {
+			mu.Lock()
+			start, ok := starts[network+"/"+addr]
+			delete(starts, network+"/"+addr)
+			mu.Unlock()
+			if err != nil || !ok {
+				return
+			}
+			t.semconv.RecordConnectionDuration(ctx, req, time.Since(start))
+		},
+	}
+}
+
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	requestStartTime := time.Now()
 	for _, f := range t.filters {
@@ -293,6 +334,12 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	if t.clientTrace != nil {
 		ctx = httptrace.WithClientTrace(ctx, t.clientTrace(ctx))
+	}
+
+	if t.recordConnDuration {
+		// WithClientTrace chains with any trace already in ctx, so the user's
+		// trace keeps receiving its events.
+		ctx = httptrace.WithClientTrace(ctx, t.connectionTrace(ctx, r))
 	}
 
 	labeler, found := ClientLabelerFromContext(ctx)

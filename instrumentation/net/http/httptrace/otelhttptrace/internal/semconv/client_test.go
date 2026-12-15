@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -962,6 +963,117 @@ func TestHTTPClient_AddActiveRequests(t *testing.T) {
 			},
 		},
 	}, got, metricdatatest.IgnoreTimestamp())
+}
+
+func TestHTTPClient_RecordConnectionDuration(t *testing.T) {
+	tests := []struct {
+		name            string
+		url             string
+		host            string
+		recordURLScheme bool
+		want            []attribute.KeyValue
+	}{
+		{
+			name: "default https port",
+			url:  "https://example.com/path",
+			want: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 443),
+			},
+		},
+		{
+			name: "default http port",
+			url:  "http://example.com/path",
+			want: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 80),
+			},
+		},
+		{
+			name: "explicit port",
+			url:  "http://example.com:8080/path",
+			want: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 8080),
+			},
+		},
+		{
+			name: "host header overrides url host",
+			url:  "http://127.0.0.1:8080/path",
+			host: "example.com:9090",
+			want: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 9090),
+			},
+		},
+		{
+			name:            "url scheme opt-in",
+			url:             "https://example.com/path",
+			recordURLScheme: true,
+			want: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 443),
+				attribute.String("url.scheme", "https"),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			client := NewHTTPClient(mp.Meter("test"), HTTPClientOptions{
+				RecordConnectionDuration: true,
+				RecordURLScheme:          tt.recordURLScheme,
+			})
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tt.url, http.NoBody)
+			require.NoError(t, err)
+			if tt.host != "" {
+				req.Host = tt.host
+			}
+			client.RecordConnectionDuration(t.Context(), req, 250*time.Millisecond)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			require.Len(t, rm.ScopeMetrics, 1)
+
+			var got metricdata.Metrics
+			for _, m := range rm.ScopeMetrics[0].Metrics {
+				if m.Name == "http.client.connection.duration" {
+					got = m
+				}
+			}
+			require.Equal(t, "s", got.Unit)
+			hist, ok := got.Data.(metricdata.Histogram[float64])
+			require.True(t, ok)
+			require.Len(t, hist.DataPoints, 1)
+			dp := hist.DataPoints[0]
+			assert.ElementsMatch(t, tt.want, dp.Attributes.ToSlice())
+			assert.Equal(t, uint64(1), dp.Count)
+			assert.InDelta(t, 0.25, dp.Sum, 1e-9)
+		})
+	}
+}
+
+func TestHTTPClient_RecordConnectionDurationDisabled(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	client := NewHTTPClient(mp.Meter("test"), HTTPClientOptions{})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody)
+	require.NoError(t, err)
+	assert.NotPanics(t, func() {
+		client.RecordConnectionDuration(t.Context(), req, time.Second)
+	})
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			assert.NotEqual(t, "http.client.connection.duration", m.Name)
+		}
+	}
 }
 
 func TestHTTPClient_ErrorType(t *testing.T) {
