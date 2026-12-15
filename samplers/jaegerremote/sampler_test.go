@@ -499,6 +499,80 @@ func TestAttributes(t *testing.T) {
 	})
 }
 
+// TestAttributesNotShared verifies that a sampling result never shares its
+// attributes with the sampler that produced it: a caller that modifies the
+// returned attributes in place must not affect any other result.
+func TestAttributesNotShared(t *testing.T) {
+	t.Parallel()
+
+	probabilistic := []attribute.KeyValue{attribute.String(samplerTypeKey, samplerTypeValueProbabilistic), attribute.Float64(samplerParamKey, testDefaultSamplingProbability)}
+	rateLimiting := []attribute.KeyValue{attribute.String(samplerTypeKey, samplerTypeValueRateLimiting), attribute.Float64(samplerParamKey, 1e9)}
+	params := makeSamplingParameters(testMaxID-20, testOperationName)
+
+	for _, tc := range []struct {
+		name     string
+		sampler  trace.Sampler
+		expected []attribute.KeyValue
+	}{
+		{
+			name:     "probabilistic",
+			sampler:  newProbabilisticSampler(testDefaultSamplingProbability, false, false),
+			expected: probabilistic,
+		},
+		{
+			name:     "probabilistic with probability sampling",
+			sampler:  newProbabilisticSampler(testDefaultSamplingProbability, false, true),
+			expected: probabilistic,
+		},
+		{
+			name:     "ratelimiting",
+			sampler:  newRateLimitingSampler(1e9, false),
+			expected: rateLimiting,
+		},
+		{
+			name:     "guaranteed throughput",
+			sampler:  newGuaranteedThroughputProbabilisticSampler(1e9, testDefaultSamplingProbability, false, false),
+			expected: probabilistic,
+		},
+		{
+			name: "per operation",
+			sampler: newPerOperationSampler(perOperationSamplerParams{
+				MaxOperations: testDefaultMaxOperations,
+				Strategies: &jaeger_api_v2.PerOperationSamplingStrategies{
+					DefaultSamplingProbability:       testDefaultSamplingProbability,
+					DefaultLowerBoundTracesPerSecond: 1.0,
+					PerOperationStrategies: []*jaeger_api_v2.OperationSamplingStrategy{
+						{
+							Operation:             testOperationName,
+							ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: testDefaultSamplingProbability},
+						},
+					},
+				},
+			}, false, false),
+			expected: probabilistic,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			first := tc.sampler.ShouldSample(params)
+			require.Equal(t, trace.RecordAndSample, first.Decision)
+			require.Equal(t, tc.expected, first.Attributes)
+
+			second := tc.sampler.ShouldSample(params)
+			require.Equal(t, trace.RecordAndSample, second.Decision)
+			require.Equal(t, tc.expected, second.Attributes)
+
+			for i := range first.Attributes {
+				first.Attributes[i] = attribute.String("corrupted", "true")
+			}
+
+			assert.Equal(t, tc.expected, second.Attributes)
+			assert.Equal(t, tc.expected, tc.sampler.ShouldSample(params).Attributes)
+		})
+	}
+}
+
 const (
 	// Randomness values just at and below a 50% sampler's threshold.
 	testSampledRandomness = uint64(1) << 55
