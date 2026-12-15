@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestPropagator(t *testing.T) {
@@ -173,6 +176,33 @@ func TestPropagator(t *testing.T) {
 			gotFields := got.Fields()
 			slices.Sort(gotFields)
 			assert.Equal(t, tt.want, gotFields)
+		})
+	}
+}
+
+func TestPropagatorExtractOrder(t *testing.T) {
+	// The last matching propagator supplies the parent span. A duplicate
+	// in composite_list must not move the first propagator to the end.
+	headers := propagation.MapCarrier{
+		"traceparent": "00-11111111111111111111111111111111-1111111111111111-00",
+		"b3":          "22222222222222222222222222222222-2222222222222222-1",
+	}
+	for _, tt := range []struct {
+		first TextMapPropagator
+		list  string
+		want  string
+	}{
+		{TextMapPropagator{Tracecontext: TraceContextPropagator{}}, "b3,tracecontext", "2222222222222222"},
+		{TextMapPropagator{B3: B3Propagator{}}, "tracecontext,b3", "1111111111111111"},
+	} {
+		t.Run(tt.list, func(t *testing.T) {
+			p, err := newPropagator(&Propagator{
+				Composite:     []TextMapPropagator{tt.first},
+				CompositeList: &tt.list,
+			})
+			require.NoError(t, err)
+			sc := trace.SpanContextFromContext(p.Extract(t.Context(), headers))
+			assert.Equal(t, tt.want, sc.SpanID().String())
 		})
 	}
 }
