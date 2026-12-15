@@ -111,7 +111,10 @@ func (d *ResourceDetector) fetchMetadata(ctx context.Context) (*metadataResponse
 		return nil, onUpCloud, fmt.Errorf("metadata request returned status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxResponseSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
+	if len(body) > maxResponseSize {
+		return nil, true, fmt.Errorf("UpCloud metadata response exceeds %d bytes", maxResponseSize)
+	}
 	if err != nil {
 		return nil, true, err
 	}

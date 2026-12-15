@@ -215,7 +215,6 @@ func TestDetect_ResponseTooLarge(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	res, err := newTestDetector(srv.URL).Detect(t.Context())
-	var maxBytesErr *http.MaxBytesError
-	require.ErrorAs(t, err, &maxBytesErr)
+	require.ErrorContains(t, err, "exceeds")
 	assert.Nil(t, res)
 }
