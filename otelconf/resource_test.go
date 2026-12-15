@@ -60,6 +60,20 @@ func TestNewResource(t *testing.T) {
 			wantAttrs:     []attribute.KeyValue{semconv.ServiceName("service-a")},
 		},
 		{
+			name: "resource-with-array-attributes",
+			config: &Resource{
+				Attributes: []AttributeNameValue{
+					{Name: "str-arr", Value: []any{"a", "b"}},
+					{Name: "int-arr", Value: []any{1, 2}},
+				},
+			},
+			wantSchemaURL: "",
+			wantAttrs: []attribute.KeyValue{
+				attribute.StringSlice("str-arr", []string{"a", "b"}),
+				attribute.Int64Slice("int-arr", []int64{1, 2}),
+			},
+		},
+		{
 			name: "resource-with-additional-attributes-and-schema",
 			config: &Resource{
 				Attributes: []AttributeNameValue{
