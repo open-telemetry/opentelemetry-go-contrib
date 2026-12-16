@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambdacontext"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -49,7 +50,7 @@ func newInstrumentor(opts ...Option) instrumentor {
 }
 
 // Logic to start OTel Tracing.
-func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (context.Context, trace.Span) {
+func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (context.Context, *handlerSpan) {
 	// Add trace id to context
 	mc := i.configuration.EventToCarrier(eventJSON)
 	ctx = i.configuration.Propagator.Extract(ctx, mc)
@@ -85,16 +86,29 @@ func (i *instrumentor) tracingBegin(ctx context.Context, eventJSON []byte) (cont
 
 	ctx, span = i.tracer.Start(ctx, spanName, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attributes...))
 
-	return ctx, span
+	// Wrapping the span is intentional. The handler gets the wrapper through
+	// the context so we can tell whether the application classified the
+	// outcome itself, and keep that classification when the handler returns
+	// an error. As a result trace.SpanFromContext in the handler no longer
+	// returns the SDK span type.
+	hs := &handlerSpan{Span: span}
+	ctx = trace.ContextWithSpan(ctx, hs)
+
+	return ctx, hs
 }
 
 // Logic to wrap up OTel Tracing.
-func (i *instrumentor) tracingEnd(ctx context.Context, span trace.Span) {
+func (i *instrumentor) tracingEnd(ctx context.Context, span *handlerSpan, err error) {
+	if err != nil && !span.classifiedByApplication() {
+		// These calls go through the wrapper. That is harmless here: they
+		// only refresh the cached state and forward to the underlying span.
+		span.SetAttributes(semconv.ErrorType(err))
+		span.SetStatus(codes.Error, err.Error())
+	}
 	span.End()
 
 	// force flush any tracing data since lambda may freeze
-	err := i.configuration.Flusher.ForceFlush(ctx)
-	if err != nil {
-		errorLogger.Println("failed to force a flush, lambda may freeze before instrumentation exported: ", err)
+	if flushErr := i.configuration.Flusher.ForceFlush(ctx); flushErr != nil {
+		errorLogger.Println("failed to force a flush, lambda may freeze before instrumentation exported: ", flushErr)
 	}
 }
