@@ -113,7 +113,7 @@ func WithoutHeaders() ClientTraceOption {
 func WithInsecureHeaders() ClientTraceOption {
 	return clientTraceOptionFunc(func(ct *clientTracer) {
 		ct.addHeaders = true
-		ct.redactedHeaders = nil
+		ct.redactedHeaders = map[string]struct{}{}
 	})
 }
 
