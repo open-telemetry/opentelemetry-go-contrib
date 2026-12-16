@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
@@ -176,12 +177,16 @@ func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...Configurat
 
 	tp, tpShutdown, err := tracerProvider(o, r)
 	if err != nil {
-		return noopSDK, errors.Join(err, mpShutdown(o.ctx))
+		ctx, cancel := cleanupContext(o.ctx)
+		defer cancel()
+		return noopSDK, errors.Join(err, mpShutdown(ctx))
 	}
 
 	lp, lpShutdown, err := loggerProvider(o, r)
 	if err != nil {
-		return noopSDK, errors.Join(err, tpShutdown(o.ctx), mpShutdown(o.ctx))
+		ctx, cancel := cleanupContext(o.ctx)
+		defer cancel()
+		return noopSDK, errors.Join(err, tpShutdown(ctx), mpShutdown(ctx))
 	}
 
 	setLogger(diagnosticLogger)
@@ -198,6 +203,11 @@ func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...Configurat
 	}
 
 	return sdk, nil
+}
+
+// Initialization may already be canceled, but rollback still needs time to release resources.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
 
 // ConfigurationOption configures options for providers.

@@ -62,8 +62,12 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	}
 
 	if len(errs) > 0 {
-		for _, r := range readers {
-			errs = append(errs, r.Shutdown(cfg.ctx))
+		if len(readers) > 0 {
+			ctx, cancel := cleanupContext(cfg.ctx)
+			defer cancel()
+			for _, r := range readers {
+				errs = append(errs, r.Shutdown(ctx))
+			}
 		}
 		return noop.NewMeterProvider(), noopShutdown, errors.Join(errs...)
 	}

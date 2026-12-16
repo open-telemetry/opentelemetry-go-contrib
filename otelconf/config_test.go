@@ -2831,18 +2831,23 @@ func TestYAMLMappingToMap(t *testing.T) {
 
 type shutdownSpanProcessor struct {
 	sdktrace.SpanProcessor
-	stopped bool
+	stopped     bool
+	hasDeadline bool
 }
 
-func (p *shutdownSpanProcessor) Shutdown(context.Context) error {
+func (p *shutdownSpanProcessor) Shutdown(ctx context.Context) error {
 	p.stopped = true
+	_, p.hasDeadline = ctx.Deadline()
 	return nil
 }
 
 func TestCreateSDKShutsDownProvidersOnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	reader := sdkmetric.NewManualReader()
 	processor := &shutdownSpanProcessor{}
 	sdk, err := CreateSDK(
+		WithContext(ctx),
 		WithMeterProviderOptions(sdkmetric.WithReader(reader)),
 		WithTracerProviderOptions(sdktrace.WithSpanProcessor(processor)),
 		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
@@ -2854,5 +2859,19 @@ func TestCreateSDKShutsDownProvidersOnError(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported log processor")
 	assert.ErrorIs(t, reader.Shutdown(t.Context()), sdkmetric.ErrReaderShutdown)
 	assert.True(t, processor.stopped)
+	assert.True(t, processor.hasDeadline)
 	assert.NoError(t, sdk.Shutdown(t.Context()))
+}
+
+func TestCreateSDKShutsDownMeterProviderOnError(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	_, err := CreateSDK(
+		WithMeterProviderOptions(sdkmetric.WithReader(reader)),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider:  &MeterProvider{},
+			TracerProvider: &TracerProvider{Sampler: &Sampler{}},
+		}),
+	)
+	require.ErrorIs(t, err, errInvalidSamplerConfiguration)
+	assert.ErrorIs(t, reader.Shutdown(t.Context()), sdkmetric.ErrReaderShutdown)
 }
