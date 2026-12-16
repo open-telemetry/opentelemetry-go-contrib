@@ -2741,3 +2741,54 @@ func TestTransportConnectionDurationDisabled(t *testing.T) {
 	assert.Equal(t, int32(1), connectStarts.Load())
 	assert.Empty(t, connectionDurationPoints(t, reader))
 }
+
+func TestTransportConnectionTraceInterleaved(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.connection.duration")
+	t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	tr, ok := NewTransport(http.DefaultTransport, WithMeterProvider(mp)).(*transport)
+	require.True(t, ok)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:8080/", http.NoBody)
+	require.NoError(t, err)
+	ct := tr.connectionTrace(t.Context(), req)
+
+	// Dual-stack style race: three attempts overlap. The first one is slow
+	// and succeeds, the second one fails, the third one is fast and succeeds.
+	const slow = 50 * time.Millisecond
+	ct.ConnectStart("tcp", "[::1]:8080")
+	ct.ConnectStart("tcp", "127.0.0.1:8080")
+	ct.ConnectStart("tcp", "10.0.0.1:8080")
+	ct.ConnectDone("tcp", "127.0.0.1:8080", errors.New("refused"))
+	ct.ConnectDone("tcp", "10.0.0.1:8080", nil)
+	time.Sleep(slow)
+	ct.ConnectDone("tcp", "[::1]:8080", nil)
+
+	// The request is reused or changed after RoundTrip returns while a late
+	// dial finishes; the recorded attributes must not follow it.
+	ct.ConnectStart("tcp", "10.0.0.2:8080")
+	req.URL.Host = "changed.example:9999"
+	req.Host = "changed.example:9999"
+	ct.ConnectDone("tcp", "10.0.0.2:8080", nil)
+
+	// A done event without a matching start, and a repeated done, are ignored.
+	ct.ConnectDone("tcp", "192.0.2.1:8080", nil)
+	ct.ConnectDone("tcp", "[::1]:8080", nil)
+
+	points := connectionDurationPoints(t, reader)
+	require.Len(t, points, 1)
+	// Only the three successful attempts count; the failed one does not.
+	assert.Equal(t, uint64(3), points[0].Count)
+	// The slow attempt is not shortened by the fast ones, and the fast ones
+	// are not stretched by the slow one.
+	assert.GreaterOrEqual(t, points[0].Sum, slow.Seconds())
+	fastest, ok := points[0].Min.Value()
+	require.True(t, ok)
+	assert.Less(t, fastest, slow.Seconds()/2)
+	assert.Equal(t, attribute.NewSet(
+		attribute.String("server.address", "example.com"),
+		attribute.Int("server.port", 8080),
+	), points[0].Attributes)
+}

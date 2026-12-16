@@ -287,7 +287,16 @@ const connectionDurationMetric = "http.client.connection.duration"
 // connectionTrace returns a client trace that records the duration of every
 // successful connect made for req. A request can dial several addresses at
 // once, so start times are kept per network and address.
+//
+// ConnectDone can run after RoundTrip has returned, for example when the
+// request is canceled while a dial is still in flight, so the attributes are
+// taken from a private snapshot of req and not from req itself.
 func (t *transport) connectionTrace(ctx context.Context, req *http.Request) *httptrace.ClientTrace {
+	snap := &http.Request{Method: req.Method, Host: req.Host, TLS: req.TLS}
+	if req.URL != nil {
+		u := *req.URL
+		snap.URL = &u
+	}
 	var (
 		mu     sync.Mutex
 		starts = make(map[string]time.Time)
@@ -306,7 +315,7 @@ func (t *transport) connectionTrace(ctx context.Context, req *http.Request) *htt
 			if err != nil || !ok {
 				return
 			}
-			t.semconv.RecordConnectionDuration(ctx, req, time.Since(start))
+			t.semconv.RecordConnectionDuration(ctx, snap, time.Since(start))
 		},
 	}
 }
