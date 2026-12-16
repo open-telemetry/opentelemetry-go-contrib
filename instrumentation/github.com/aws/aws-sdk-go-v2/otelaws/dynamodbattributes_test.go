@@ -12,6 +12,7 @@ import (
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 func TestDynamodbTagsBatchGetItemInput(t *testing.T) {
@@ -394,6 +395,191 @@ func TestDynamodbTagsBatchTableNamesAreSorted(t *testing.T) {
 				attributes := DynamoDBAttributeBuilder(t.Context(), input, middleware.InitializeOutput{})
 				assert.Contains(t, attributes, want)
 			}
+		})
+	}
+}
+
+func TestDynamodbNilTableName(t *testing.T) {
+	tests := []struct {
+		name      string
+		params    any
+		operation string
+	}{
+		{name: "GetItem", params: &dynamodb.GetItemInput{}, operation: "GetItem"},
+		{name: "CreateTable", params: &dynamodb.CreateTableInput{}, operation: "CreateTable"},
+		{name: "DeleteItem", params: &dynamodb.DeleteItemInput{}, operation: "DeleteItem"},
+		{name: "DeleteTable", params: &dynamodb.DeleteTableInput{}, operation: "DeleteTable"},
+		{name: "DescribeTable", params: &dynamodb.DescribeTableInput{}, operation: "DescribeTable"},
+		{name: "PutItem", params: &dynamodb.PutItemInput{}, operation: "PutItem"},
+		{name: "Query", params: &dynamodb.QueryInput{}, operation: "Query"},
+		{name: "Scan", params: &dynamodb.ScanInput{}, operation: "Scan"},
+		{name: "UpdateItem", params: &dynamodb.UpdateItemInput{}, operation: "UpdateItem"},
+		{name: "UpdateTable", params: &dynamodb.UpdateTableInput{}, operation: "UpdateTable"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := DynamoDBAttributeBuilder(
+				t.Context(),
+				middleware.InitializeInput{Parameters: tt.params},
+				middleware.InitializeOutput{},
+			)
+
+			assert.Equal(t, []attribute.KeyValue{
+				semconv.DBSystemNameAWSDynamoDB,
+				semconv.DBOperationName(tt.operation),
+			}, attrs)
+		})
+	}
+}
+
+func TestDynamodbPartialProvisionedThroughput(t *testing.T) {
+	tests := []struct {
+		name      string
+		params    any
+		wantAttrs []attribute.KeyValue
+		omitKeys  []attribute.Key
+	}{
+		{
+			name: "CreateTable/read_only",
+			params: &dynamodb.CreateTableInput{
+				TableName: aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{
+					ReadCapacityUnits: aws.Int64(10),
+				},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("CreateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+				semconv.AWSDynamoDBProvisionedReadCapacity(10),
+			},
+			omitKeys: []attribute.Key{semconv.AWSDynamoDBProvisionedWriteCapacityKey},
+		},
+		{
+			name: "CreateTable/write_only",
+			params: &dynamodb.CreateTableInput{
+				TableName: aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{
+					WriteCapacityUnits: aws.Int64(20),
+				},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("CreateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+				semconv.AWSDynamoDBProvisionedWriteCapacity(20),
+			},
+			omitKeys: []attribute.Key{semconv.AWSDynamoDBProvisionedReadCapacityKey},
+		},
+		{
+			name: "CreateTable/both_nil",
+			params: &dynamodb.CreateTableInput{
+				TableName:             aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("CreateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+			},
+			omitKeys: []attribute.Key{
+				semconv.AWSDynamoDBProvisionedReadCapacityKey,
+				semconv.AWSDynamoDBProvisionedWriteCapacityKey,
+			},
+		},
+		{
+			name: "UpdateTable/read_only",
+			params: &dynamodb.UpdateTableInput{
+				TableName: aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{
+					ReadCapacityUnits: aws.Int64(15),
+				},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("UpdateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+				semconv.AWSDynamoDBProvisionedReadCapacity(15),
+			},
+			omitKeys: []attribute.Key{semconv.AWSDynamoDBProvisionedWriteCapacityKey},
+		},
+		{
+			name: "UpdateTable/write_only",
+			params: &dynamodb.UpdateTableInput{
+				TableName: aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{
+					WriteCapacityUnits: aws.Int64(25),
+				},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("UpdateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+				semconv.AWSDynamoDBProvisionedWriteCapacity(25),
+			},
+			omitKeys: []attribute.Key{semconv.AWSDynamoDBProvisionedReadCapacityKey},
+		},
+		{
+			name: "UpdateTable/both_nil",
+			params: &dynamodb.UpdateTableInput{
+				TableName:             aws.String("table1"),
+				ProvisionedThroughput: &dtypes.ProvisionedThroughput{},
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.DBOperationName("UpdateTable"),
+				semconv.AWSDynamoDBTableNames("table1"),
+			},
+			omitKeys: []attribute.Key{
+				semconv.AWSDynamoDBProvisionedReadCapacityKey,
+				semconv.AWSDynamoDBProvisionedWriteCapacityKey,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := DynamoDBAttributeBuilder(
+				t.Context(),
+				middleware.InitializeInput{Parameters: tt.params},
+				middleware.InitializeOutput{},
+			)
+
+			for _, want := range tt.wantAttrs {
+				assert.Contains(t, attrs, want)
+			}
+			for _, kv := range attrs {
+				assert.NotContains(t, tt.omitKeys, kv.Key)
+			}
+		})
+	}
+}
+
+func TestDynamodbNilParameters(t *testing.T) {
+	tests := []struct {
+		name   string
+		params any
+	}{
+		{name: "Nil", params: nil},
+		{name: "GetItemInput", params: (*dynamodb.GetItemInput)(nil)},
+		{name: "BatchGetItemInput", params: (*dynamodb.BatchGetItemInput)(nil)},
+		{name: "BatchWriteItemInput", params: (*dynamodb.BatchWriteItemInput)(nil)},
+		{name: "CreateTableInput", params: (*dynamodb.CreateTableInput)(nil)},
+		{name: "DeleteItemInput", params: (*dynamodb.DeleteItemInput)(nil)},
+		{name: "DeleteTableInput", params: (*dynamodb.DeleteTableInput)(nil)},
+		{name: "DescribeTableInput", params: (*dynamodb.DescribeTableInput)(nil)},
+		{name: "ListTablesInput", params: (*dynamodb.ListTablesInput)(nil)},
+		{name: "PutItemInput", params: (*dynamodb.PutItemInput)(nil)},
+		{name: "QueryInput", params: (*dynamodb.QueryInput)(nil)},
+		{name: "ScanInput", params: (*dynamodb.ScanInput)(nil)},
+		{name: "UpdateItemInput", params: (*dynamodb.UpdateItemInput)(nil)},
+		{name: "UpdateTableInput", params: (*dynamodb.UpdateTableInput)(nil)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := DynamoDBAttributeBuilder(
+				t.Context(),
+				middleware.InitializeInput{Parameters: tt.params},
+				middleware.InitializeOutput{},
+			)
+
+			assert.Equal(t, []attribute.KeyValue{semconv.DBSystemNameAWSDynamoDB}, attrs)
 		})
 	}
 }

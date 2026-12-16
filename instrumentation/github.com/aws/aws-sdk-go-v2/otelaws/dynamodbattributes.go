@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go/middleware"
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -19,9 +21,18 @@ import (
 func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, _ middleware.InitializeOutput) []attribute.KeyValue {
 	dynamodbAttributes := []attribute.KeyValue{semconv.DBSystemNameAWSDynamoDB}
 
+	if in.Parameters == nil {
+		return dynamodbAttributes
+	}
+
+	// Guard against typed nil pointers (e.g., (*dynamodb.GetItemInput)(nil)).
+	if rv := reflect.ValueOf(in.Parameters); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return dynamodbAttributes
+	}
+
 	switch v := in.Parameters.(type) {
 	case *dynamodb.GetItemInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("GetItem"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "GetItem")
 
 		if v.ConsistentRead != nil {
 			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBConsistentRead(*v.ConsistentRead))
@@ -44,7 +55,7 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(tableNames...), semconv.DBOperationName("BatchWriteItem"))
 
 	case *dynamodb.CreateTableInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("CreateTable"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "CreateTable")
 
 		if v.GlobalSecondaryIndexes != nil {
 			idx := make([]string, 0, len(v.GlobalSecondaryIndexes))
@@ -64,21 +75,16 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBLocalSecondaryIndexes(idx...))
 		}
 
-		if v.ProvisionedThroughput != nil {
-			read := float64(*v.ProvisionedThroughput.ReadCapacityUnits)
-			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBProvisionedReadCapacity(read))
-			write := float64(*v.ProvisionedThroughput.WriteCapacityUnits)
-			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBProvisionedWriteCapacity(write))
-		}
+		dynamodbAttributes = appendProvisionedThroughput(dynamodbAttributes, v.ProvisionedThroughput)
 
 	case *dynamodb.DeleteItemInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("DeleteItem"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "DeleteItem")
 
 	case *dynamodb.DeleteTableInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("DeleteTable"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "DeleteTable")
 
 	case *dynamodb.DescribeTableInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("DescribeTable"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "DescribeTable")
 
 	case *dynamodb.ListTablesInput:
 		dynamodbAttributes = append(dynamodbAttributes, semconv.DBOperationName("ListTables"))
@@ -91,10 +97,10 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 		}
 
 	case *dynamodb.PutItemInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("PutItem"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "PutItem")
 
 	case *dynamodb.QueryInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("Query"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "Query")
 
 		if v.ConsistentRead != nil {
 			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBConsistentRead(*v.ConsistentRead))
@@ -121,7 +127,7 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 		}
 
 	case *dynamodb.ScanInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("Scan"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "Scan")
 
 		if v.ConsistentRead != nil {
 			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBConsistentRead(*v.ConsistentRead))
@@ -152,10 +158,10 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 		}
 
 	case *dynamodb.UpdateItemInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("UpdateItem"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "UpdateItem")
 
 	case *dynamodb.UpdateTableInput:
-		dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBTableNames(*v.TableName), semconv.DBOperationName("UpdateTable"))
+		dynamodbAttributes = appendDynamoDBOperation(dynamodbAttributes, v.TableName, "UpdateTable")
 
 		if v.AttributeDefinitions != nil {
 			def := make([]string, 0, len(v.AttributeDefinitions))
@@ -175,13 +181,28 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBGlobalSecondaryIndexUpdates(idx...))
 		}
 
-		if v.ProvisionedThroughput != nil {
-			read := float64(*v.ProvisionedThroughput.ReadCapacityUnits)
-			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBProvisionedReadCapacity(read))
-			write := float64(*v.ProvisionedThroughput.WriteCapacityUnits)
-			dynamodbAttributes = append(dynamodbAttributes, semconv.AWSDynamoDBProvisionedWriteCapacity(write))
-		}
+		dynamodbAttributes = appendProvisionedThroughput(dynamodbAttributes, v.ProvisionedThroughput)
 	}
 
 	return dynamodbAttributes
+}
+
+func appendDynamoDBOperation(attrs []attribute.KeyValue, tableName *string, operation string) []attribute.KeyValue {
+	if tableName != nil {
+		attrs = append(attrs, semconv.AWSDynamoDBTableNames(*tableName))
+	}
+	return append(attrs, semconv.DBOperationName(operation))
+}
+
+func appendProvisionedThroughput(attrs []attribute.KeyValue, pt *dtypes.ProvisionedThroughput) []attribute.KeyValue {
+	if pt == nil {
+		return attrs
+	}
+	if pt.ReadCapacityUnits != nil {
+		attrs = append(attrs, semconv.AWSDynamoDBProvisionedReadCapacity(float64(*pt.ReadCapacityUnits)))
+	}
+	if pt.WriteCapacityUnits != nil {
+		attrs = append(attrs, semconv.AWSDynamoDBProvisionedWriteCapacity(float64(*pt.WriteCapacityUnits)))
+	}
+	return attrs
 }
