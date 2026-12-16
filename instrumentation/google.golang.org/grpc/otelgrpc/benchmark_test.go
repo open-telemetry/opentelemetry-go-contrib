@@ -13,12 +13,13 @@ import (
 	pb "google.golang.org/grpc/interop/grpc_testing"
 	"google.golang.org/grpc/test/bufconn"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/internal/test"
 )
 
 const bufSize = 2048
 
-func benchmark(b *testing.B, cOpt []grpc.DialOption, sOpt []grpc.ServerOption) {
+func benchmark(b *testing.B, cOpt []grpc.DialOption, sOpt []grpc.ServerOption) { //nolint:unparam // No benchmark sets sOpt yet; kept for server benchmarks.
 	l := bufconn.Listen(bufSize)
 	defer l.Close()
 
@@ -63,4 +64,27 @@ func benchmark(b *testing.B, cOpt []grpc.DialOption, sOpt []grpc.ServerOption) {
 
 func BenchmarkNoInstrumentation(b *testing.B) {
 	benchmark(b, nil, nil)
+}
+
+func BenchmarkNewClientHandler(b *testing.B) {
+	benchmark(b, []grpc.DialOption{grpc.WithStatsHandler(otelgrpc.NewClientHandler())}, nil)
+}
+
+func BenchmarkNewClientOptions(b *testing.B) {
+	benchmark(b, otelgrpc.NewClientOptions(), nil)
+}
+
+// BenchmarkNewClientOptionsChained measures NewClientOptions with a user's
+// own interceptors chained after it.
+func BenchmarkNewClientOptionsChained(b *testing.B) {
+	unary := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+	stream := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		return streamer(ctx, desc, cc, method, opts...)
+	}
+	benchmark(b, append(otelgrpc.NewClientOptions(),
+		grpc.WithChainUnaryInterceptor(unary),
+		grpc.WithChainStreamInterceptor(stream),
+	), nil)
 }
