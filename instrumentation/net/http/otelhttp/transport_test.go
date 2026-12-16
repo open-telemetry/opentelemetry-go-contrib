@@ -2744,7 +2744,7 @@ func TestTransportConnectionDurationDisabled(t *testing.T) {
 
 func TestTransportConnectionTraceInterleaved(t *testing.T) {
 	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.connection.duration")
-	t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "")
+	t.Setenv("OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN", "url.scheme")
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -2769,6 +2769,7 @@ func TestTransportConnectionTraceInterleaved(t *testing.T) {
 	// The request is reused or changed after RoundTrip returns while a late
 	// dial finishes; the recorded attributes must not follow it.
 	ct.ConnectStart("tcp", "10.0.0.2:8080")
+	req.URL.Scheme = "https"
 	req.URL.Host = "changed.example:9999"
 	req.Host = "changed.example:9999"
 	ct.ConnectDone("tcp", "10.0.0.2:8080", nil)
@@ -2790,5 +2791,6 @@ func TestTransportConnectionTraceInterleaved(t *testing.T) {
 	assert.Equal(t, attribute.NewSet(
 		attribute.String("server.address", "example.com"),
 		attribute.Int("server.port", 8080),
+		attribute.String("url.scheme", "http"),
 	), points[0].Attributes)
 }
