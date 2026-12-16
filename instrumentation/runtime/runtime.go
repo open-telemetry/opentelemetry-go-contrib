@@ -177,7 +177,10 @@ func Start(opts ...Option) error {
 			o.ObserveInt64(memoryGCGoal.Inst(), collector.getInt(goMemoryGoal))
 			o.ObserveInt64(goroutineCount.Inst(), collector.getInt(goGoroutines))
 			o.ObserveInt64(processorLimit.Inst(), collector.getInt(goMaxProcs))
-			o.ObserveInt64(configGogc.Inst(), collector.getInt(goConfigGC))
+			// Only observe gogc if GC is enabled.
+			if collector.getUint(goConfigGC) != math.MaxUint64 {
+				o.ObserveInt64(configGogc.Inst(), collector.getInt(goConfigGC))
+			}
 			if enableGCCycles {
 				o.ObserveInt64(gcCycles.Inst(), collector.getInt(goGCCycles))
 			}
@@ -320,15 +323,19 @@ func (g *goCollector) refresh() {
 	g.lastCollect = now
 }
 
-func (g *goCollector) getInt(name string) int64 {
+func (g *goCollector) getUint(name string) uint64 {
 	if s, ok := g.sampleMap[name]; ok && s.Value.Kind() == metrics.KindUint64 {
-		v := s.Value.Uint64()
-		if v > math.MaxInt64 {
-			return math.MaxInt64
-		}
-		return int64(v)
+		return s.Value.Uint64()
 	}
 	return 0
+}
+
+func (g *goCollector) getInt(name string) int64 {
+	v := g.getUint(name)
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }
 
 func (g *goCollector) getFloat(name string) float64 {

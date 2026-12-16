@@ -66,6 +66,8 @@ func TestRuntimeWithLimit(t *testing.T) {
 	debug.SetMemoryLimit(1234567890)
 	// reset to default
 	defer debug.SetMemoryLimit(math.MaxInt64)
+	prevGOGC := debug.SetGCPercent(100)
+	t.Cleanup(func() { debug.SetGCPercent(prevGOGC) })
 
 	reader := metric.NewManualReader()
 	mp := metric.NewMeterProvider(metric.WithReader(reader))
@@ -254,6 +256,18 @@ func TestRuntimeIgnoresProducerOptInMetrics(t *testing.T) {
 	}
 }
 
+func TestGoCollectorGetUintAndInt(t *testing.T) {
+	prev := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(prev) })
+
+	collector := newCollector(0, []string{goConfigGC, goCPUUser})
+	collector.refresh()
+	assert.Equal(t, uint64(math.MaxUint64), collector.getUint(goConfigGC))
+	assert.Equal(t, int64(math.MaxInt64), collector.getInt(goConfigGC), "uint64 values above math.MaxInt64 clamp to math.MaxInt64")
+	assert.Zero(t, collector.getUint(goCPUUser), "a float64 sample is not read as a uint64")
+	assert.Zero(t, collector.getUint(goCPUIdle), "an unread sample is zero")
+}
+
 func TestGoCollectorGetFloat(t *testing.T) {
 	collector := newCollector(0, []string{goCPUUser, goGCCycles})
 	goruntime.GC()
@@ -400,6 +414,71 @@ func TestRuntimeDetailedCPUAttributes(t *testing.T) {
 		totalCPUTime += dp.Value
 	}
 	assert.Positive(t, totalCPUTime)
+}
+
+func TestRuntimeGOGC(t *testing.T) {
+	configGogc := goconv.ConfigGogc{}
+
+	t.Run("disabled", func(t *testing.T) {
+		prev := debug.SetGCPercent(-1)
+		t.Cleanup(func() { debug.SetGCPercent(prev) })
+
+		reader := metric.NewManualReader()
+		mp := metric.NewMeterProvider(metric.WithReader(reader))
+		require.NoError(t, Start(WithMeterProvider(mp)))
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &rm))
+		require.Len(t, rm.ScopeMetrics, 1)
+
+		for _, m := range rm.ScopeMetrics[0].Metrics {
+			assert.NotEqual(t, configGogc.Name(), m.Name)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		value int
+	}{
+		{name: "zero", value: 0},
+		{name: "positive", value: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := debug.SetGCPercent(tc.value)
+			t.Cleanup(func() { debug.SetGCPercent(prev) })
+
+			reader := metric.NewManualReader()
+			mp := metric.NewMeterProvider(metric.WithReader(reader))
+			require.NoError(t, Start(WithMeterProvider(mp)))
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			require.Len(t, rm.ScopeMetrics, 1)
+
+			var got metricdata.Metrics
+			var found bool
+			for _, m := range rm.ScopeMetrics[0].Metrics {
+				if m.Name == configGogc.Name() {
+					got = m
+					found = true
+					break
+				}
+			}
+			require.True(t, found, "go.config.gogc metric not found")
+			metricdatatest.AssertEqual(t, metricdata.Metrics{
+				Name:        configGogc.Name(),
+				Description: configGogc.Description(),
+				Unit:        configGogc.Unit(),
+				Data: metricdata.Sum[int64]{
+					Temporality: metricdata.CumulativeTemporality,
+					IsMonotonic: false,
+					DataPoints: []metricdata.DataPoint[int64]{
+						{Value: int64(tc.value)},
+					},
+				},
+			}, got, metricdatatest.IgnoreTimestamp())
+		})
+	}
 }
 
 func assertNonZeroValues(t *testing.T, sm metricdata.ScopeMetrics) {
