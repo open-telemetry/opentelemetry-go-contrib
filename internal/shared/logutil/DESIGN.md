@@ -44,7 +44,9 @@ booleans, strings, `time.Duration`, `time.Time`, `[]byte`, `error`, and
 their existing conversion and dispatch order, while adding no converter
 allocations on the benchmarked exact-value paths. In particular, `error`
 handling remains ahead of reflection and pointer unwrapping; the user-provided
-`Error` method may itself allocate. Changes to this path require allocation
+`Error` method may itself allocate. The one exception is a typed nil pointer
+`error`, which converts to an empty value without calling `Error` because that
+method may dereference nil. Changes to this path require allocation
 benchmarks in addition to correctness tests.
 
 The first reflective level remains in `convertValue`, and only descendants use
@@ -59,7 +61,8 @@ or shared between log fields or goroutines.
 ## Trust boundary and residual risks
 
 The bound covers only recursive descent owned by this converter. Existing
-calls to `error.Error` and `fmt` retain Go's normal behavior. Implementations of
+calls to `error.Error` (except for typed nil pointer errors) and `fmt` retain
+Go's normal behavior. Implementations of
 `fmt.Formatter`, `fmt.Stringer`, and `error`, along with their runtime, side
 effects, panics, blocking, allocations, and recursive formatting, are trusted
 user code. Struct and non-string map-key formatting is not preflighted. The

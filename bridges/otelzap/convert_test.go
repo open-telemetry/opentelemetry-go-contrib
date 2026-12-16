@@ -29,6 +29,32 @@ func (e observedError) Error() string {
 	return "observed"
 }
 
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
+func BenchmarkConvertError(b *testing.B) {
+	err := errors.New("test error")
+	typedNil := (*ptrError)(nil)
+
+	for _, tt := range []struct {
+		name  string
+		value any
+	}{
+		{name: "Error", value: err},
+		{name: "TypedNil", value: typedNil},
+		{name: "ErrorInSlice", value: []error{err}},
+		{name: "TypedNilInSlice", value: []error{typedNil}},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				convertValue(tt.value)
+			}
+		})
+	}
+}
+
 func TestConvertValue(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -144,6 +170,26 @@ func TestConvertValue(t *testing.T) {
 			name:      "error",
 			value:     errors.New("test error"),
 			wantValue: attribute.StringValue("test error"),
+		},
+		{
+			name:      "error typed nil pointer",
+			value:     (*ptrError)(nil),
+			wantValue: attribute.Value{},
+		},
+		{
+			name:      "error typed nil pointer in slice",
+			value:     []error{(*ptrError)(nil)},
+			wantValue: attribute.SliceValue(attribute.Value{}),
+		},
+		{
+			name:      "error value receiver",
+			value:     observedError{calls: new(int)},
+			wantValue: attribute.StringValue("observed"),
+		},
+		{
+			name:      "error value receiver in slice",
+			value:     []error{observedError{calls: new(int)}},
+			wantValue: attribute.SliceValue(attribute.StringValue("observed")),
 		},
 		{
 			name:      "error-nested",
