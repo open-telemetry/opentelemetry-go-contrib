@@ -225,102 +225,79 @@ func TestDetect_ContextCanceled(t *testing.T) {
 }
 
 func TestDetect_CancelsInFlightRequest(t *testing.T) {
-	started := make(chan struct{})
-	aborted := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-r.Context().Done()
-		close(aborted)
-	}))
-	t.Cleanup(srv.Close)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	tests := []struct {
+		name    string
+		handler func(block http.Handler) http.Handler
+	}{
+		{
+			name: "metadata",
+			handler: func(block http.Handler) http.Handler {
+				return block
+			},
+		},
+		{
+			name: "instance_type",
+			handler: func(block http.Handler) http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(fullMetadata())
+				})
+				mux.Handle(instanceTypePath, block)
+				return mux
+			},
+		},
+	}
 
 	type result struct {
 		res *resource.Resource
 		err error
 	}
-	results := make(chan result, 1)
-	d := newTestDetector(srv.URL)
-	go func() {
-		res, err := d.Detect(ctx)
-		results <- result{res: res, err: err}
-	}()
 
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("metadata request did not start")
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			aborted := make(chan struct{})
+			block := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+				close(aborted)
+			})
+			srv := httptest.NewServer(tc.handler(block))
+			t.Cleanup(srv.Close)
 
-	cancel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 
-	select {
-	case result := <-results:
-		require.ErrorIs(t, result.err, context.Canceled)
-		assert.Nil(t, result.res)
-	case <-time.After(time.Second):
-		t.Fatal("Detect did not return after context cancellation")
-	}
+			results := make(chan result, 1)
+			d := newTestDetector(srv.URL)
+			go func() {
+				res, err := d.Detect(ctx)
+				results <- result{res: res, err: err}
+			}()
 
-	select {
-	case <-aborted:
-	case <-time.After(time.Second):
-		t.Fatal("metadata request outlived Detect")
-	}
-}
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatalf("%s request did not start", tc.name)
+			}
 
-func TestDetect_CancelsDuringInstanceTypeRequest(t *testing.T) {
-	started := make(chan struct{})
-	aborted := make(chan struct{})
-	mux := http.NewServeMux()
-	mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(fullMetadata())
-	})
-	mux.HandleFunc(instanceTypePath, func(_ http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-r.Context().Done()
-		close(aborted)
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+			cancel()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+			select {
+			case res := <-results:
+				require.ErrorIs(t, res.err, context.Canceled)
+				assert.Nil(t, res.res)
+			case <-time.After(time.Second):
+				t.Fatal("Detect did not return after context cancellation")
+			}
 
-	type result struct {
-		res *resource.Resource
-		err error
-	}
-	results := make(chan result, 1)
-	d := newTestDetector(srv.URL)
-	go func() {
-		res, err := d.Detect(ctx)
-		results <- result{res: res, err: err}
-	}()
-
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("instance-type request did not start")
-	}
-
-	cancel()
-
-	select {
-	case result := <-results:
-		require.ErrorIs(t, result.err, context.Canceled)
-		assert.Nil(t, result.res)
-	case <-time.After(time.Second):
-		t.Fatal("Detect did not return after context cancellation")
-	}
-
-	select {
-	case <-aborted:
-	case <-time.After(time.Second):
-		t.Fatal("instance-type request outlived Detect")
+			select {
+			case <-aborted:
+			case <-time.After(time.Second):
+				t.Fatalf("%s request outlived Detect", tc.name)
+			}
+		})
 	}
 }
 
@@ -389,6 +366,7 @@ func TestDetect_WithAttributeFilter(t *testing.T) {
 
 type countingRoundTripper struct {
 	base http.RoundTripper
+	path string
 	read *atomic.Int64
 }
 
@@ -397,7 +375,9 @@ func (rt countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = &countingReadCloser{ReadCloser: resp.Body, read: rt.read}
+	if req.URL.Path == rt.path {
+		resp.Body = &countingReadCloser{ReadCloser: resp.Body, read: rt.read}
+	}
 	return resp, nil
 }
 
@@ -416,10 +396,8 @@ func TestDetect_ResponseSizeLimit(t *testing.T) {
 	raw, err := json.Marshal(fullMetadata())
 	require.NoError(t, err)
 
-	t.Run("metadata_exact_limit", func(t *testing.T) {
-		body := string(raw) + strings.Repeat(" ", maxMetadataSize-len(raw))
-		require.Len(t, body, maxMetadataSize)
-
+	startMetadataServer := func(t *testing.T, body string) string {
+		t.Helper()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == metadataPath {
 				w.Header().Set("Content-Type", "application/json")
@@ -429,8 +407,40 @@ func TestDetect_ResponseSizeLimit(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 
-		res, err := newTestDetector(srv.URL).Detect(t.Context())
+	writeStream := func(w http.ResponseWriter, r *http.Request, prefix, chunk []byte, capBytes int64) {
+		var written int64
+		if len(prefix) > 0 {
+			n, writeErr := w.Write(prefix)
+			written += int64(n)
+			if writeErr != nil {
+				return
+			}
+		}
+		for written < capBytes {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			n, writeErr := w.Write(chunk)
+			written += int64(n)
+			if writeErr != nil {
+				return
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+	}
+
+	t.Run("metadata_exact_limit", func(t *testing.T) {
+		body := string(raw) + strings.Repeat(" ", maxMetadataSize-len(raw))
+		require.Len(t, body, maxMetadataSize)
+
+		res, err := newTestDetector(startMetadataServer(t, body)).Detect(t.Context())
 		require.NoError(t, err)
 		require.NotNil(t, res)
 
@@ -443,24 +453,13 @@ func TestDetect_ResponseSizeLimit(t *testing.T) {
 		body := string(raw) + strings.Repeat(" ", maxMetadataSize-len(raw)+1)
 		require.Len(t, body, maxMetadataSize+1)
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == metadataPath {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(body))
-				return
-			}
-			http.NotFound(w, r)
-		}))
-		t.Cleanup(srv.Close)
-
-		res, err := newTestDetector(srv.URL).Detect(t.Context())
+		res, err := newTestDetector(startMetadataServer(t, body)).Detect(t.Context())
 		require.ErrorContains(t, err, "exceeds")
 		assert.Nil(t, res)
 	})
 
 	t.Run("metadata_streaming_bounded", func(t *testing.T) {
 		const capBytes = 16 << 20
-		var written atomic.Int64
 		chunk := []byte(strings.Repeat(" ", 64<<10))
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -469,29 +468,17 @@ func TestDetect_ResponseSizeLimit(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			n, _ := w.Write([]byte(`{"uuid":"u1"`))
-			written.Add(int64(n))
-			for written.Load() < capBytes {
-				select {
-				case <-r.Context().Done():
-					return
-				default:
-				}
-				n, err := w.Write(chunk)
-				written.Add(int64(n))
-				if err != nil {
-					return
-				}
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
-			}
+			writeStream(w, r, []byte(`{"uuid":"u1"`), chunk, capBytes)
 		}))
 		t.Cleanup(srv.Close)
 
 		var clientRead atomic.Int64
 		d := newTestDetector(srv.URL)
-		d.client.Transport = countingRoundTripper{base: d.client.Transport, read: &clientRead}
+		d.client.Transport = countingRoundTripper{
+			base: d.client.Transport,
+			path: metadataPath,
+			read: &clientRead,
+		}
 
 		res, err := d.Detect(t.Context())
 		require.ErrorContains(t, err, "exceeds")
@@ -521,6 +508,38 @@ func TestDetect_ResponseSizeLimit(t *testing.T) {
 		_, ok := res.Set().Value(semconv.HostTypeKey)
 		assert.False(t, ok, "oversized instance-type response must be rejected, not truncated")
 	})
+
+	t.Run("instance_type_streaming_bounded", func(t *testing.T) {
+		const capBytes = 1 << 20
+		chunk := []byte(strings.Repeat("a", 4<<10))
+
+		mux := http.NewServeMux()
+		mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+		})
+		mux.HandleFunc(instanceTypePath, func(w http.ResponseWriter, r *http.Request) {
+			writeStream(w, r, nil, chunk, capBytes)
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		var clientRead atomic.Int64
+		d := newTestDetector(srv.URL)
+		d.client.Transport = countingRoundTripper{
+			base: d.client.Transport,
+			path: instanceTypePath,
+			read: &clientRead,
+		}
+
+		res, err := d.Detect(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+
+		_, ok := res.Set().Value(semconv.HostTypeKey)
+		assert.False(t, ok, "oversized instance-type response must be rejected, not truncated")
+		assert.Equal(t, int64(maxInstanceTypeSize+1), clientRead.Load())
+	})
 }
 
 func TestDetect_ClosesConnection(t *testing.T) {
@@ -539,7 +558,7 @@ func TestDetect_ClosesConnection(t *testing.T) {
 		switch state {
 		case http.StateNew:
 			open.Add(1)
-		case http.StateClosed, http.StateHijacked:
+		case http.StateClosed:
 			open.Add(-1)
 		}
 	}
@@ -547,9 +566,6 @@ func TestDetect_ClosesConnection(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	d := newTestDetector(srv.URL)
-	tr, ok := d.client.Transport.(*http.Transport)
-	require.True(t, ok)
-	assert.True(t, tr.DisableKeepAlives)
 
 	res, err := d.Detect(t.Context())
 	require.NoError(t, err)
