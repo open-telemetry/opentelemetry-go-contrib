@@ -999,7 +999,7 @@ func TestHTTPClient_RecordConnectionDuration(t *testing.T) {
 		},
 		{
 			name: "host header overrides url host",
-			url:  "http://127.0.0.1:8080/path",
+			url:  "http://backend.example:8080/path",
 			host: "example.com:9090",
 			want: []attribute.KeyValue{
 				attribute.String("server.address", "example.com"),
