@@ -208,19 +208,19 @@ func consoleMetricExporter(cfg *ConsoleMetricExporter) (sdkmetric.Exporter, erro
 	opts := []stdoutmetric.Option{
 		stdoutmetric.WithEncoder(enc),
 	}
-	if cfg.DefaultHistogramAggregation != nil {
-		selector, err := aggregationSelector(*cfg.DefaultHistogramAggregation)
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, stdoutmetric.WithAggregationSelector(selector))
-	}
 	if cfg.TemporalityPreference != nil {
 		selector, err := temporalitySelector(*cfg.TemporalityPreference)
 		if err != nil {
 			return nil, err
 		}
 		opts = append(opts, stdoutmetric.WithTemporalitySelector(selector))
+	}
+	if cfg.DefaultHistogramAggregation != nil {
+		selector, err := aggregationSelector(*cfg.DefaultHistogramAggregation)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, stdoutmetric.WithAggregationSelector(selector))
 	}
 	return stdoutmetric.New(opts...)
 }
@@ -373,15 +373,14 @@ func otlpGRPCMetricExporter(ctx context.Context, otlpConfig *OTLPGrpcMetricExpor
 const (
 	base2ExponentialHistogramMaxSize  = 160
 	base2ExponentialHistogramMaxScale = 20
-	base2ExponentialHistogramNoMinMax = false
 )
 
 // aggregationSelector returns an AggregationSelector for the given
 // ExporterDefaultHistogramAggregation config.
 // Note: this function is intentionally duplicated from otelconf because the two packages define
 // their own ExporterDefaultHistogramAggregation types. Changes here must be mirrored there.
-func aggregationSelector(aggregation ExporterDefaultHistogramAggregation) (sdkmetric.AggregationSelector, error) {
-	switch aggregation {
+func aggregationSelector(agg ExporterDefaultHistogramAggregation) (sdkmetric.AggregationSelector, error) {
+	switch agg {
 	case ExporterDefaultHistogramAggregationExplicitBucketHistogram:
 		return sdkmetric.DefaultAggregationSelector, nil
 	case ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram:
@@ -390,13 +389,13 @@ func aggregationSelector(aggregation ExporterDefaultHistogramAggregation) (sdkme
 				return sdkmetric.AggregationBase2ExponentialHistogram{
 					MaxSize:  base2ExponentialHistogramMaxSize,
 					MaxScale: base2ExponentialHistogramMaxScale,
-					NoMinMax: base2ExponentialHistogramNoMinMax,
+					NoMinMax: false,
 				}
 			}
 			return sdkmetric.DefaultAggregationSelector(kind)
 		}, nil
 	default:
-		return nil, newErrInvalid(fmt.Sprintf("unsupported default histogram aggregation %q", aggregation))
+		return nil, newErrInvalid(fmt.Sprintf("unsupported default histogram aggregation %q", agg))
 	}
 }
 
