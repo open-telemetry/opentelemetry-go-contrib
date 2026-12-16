@@ -147,12 +147,7 @@ func periodicExporter(ctx context.Context, exporter PushMetricExporter, opts ...
 
 	if exporter.Console != nil {
 		exportersConfigured++
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-
-		exp, err := stdoutmetric.New(
-			stdoutmetric.WithEncoder(enc),
-		)
+		exp, err := consoleMetricExporter(exporter.Console)
 		if err != nil {
 			return nil, err
 		}
@@ -190,6 +185,30 @@ func periodicExporter(ctx context.Context, exporter PushMetricExporter, opts ...
 	}
 
 	return nil, newErrInvalid("no valid metric exporter")
+}
+
+func consoleMetricExporter(cfg *ConsoleMetricExporter) (sdkmetric.Exporter, error) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+
+	opts := []stdoutmetric.Option{
+		stdoutmetric.WithEncoder(enc),
+	}
+	if cfg.DefaultHistogramAggregation != nil {
+		selector, err := aggregationSelector(*cfg.DefaultHistogramAggregation)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, stdoutmetric.WithAggregationSelector(selector))
+	}
+	if cfg.TemporalityPreference != nil {
+		selector, err := temporalitySelector(*cfg.TemporalityPreference)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, stdoutmetric.WithTemporalitySelector(selector))
+	}
+	return stdoutmetric.New(opts...)
 }
 
 func otlpHTTPMetricExporter(ctx context.Context, otlpConfig *OTLPHttpMetricExporter) (sdkmetric.Exporter, error) {
@@ -239,16 +258,18 @@ func otlpHTTPMetricExporter(ctx context.Context, otlpConfig *OTLPHttpMetricExpor
 		opts = append(opts, otlpmetrichttp.WithHeaders(headersConfig))
 	}
 	if otlpConfig.TemporalityPreference != nil {
-		switch *otlpConfig.TemporalityPreference {
-		case ExporterTemporalityPreferenceDelta:
-			opts = append(opts, otlpmetrichttp.WithTemporalitySelector(deltaTemporality))
-		case ExporterTemporalityPreferenceCumulative:
-			opts = append(opts, otlpmetrichttp.WithTemporalitySelector(cumulativeTemporality))
-		case ExporterTemporalityPreferenceLowMemory:
-			opts = append(opts, otlpmetrichttp.WithTemporalitySelector(lowMemory))
-		default:
-			return nil, newErrInvalid(fmt.Sprintf("unsupported temporality preference %q", *otlpConfig.TemporalityPreference))
+		selector, err := temporalitySelector(*otlpConfig.TemporalityPreference)
+		if err != nil {
+			return nil, err
 		}
+		opts = append(opts, otlpmetrichttp.WithTemporalitySelector(selector))
+	}
+	if otlpConfig.DefaultHistogramAggregation != nil {
+		selector, err := aggregationSelector(*otlpConfig.DefaultHistogramAggregation)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, otlpmetrichttp.WithAggregationSelector(selector))
 	}
 	if otlpConfig.Tls != nil {
 		tlsConfig, err := tls.CreateConfig(otlpConfig.Tls.CaFile, otlpConfig.Tls.CertFile, otlpConfig.Tls.KeyFile)
@@ -310,16 +331,18 @@ func otlpGRPCMetricExporter(ctx context.Context, otlpConfig *OTLPGrpcMetricExpor
 		opts = append(opts, otlpmetricgrpc.WithHeaders(headersConfig))
 	}
 	if otlpConfig.TemporalityPreference != nil {
-		switch *otlpConfig.TemporalityPreference {
-		case ExporterTemporalityPreferenceDelta:
-			opts = append(opts, otlpmetricgrpc.WithTemporalitySelector(deltaTemporality))
-		case ExporterTemporalityPreferenceCumulative:
-			opts = append(opts, otlpmetricgrpc.WithTemporalitySelector(cumulativeTemporality))
-		case ExporterTemporalityPreferenceLowMemory:
-			opts = append(opts, otlpmetricgrpc.WithTemporalitySelector(lowMemory))
-		default:
-			return nil, newErrInvalid(fmt.Sprintf("unsupported temporality preference %q", *otlpConfig.TemporalityPreference))
+		selector, err := temporalitySelector(*otlpConfig.TemporalityPreference)
+		if err != nil {
+			return nil, err
 		}
+		opts = append(opts, otlpmetricgrpc.WithTemporalitySelector(selector))
+	}
+	if otlpConfig.DefaultHistogramAggregation != nil {
+		selector, err := aggregationSelector(*otlpConfig.DefaultHistogramAggregation)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, otlpmetricgrpc.WithAggregationSelector(selector))
 	}
 
 	if otlpConfig.Tls != nil && (otlpConfig.Tls.CaFile != nil || otlpConfig.Tls.CertFile != nil || otlpConfig.Tls.KeyFile != nil) {
@@ -331,6 +354,36 @@ func otlpGRPCMetricExporter(ctx context.Context, otlpConfig *OTLPGrpcMetricExpor
 	}
 
 	return otlpmetricgrpc.New(ctx, opts...)
+}
+
+const (
+	base2ExponentialHistogramMaxSize  = 160
+	base2ExponentialHistogramMaxScale = 20
+	base2ExponentialHistogramNoMinMax = false
+)
+
+// aggregationSelector returns an AggregationSelector for the given
+// ExporterDefaultHistogramAggregation config.
+// Note: this function is intentionally duplicated in otelconf/x because the two packages define
+// their own ExporterDefaultHistogramAggregation types. Changes here must be mirrored there.
+func aggregationSelector(aggregation ExporterDefaultHistogramAggregation) (sdkmetric.AggregationSelector, error) {
+	switch aggregation {
+	case ExporterDefaultHistogramAggregationExplicitBucketHistogram:
+		return sdkmetric.DefaultAggregationSelector, nil
+	case ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram:
+		return func(kind sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+			if kind == sdkmetric.InstrumentKindHistogram {
+				return sdkmetric.AggregationBase2ExponentialHistogram{
+					MaxSize:  base2ExponentialHistogramMaxSize,
+					MaxScale: base2ExponentialHistogramMaxScale,
+					NoMinMax: base2ExponentialHistogramNoMinMax,
+				}
+			}
+			return sdkmetric.DefaultAggregationSelector(kind)
+		}, nil
+	default:
+		return nil, newErrInvalid(fmt.Sprintf("unsupported default histogram aggregation %q", aggregation))
+	}
 }
 
 func cumulativeTemporality(sdkmetric.InstrumentKind) metricdata.Temporality {
@@ -352,6 +405,23 @@ func lowMemory(ik sdkmetric.InstrumentKind) metricdata.Temporality {
 		return metricdata.DeltaTemporality
 	default:
 		return metricdata.CumulativeTemporality
+	}
+}
+
+// temporalitySelector returns a TemporalitySelector for the given
+// ExporterTemporalityPreference config.
+// Note: this function is intentionally duplicated in otelconf/x because the two packages define
+// their own ExporterTemporalityPreference types. Changes here must be mirrored there.
+func temporalitySelector(preference ExporterTemporalityPreference) (sdkmetric.TemporalitySelector, error) {
+	switch preference {
+	case ExporterTemporalityPreferenceDelta:
+		return deltaTemporality, nil
+	case ExporterTemporalityPreferenceCumulative:
+		return cumulativeTemporality, nil
+	case ExporterTemporalityPreferenceLowMemory:
+		return lowMemory, nil
+	default:
+		return nil, newErrInvalid(fmt.Sprintf("unsupported temporality preference %q", preference))
 	}
 }
 
