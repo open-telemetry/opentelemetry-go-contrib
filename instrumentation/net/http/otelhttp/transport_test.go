@@ -2623,7 +2623,9 @@ func TestTransportConnectionDuration(t *testing.T) {
 		points := connectionDurationPoints(t, reader)
 		require.Len(t, points, 1)
 		assert.Equal(t, uint64(1), points[0].Count)
-		assert.Positive(t, points[0].Sum)
+		// A loopback dial can finish within one clock tick on Windows, so
+		// the recorded duration may be zero.
+		assert.GreaterOrEqual(t, points[0].Sum, 0.0)
 		assert.Equal(t, attribute.NewSet(
 			attribute.String("server.address", host),
 			attribute.Int("server.port", port),
