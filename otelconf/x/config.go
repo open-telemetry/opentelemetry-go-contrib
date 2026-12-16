@@ -176,12 +176,12 @@ func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...Configurat
 
 	tp, tpShutdown, err := tracerProvider(o, r)
 	if err != nil {
-		return noopSDK, err
+		return noopSDK, errors.Join(err, mpShutdown(o.ctx))
 	}
 
 	lp, lpShutdown, err := loggerProvider(o, r)
 	if err != nil {
-		return noopSDK, err
+		return noopSDK, errors.Join(err, tpShutdown(o.ctx), mpShutdown(o.ctx))
 	}
 
 	setLogger(diagnosticLogger)

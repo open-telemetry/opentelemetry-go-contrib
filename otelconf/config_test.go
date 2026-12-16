@@ -5,6 +5,7 @@ package otelconf
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -2826,4 +2827,32 @@ func TestYAMLMappingToMap(t *testing.T) {
 
 		require.Error(t, err)
 	})
+}
+
+type shutdownSpanProcessor struct {
+	sdktrace.SpanProcessor
+	stopped bool
+}
+
+func (p *shutdownSpanProcessor) Shutdown(context.Context) error {
+	p.stopped = true
+	return nil
+}
+
+func TestCreateSDKShutsDownProvidersOnError(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	processor := &shutdownSpanProcessor{}
+	sdk, err := CreateSDK(
+		WithMeterProviderOptions(sdkmetric.WithReader(reader)),
+		WithTracerProviderOptions(sdktrace.WithSpanProcessor(processor)),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider:  &MeterProvider{},
+			TracerProvider: &TracerProvider{},
+			LoggerProvider: &LoggerProvider{Processors: []LogRecordProcessor{{}}},
+		}),
+	)
+	require.ErrorContains(t, err, "unsupported log processor")
+	assert.ErrorIs(t, reader.Shutdown(t.Context()), sdkmetric.ErrReaderShutdown)
+	assert.True(t, processor.stopped)
+	assert.NoError(t, sdk.Shutdown(t.Context()))
 }
