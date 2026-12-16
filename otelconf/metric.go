@@ -24,7 +24,6 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"google.golang.org/grpc/credentials"
 
@@ -385,28 +384,6 @@ func aggregationSelector(agg ExporterDefaultHistogramAggregation) (sdkmetric.Agg
 	}
 }
 
-func cumulativeTemporality(sdkmetric.InstrumentKind) metricdata.Temporality {
-	return metricdata.CumulativeTemporality
-}
-
-func deltaTemporality(ik sdkmetric.InstrumentKind) metricdata.Temporality {
-	switch ik {
-	case sdkmetric.InstrumentKindCounter, sdkmetric.InstrumentKindHistogram, sdkmetric.InstrumentKindObservableCounter:
-		return metricdata.DeltaTemporality
-	default:
-		return metricdata.CumulativeTemporality
-	}
-}
-
-func lowMemory(ik sdkmetric.InstrumentKind) metricdata.Temporality {
-	switch ik {
-	case sdkmetric.InstrumentKindCounter, sdkmetric.InstrumentKindHistogram:
-		return metricdata.DeltaTemporality
-	default:
-		return metricdata.CumulativeTemporality
-	}
-}
-
 // temporalitySelector returns a TemporalitySelector for the given
 // ExporterTemporalityPreference config.
 // Note: this function is intentionally duplicated in otelconf/x because the two packages define
@@ -414,11 +391,11 @@ func lowMemory(ik sdkmetric.InstrumentKind) metricdata.Temporality {
 func temporalitySelector(preference ExporterTemporalityPreference) (sdkmetric.TemporalitySelector, error) {
 	switch preference {
 	case ExporterTemporalityPreferenceDelta:
-		return deltaTemporality, nil
+		return sdkmetric.DeltaTemporalitySelector, nil
 	case ExporterTemporalityPreferenceCumulative:
-		return cumulativeTemporality, nil
+		return sdkmetric.CumulativeTemporalitySelector, nil
 	case ExporterTemporalityPreferenceLowMemory:
-		return lowMemory, nil
+		return sdkmetric.LowMemoryTemporalitySelector, nil
 	default:
 		return nil, newErrInvalid(fmt.Sprintf("unsupported temporality preference %q", preference))
 	}

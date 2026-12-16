@@ -897,17 +897,17 @@ func TestReader(t *testing.T) {
 	}
 }
 
-func TestCardinalityLimitSelector(t *testing.T) {
-	allKinds := []sdkmetric.InstrumentKind{
-		sdkmetric.InstrumentKindCounter,
-		sdkmetric.InstrumentKindUpDownCounter,
-		sdkmetric.InstrumentKindHistogram,
-		sdkmetric.InstrumentKindObservableCounter,
-		sdkmetric.InstrumentKindObservableUpDownCounter,
-		sdkmetric.InstrumentKindObservableGauge,
-		sdkmetric.InstrumentKindGauge,
-	}
+var allInstrumentKinds = []sdkmetric.InstrumentKind{
+	sdkmetric.InstrumentKindCounter,
+	sdkmetric.InstrumentKindUpDownCounter,
+	sdkmetric.InstrumentKindHistogram,
+	sdkmetric.InstrumentKindObservableCounter,
+	sdkmetric.InstrumentKindObservableUpDownCounter,
+	sdkmetric.InstrumentKindObservableGauge,
+	sdkmetric.InstrumentKindGauge,
+}
 
+func TestCardinalityLimitSelector(t *testing.T) {
 	t.Run("per-kind limits", func(t *testing.T) {
 		cl := &CardinalityLimits{
 			Counter:                 new(100),
@@ -928,7 +928,7 @@ func TestCardinalityLimitSelector(t *testing.T) {
 			sdkmetric.InstrumentKindObservableGauge:         600,
 			sdkmetric.InstrumentKindGauge:                   700,
 		}
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, expected[ik], limit)
 			assert.False(t, fallback)
@@ -940,7 +940,7 @@ func TestCardinalityLimitSelector(t *testing.T) {
 			Default: new(50),
 		}
 		sel := cardinalityLimitSelector(cl)
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, 50, limit)
 			assert.False(t, fallback)
@@ -965,7 +965,7 @@ func TestCardinalityLimitSelector(t *testing.T) {
 	t.Run("fallback to provider when no limit set", func(t *testing.T) {
 		cl := &CardinalityLimits{}
 		sel := cardinalityLimitSelector(cl)
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, 0, limit)
 			assert.True(t, fallback)
@@ -973,25 +973,16 @@ func TestCardinalityLimitSelector(t *testing.T) {
 	})
 }
 
-var allInstrumentKinds = []sdkmetric.InstrumentKind{
-	sdkmetric.InstrumentKindCounter,
-	sdkmetric.InstrumentKindUpDownCounter,
-	sdkmetric.InstrumentKindHistogram,
-	sdkmetric.InstrumentKindObservableCounter,
-	sdkmetric.InstrumentKindObservableUpDownCounter,
-	sdkmetric.InstrumentKindObservableGauge,
-	sdkmetric.InstrumentKindGauge,
+var defaultBase2ExponentialHistogram = sdkmetric.AggregationBase2ExponentialHistogram{
+	MaxSize:  160,
+	MaxScale: 20,
+	NoMinMax: false,
 }
 
 func TestMetricExporterAggregation(t *testing.T) {
 	const envKey = "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION"
 
 	defaultHist := sdkmetric.DefaultAggregationSelector(sdkmetric.InstrumentKindHistogram)
-	base2 := sdkmetric.AggregationBase2ExponentialHistogram{
-		MaxSize:  160,
-		MaxScale: 20,
-		NoMinMax: false,
-	}
 
 	exporters := []struct {
 		name        string
@@ -1039,7 +1030,7 @@ func TestMetricExporterAggregation(t *testing.T) {
 		{
 			name:       "base2 exponential bucket histogram",
 			configured: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-			want:       base2,
+			want:       defaultBase2ExponentialHistogram,
 		},
 		{
 			name:       "unsupported",
@@ -1049,7 +1040,7 @@ func TestMetricExporterAggregation(t *testing.T) {
 		{
 			name: "omitted preserves base2 environment",
 			env:  "base2_exponential_bucket_histogram",
-			want: base2,
+			want: defaultBase2ExponentialHistogram,
 		},
 		{
 			name:       "explicit overrides base2 environment",
@@ -1061,7 +1052,7 @@ func TestMetricExporterAggregation(t *testing.T) {
 			name:       "base2 overrides explicit environment",
 			env:        "explicit_bucket_histogram",
 			configured: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
-			want:       base2,
+			want:       defaultBase2ExponentialHistogram,
 		},
 	}
 
@@ -1104,6 +1095,7 @@ func TestConsoleMetricExporterTemporality(t *testing.T) {
 		name       string
 		preference *ExporterTemporalityPreference
 		want       sdkmetric.TemporalitySelector
+		wantErr    error
 	}{
 		{
 			name: "omitted",
@@ -1124,11 +1116,23 @@ func TestConsoleMetricExporterTemporality(t *testing.T) {
 			preference: new(ExporterTemporalityPreferenceLowMemory),
 			want:       sdkmetric.LowMemoryTemporalitySelector,
 		},
+		{
+			name:       "unsupported",
+			preference: (*ExporterTemporalityPreference)(new("invalid")),
+			wantErr:    newErrInvalid(`unsupported temporality preference "invalid"`),
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			exp, err := consoleMetricExporter(&ConsoleMetricExporter{TemporalityPreference: tt.preference})
+			if tt.wantErr != nil {
+				assert.Nil(t, exp)
+				require.ErrorIs(t, err, tt.wantErr)
+				require.EqualError(t, err, tt.wantErr.Error())
+				return
+			}
+
 			require.NoError(t, err)
 			defer func() { assert.NoError(t, exp.Shutdown(t.Context())) }()
 
@@ -1138,16 +1142,6 @@ func TestConsoleMetricExporterTemporality(t *testing.T) {
 		})
 	}
 
-	t.Run("unsupported", func(t *testing.T) {
-		wantErr := newErrInvalid(`unsupported temporality preference "invalid"`)
-		exp, err := consoleMetricExporter(&ConsoleMetricExporter{
-			TemporalityPreference: (*ExporterTemporalityPreference)(new("invalid")),
-		})
-		assert.Nil(t, exp)
-		require.ErrorIs(t, err, wantErr)
-		require.EqualError(t, err, wantErr.Error())
-	})
-
 	t.Run("aggregation and temporality together", func(t *testing.T) {
 		exp, err := consoleMetricExporter(&ConsoleMetricExporter{
 			DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
@@ -1156,14 +1150,10 @@ func TestConsoleMetricExporterTemporality(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { assert.NoError(t, exp.Shutdown(t.Context())) }()
 
-		assert.Equal(t, sdkmetric.AggregationBase2ExponentialHistogram{
-			MaxSize:  160,
-			MaxScale: 20,
-			NoMinMax: false,
-		}, exp.Aggregation(sdkmetric.InstrumentKindHistogram))
-		assert.Equal(t, metricdata.DeltaTemporality, exp.Temporality(sdkmetric.InstrumentKindCounter))
-		assert.Equal(t, metricdata.DeltaTemporality, exp.Temporality(sdkmetric.InstrumentKindHistogram))
-		assert.Equal(t, metricdata.CumulativeTemporality, exp.Temporality(sdkmetric.InstrumentKindUpDownCounter))
+		assert.Equal(t, defaultBase2ExponentialHistogram, exp.Aggregation(sdkmetric.InstrumentKindHistogram))
+		for _, kind := range allInstrumentKinds {
+			assert.Equal(t, sdkmetric.DeltaTemporalitySelector(kind), exp.Temporality(kind), "instrument kind %v", kind)
+		}
 	})
 }
 
