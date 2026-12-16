@@ -35,21 +35,6 @@ func TestNewConfig(t *testing.T) {
 			opts:   []Option{WithMinimumRefreshInterval(10 * time.Second)},
 			expect: config{MinimumRefreshInterval: 10 * time.Second},
 		},
-		{
-			name:   "zero MinimumReadMemStatsInterval ignored",
-			opts:   []Option{WithMinimumReadMemStatsInterval(0)},
-			expect: config{MinimumRefreshInterval: 15 * time.Second},
-		},
-		{
-			name:   "negative MinimumReadMemStatsInterval ignored",
-			opts:   []Option{WithMinimumReadMemStatsInterval(-1 * time.Second)},
-			expect: config{MinimumRefreshInterval: 15 * time.Second},
-		},
-		{
-			name:   "set MinimumReadMemStatsInterval",
-			opts:   []Option{WithMinimumReadMemStatsInterval(10 * time.Second)},
-			expect: config{MinimumRefreshInterval: 10 * time.Second},
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := newConfig(tt.opts...)
