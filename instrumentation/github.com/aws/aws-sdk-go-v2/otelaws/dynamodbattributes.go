@@ -189,7 +189,7 @@ func DynamoDBAttributeBuilder(_ context.Context, in middleware.InitializeInput, 
 
 func appendDynamoDBOperation(attrs []attribute.KeyValue, tableName *string, operation string) []attribute.KeyValue {
 	if tableName != nil {
-		attrs = append(attrs, semconv.AWSDynamoDBTableNames(*tableName))
+		return append(attrs, semconv.AWSDynamoDBTableNames(*tableName), semconv.DBOperationName(operation))
 	}
 	return append(attrs, semconv.DBOperationName(operation))
 }
