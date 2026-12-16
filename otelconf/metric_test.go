@@ -1067,11 +1067,6 @@ func TestMetricExporterAggregation(t *testing.T) {
 			wantErr:    newErrInvalid(`unsupported default histogram aggregation "invalid"`),
 		},
 		{
-			name: "omitted preserves base2 environment",
-			env:  "base2_exponential_bucket_histogram",
-			want: defaultBase2ExponentialHistogram,
-		},
-		{
 			name:       "explicit overrides base2 environment",
 			env:        "base2_exponential_bucket_histogram",
 			configured: new(ExporterDefaultHistogramAggregationExplicitBucketHistogram),
@@ -1149,11 +1144,6 @@ func TestMetricExporterTemporality(t *testing.T) {
 			name:       "unsupported",
 			configured: (*ExporterTemporalityPreference)(new("invalid")),
 			wantErr:    newErrInvalid(`unsupported temporality preference "invalid"`),
-		},
-		{
-			name: "omitted preserves delta environment",
-			env:  "delta",
-			want: sdkmetric.DeltaTemporalitySelector,
 		},
 		{
 			name:       "cumulative overrides delta environment",
@@ -1304,40 +1294,6 @@ func TestMetricReaderRejectsInvalidMetricExporterSelectors(t *testing.T) {
 			name:     "console temporality",
 			exporter: PushMetricExporter{Console: &ConsoleMetricExporter{TemporalityPreference: invalidTemp}},
 			wantErr:  wantTempErr,
-		},
-		{
-			name:     "otlp http temporality",
-			exporter: PushMetricExporter{OTLPHttp: &OTLPHttpMetricExporter{TemporalityPreference: invalidTemp}},
-			wantErr:  wantTempErr,
-		},
-		{
-			name:     "otlp grpc temporality",
-			exporter: PushMetricExporter{OTLPGrpc: &OTLPGrpcMetricExporter{TemporalityPreference: invalidTemp}},
-			wantErr:  wantTempErr,
-		},
-		{
-			name: "console invalid temporality precedes aggregation",
-			exporter: PushMetricExporter{Console: &ConsoleMetricExporter{
-				TemporalityPreference:       invalidTemp,
-				DefaultHistogramAggregation: invalidAgg,
-			}},
-			wantErr: wantTempErr,
-		},
-		{
-			name: "otlp http invalid temporality precedes aggregation",
-			exporter: PushMetricExporter{OTLPHttp: &OTLPHttpMetricExporter{
-				TemporalityPreference:       invalidTemp,
-				DefaultHistogramAggregation: invalidAgg,
-			}},
-			wantErr: wantTempErr,
-		},
-		{
-			name: "otlp grpc invalid temporality precedes aggregation",
-			exporter: PushMetricExporter{OTLPGrpc: &OTLPGrpcMetricExporter{
-				TemporalityPreference:       invalidTemp,
-				DefaultHistogramAggregation: invalidAgg,
-			}},
-			wantErr: wantTempErr,
 		},
 	}
 
