@@ -1231,6 +1231,19 @@ func TestTracerProviderGeneralAttributeLimits(t *testing.T) {
 			wantCount:  1,
 			wantString: "abc",
 		},
+		{
+			name:      "tracer-provider-zero-count-overrides-general",
+			general:   &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:    &SpanLimits{AttributeCountLimit: new(0)},
+			wantCount: 0,
+		},
+		{
+			name:       "tracer-provider-zero-length-overrides-general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &SpanLimits{AttributeValueLengthLimit: new(0)},
+			wantCount:  1,
+			wantString: "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1257,7 +1270,9 @@ func TestTracerProviderGeneralAttributeLimits(t *testing.T) {
 			require.Len(t, spans, 1)
 			attrs := spans[0].Attributes()
 			require.Len(t, attrs, tt.wantCount)
-			assert.Equal(t, tt.wantString, attrs[0].Value.AsString())
+			if tt.wantCount > 0 {
+				assert.Equal(t, tt.wantString, attrs[0].Value.AsString())
+			}
 		})
 	}
 }

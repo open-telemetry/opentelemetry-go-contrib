@@ -1892,6 +1892,10 @@ func TestParseNegativeGeneralAttributeLimits(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+
+	var cfg OpenTelemetryConfiguration
+	err := json.Unmarshal([]byte(`{"file_format":"1.0","attribute_limits":{"attribute_count_limit":-1}}`), &cfg)
+	assert.ErrorIs(t, err, newErrGreaterOrEqualZero("attribute_count_limit"))
 }
 
 func TestUnmarshalSpanLimits(t *testing.T) {
