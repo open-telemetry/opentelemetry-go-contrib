@@ -170,8 +170,7 @@
             "b3",
             "b3multi",
             "jaeger",
-            "xray",
-            "ottrace"
+            "xray"
         ]
     },
     "tracer_provider": {

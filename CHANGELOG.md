@@ -56,6 +56,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Remove the deprecated `WithMetricAttributesFn` option from `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`. Use `ContextWithLabeler` for server metric attributes and `ContextWithClientLabeler` for client metric attributes. (#9944)
 - Remove the deprecated `WithPublicEndpoint` option from `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`.
   Use `WithPublicEndpointFn` instead. (#10533)
+- Remove the deprecated `go.opentelemetry.io/contrib/propagators/ot` module and built-in `ottrace` support from `go.opentelemetry.io/contrib/propagators/autoprop` and `go.opentelemetry.io/contrib/otelconf`.
+   Migrate to native OpenTelemetry APIs and SDKs with W3C Trace Context and Baggage propagation; use `OTEL_PROPAGATORS=tracecontext,baggage` with `autoprop`.
+   Coordinate propagation changes across communicating services: W3C propagators do not read the legacy `ot-tracer-*` and `ot-baggage-*` headers. (#10521)
 
 <!-- Released section -->
 <!-- Don't change this section unless doing release -->

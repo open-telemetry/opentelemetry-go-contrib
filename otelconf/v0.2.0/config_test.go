@@ -196,7 +196,7 @@ var v02OpenTelemetryConfig = OpenTelemetryConfiguration{
 		},
 	},
 	Propagator: &Propagator{
-		Composite: []string{"tracecontext", "baggage", "b3", "b3multi", "jaeger", "xray", "ottrace"},
+		Composite: []string{"tracecontext", "baggage", "b3", "b3multi", "jaeger", "xray"},
 	},
 	Resource: &Resource{
 		Attributes: Attributes{
