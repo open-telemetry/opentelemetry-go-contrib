@@ -324,7 +324,7 @@ func (f *httpSamplingStrategyFetcher) Fetch(serviceName string) ([]byte, error) 
 	}
 
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("status code: %d, body: %c", resp.StatusCode, body)
+		return nil, fmt.Errorf("status code: %d, body: %s", resp.StatusCode, body)
 	}
 
 	return body, nil
