@@ -67,9 +67,38 @@ eksResourceDetector := eks.NewResourceDetector()
 resource, err := eksResourceDetector.Detect(context.Background())
 ```
 
-EKS resource detector captures following EKS environment attributes
+EKS resource detector captures the following attributes by default:
 
 ```
 k8s.cluster.name
 container.id
 ```
+
+To also detect `aws.eks.cluster.arn`, enable the opt-in ARN lookup:
+
+```go
+eksResourceDetector := eks.NewResourceDetectorWithOptions(eks.WithClusterARN())
+resource, err := eksResourceDetector.Detect(context.Background())
+```
+
+The lookup calls `eks:DescribeCluster` and reports the ARN only when the
+returned OIDC issuer matches the issuer published by the live Kubernetes API
+server. This prevents a stale or copied cluster name from producing an ARN for
+a different cluster.
+
+The cluster name is the one the detector reports as `k8s.cluster.name`, from
+the instance's EC2 tags or the `amazon-cloudwatch/cluster-info` ConfigMap. The
+option also needs AWS credentials, `eks:DescribeCluster` permission, and access
+to `/.well-known/openid-configuration`. Kubernetes' built-in
+`system:service-account-issuer-discovery` ClusterRole provides the last
+permission. The Region comes from the AWS configuration, such as `AWS_REGION`
+or `WithAWSConfig`. If none is configured, the Region in the live OIDC issuer
+URL is used. A configuration passed with `WithAWSConfig` keeps its own
+credential providers, so give it a Region if those need one, for example for
+IRSA.
+
+AWS configuration and `DescribeCluster` share a 10-second bound, and a shorter
+caller deadline limits the whole call. If identity cannot be established, the
+detector returns the other EKS attributes with `resource.ErrPartialResource`
+and no ARN. Without the option, the detector makes no `DescribeCluster`
+request.
