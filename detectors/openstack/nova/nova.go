@@ -23,6 +23,15 @@ const (
 	// defaultEC2Endpoint is the EC2 compatible endpoint reporting the flavor
 	// of the instance. It is not served by every OpenStack deployment.
 	defaultEC2Endpoint = "http://169.254.169.254/latest/meta-data/instance-type"
+
+	// maxMetadataSize bounds the Nova JSON metadata document to prevent
+	// unbounded memory allocation from an unexpected or misbehaving server on
+	// the link-local address.
+	maxMetadataSize = 1 << 20 // 1 MiB
+
+	// maxInstanceTypeSize bounds the EC2 compatible instance-type response,
+	// which is a short flavor name.
+	maxInstanceTypeSize = 4 << 10 // 4 KiB
 )
 
 // metaPrefix namespaces the Nova instance metadata keys emitted as attributes.
@@ -102,8 +111,13 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 	// a link-local address (169.254.169.254) that must never be reached via an
 	// HTTP(S) proxy: doing so could leak instance metadata or break detection
 	// in environments where users set HTTP_PROXY/HTTPS_PROXY for outbound
-	// traffic.
-	transport := &http.Transport{Proxy: nil}
+	// traffic. Disable keep-alive connections because the detector has no
+	// shutdown path: an idle connection (and its read/write goroutines) would
+	// otherwise outlive the detector.
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+	}
 	return &ResourceDetector{
 		endpoint:    defaultEndpoint,
 		ec2Endpoint: defaultEC2Endpoint,
@@ -115,8 +129,9 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 	}
 }
 
-// get performs a GET request against url and returns the response body.
-func (d *ResourceDetector) get(ctx context.Context, url string) ([]byte, int, error) {
+// get performs a GET request against url and returns the response body up to
+// maxBodySize bytes.
+func (d *ResourceDetector) get(ctx context.Context, url string, maxBodySize int64) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, 0, err
@@ -132,9 +147,12 @@ func (d *ResourceDetector) get(ctx context.Context, url string) ([]byte, int, er
 		return nil, resp.StatusCode, fmt.Errorf("metadata request returned status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySize+1))
 	if err != nil {
 		return nil, resp.StatusCode, err
+	}
+	if int64(len(body)) > maxBodySize {
+		return nil, resp.StatusCode, fmt.Errorf("metadata response exceeds %d bytes", maxBodySize)
 	}
 	return body, resp.StatusCode, nil
 }
@@ -144,7 +162,7 @@ func (d *ResourceDetector) get(ctx context.Context, url string) ([]byte, int, er
 // Nova instance: it is false when the metadata service cannot be reached or
 // when something other than the Nova metadata service answered the request.
 func (d *ResourceDetector) fetchMetadata(ctx context.Context) (*metadataResponse, bool, error) {
-	body, status, err := d.get(ctx, d.endpoint)
+	body, status, err := d.get(ctx, d.endpoint, maxMetadataSize)
 	if err != nil {
 		// A client error means the link-local address was answered by
 		// something that is not the Nova metadata service. A transport error
@@ -164,7 +182,7 @@ func (d *ResourceDetector) fetchMetadata(ctx context.Context) (*metadataResponse
 // instanceType queries the EC2 compatible metadata endpoint for the flavor of
 // the instance.
 func (d *ResourceDetector) instanceType(ctx context.Context) (string, error) {
-	body, _, err := d.get(ctx, d.ec2Endpoint)
+	body, _, err := d.get(ctx, d.ec2Endpoint, maxInstanceTypeSize)
 	if err != nil {
 		return "", err
 	}
@@ -180,6 +198,11 @@ func (d *ResourceDetector) instanceType(ctx context.Context) (string, error) {
 func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	meta, onNova, err := d.fetchMetadata(ctx)
 	if err != nil {
+		// Caller cancellation is a detection failure, not evidence that this
+		// process is running outside of Nova.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if !onNova {
 			return resource.Empty(), nil
 		}
@@ -213,7 +236,14 @@ func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, erro
 
 	// The EC2 compatible endpoint is not served by every OpenStack deployment,
 	// so a missing host.type is not reported as a partial resource.
-	if instanceType, typeErr := d.instanceType(ctx); typeErr == nil && instanceType != "" {
+	instanceType, typeErr := d.instanceType(ctx)
+	if typeErr != nil {
+		// As above, caller cancellation takes precedence over the optional
+		// endpoint being unavailable.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+	} else if instanceType != "" {
 		attrs = append(attrs, semconv.HostType(instanceType))
 	}
 

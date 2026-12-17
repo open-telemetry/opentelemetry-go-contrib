@@ -4,12 +4,17 @@
 package nova
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,6 +213,94 @@ func TestDetect_ConnectionRefused(t *testing.T) {
 	assert.Equal(t, resource.Empty(), res)
 }
 
+func TestDetect_ContextCanceled(t *testing.T) {
+	srv := newFakeServer(t, fullMetadata(), "m1.medium")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	res, err := newTestDetector(srv.url).Detect(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, res)
+}
+
+func TestDetect_CancelsInFlightRequest(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler func(block http.Handler) http.Handler
+	}{
+		{
+			name: "metadata",
+			handler: func(block http.Handler) http.Handler {
+				return block
+			},
+		},
+		{
+			name: "instance_type",
+			handler: func(block http.Handler) http.Handler {
+				mux := http.NewServeMux()
+				mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(fullMetadata())
+				})
+				mux.Handle(instanceTypePath, block)
+				return mux
+			},
+		},
+	}
+
+	type result struct {
+		res *resource.Resource
+		err error
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			aborted := make(chan struct{})
+			block := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+				close(aborted)
+			})
+			srv := httptest.NewServer(tc.handler(block))
+			t.Cleanup(srv.Close)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			results := make(chan result, 1)
+			d := newTestDetector(srv.URL)
+			go func() {
+				res, err := d.Detect(ctx)
+				results <- result{res: res, err: err}
+			}()
+
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatalf("%s request did not start", tc.name)
+			}
+
+			cancel()
+
+			select {
+			case res := <-results:
+				require.ErrorIs(t, res.err, context.Canceled)
+				assert.Nil(t, res.res)
+			case <-time.After(time.Second):
+				t.Fatal("Detect did not return after context cancellation")
+			}
+
+			select {
+			case <-aborted:
+			case <-time.After(time.Second):
+				t.Fatalf("%s request outlived Detect", tc.name)
+			}
+		})
+	}
+}
+
 func TestDetect_PartialFailure(t *testing.T) {
 	// Serve a metadata document with every field absent.
 	srv := newFakeServer(t, metadataResponse{}, "")
@@ -269,4 +362,216 @@ func TestDetect_WithAttributeFilter(t *testing.T) {
 		assert.True(t, ok, "expected %s to be present", kv.Key)
 		assert.Equal(t, kv.Value, val)
 	}
+}
+
+type countingRoundTripper struct {
+	base http.RoundTripper
+	path string
+	read *atomic.Int64
+}
+
+func (rt countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if req.URL.Path == rt.path {
+		resp.Body = &countingReadCloser{ReadCloser: resp.Body, read: rt.read}
+	}
+	return resp, nil
+}
+
+type countingReadCloser struct {
+	io.ReadCloser
+	read *atomic.Int64
+}
+
+func (r countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.read.Add(int64(n))
+	return n, err
+}
+
+func TestDetect_ResponseSizeLimit(t *testing.T) {
+	raw, err := json.Marshal(fullMetadata())
+	require.NoError(t, err)
+
+	startMetadataServer := func(t *testing.T, body string) string {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == metadataPath {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+
+	writeStream := func(w http.ResponseWriter, r *http.Request, prefix, chunk []byte, capBytes int64) {
+		var written int64
+		if len(prefix) > 0 {
+			n, writeErr := w.Write(prefix)
+			written += int64(n)
+			if writeErr != nil {
+				return
+			}
+		}
+		for written < capBytes {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			n, writeErr := w.Write(chunk)
+			written += int64(n)
+			if writeErr != nil {
+				return
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+	}
+
+	t.Run("metadata_exact_limit", func(t *testing.T) {
+		body := string(raw) + strings.Repeat(" ", maxMetadataSize-len(raw))
+		require.Len(t, body, maxMetadataSize)
+
+		res, err := newTestDetector(startMetadataServer(t, body)).Detect(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+
+		val, ok := res.Set().Value(semconv.HostIDKey)
+		require.True(t, ok)
+		assert.Equal(t, attribute.StringValue("b221c929-59b8-4c45-a6fa-104ee0b8b175"), val)
+	})
+
+	t.Run("metadata_over_limit", func(t *testing.T) {
+		body := string(raw) + strings.Repeat(" ", maxMetadataSize-len(raw)+1)
+		require.Len(t, body, maxMetadataSize+1)
+
+		res, err := newTestDetector(startMetadataServer(t, body)).Detect(t.Context())
+		require.ErrorContains(t, err, "exceeds")
+		assert.Nil(t, res)
+	})
+
+	t.Run("metadata_streaming_bounded", func(t *testing.T) {
+		const capBytes = 16 << 20
+		chunk := []byte(strings.Repeat(" ", 64<<10))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != metadataPath {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			writeStream(w, r, []byte(`{"uuid":"u1"`), chunk, capBytes)
+		}))
+		t.Cleanup(srv.Close)
+
+		var clientRead atomic.Int64
+		d := newTestDetector(srv.URL)
+		d.client.Transport = countingRoundTripper{
+			base: d.client.Transport,
+			path: metadataPath,
+			read: &clientRead,
+		}
+
+		res, err := d.Detect(t.Context())
+		require.ErrorContains(t, err, "exceeds")
+		assert.Nil(t, res)
+		assert.LessOrEqual(t, clientRead.Load(), int64(maxMetadataSize+1))
+	})
+
+	t.Run("instance_type_exact_limit", func(t *testing.T) {
+		flavor := strings.Repeat("a", maxInstanceTypeSize)
+		srv := newFakeServer(t, fullMetadata(), flavor)
+
+		res, err := newTestDetector(srv.url).Detect(t.Context())
+		require.NoError(t, err)
+
+		val, ok := res.Set().Value(semconv.HostTypeKey)
+		require.True(t, ok)
+		assert.Equal(t, attribute.StringValue(flavor), val)
+	})
+
+	t.Run("instance_type_over_limit", func(t *testing.T) {
+		flavor := strings.Repeat("a", maxInstanceTypeSize+1)
+		srv := newFakeServer(t, fullMetadata(), flavor)
+
+		res, err := newTestDetector(srv.url).Detect(t.Context())
+		require.NoError(t, err)
+
+		_, ok := res.Set().Value(semconv.HostTypeKey)
+		assert.False(t, ok, "oversized instance-type response must be rejected, not truncated")
+	})
+
+	t.Run("instance_type_streaming_bounded", func(t *testing.T) {
+		const capBytes = 1 << 20
+		chunk := []byte(strings.Repeat("a", 4<<10))
+
+		mux := http.NewServeMux()
+		mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+		})
+		mux.HandleFunc(instanceTypePath, func(w http.ResponseWriter, r *http.Request) {
+			writeStream(w, r, nil, chunk, capBytes)
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		var clientRead atomic.Int64
+		d := newTestDetector(srv.URL)
+		d.client.Transport = countingRoundTripper{
+			base: d.client.Transport,
+			path: instanceTypePath,
+			read: &clientRead,
+		}
+
+		res, err := d.Detect(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+
+		_, ok := res.Set().Value(semconv.HostTypeKey)
+		assert.False(t, ok, "oversized instance-type response must be rejected, not truncated")
+		assert.Equal(t, int64(maxInstanceTypeSize+1), clientRead.Load())
+	})
+}
+
+func TestDetect_ClosesConnection(t *testing.T) {
+	var open atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc(metadataPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fullMetadata())
+	})
+	mux.HandleFunc(instanceTypePath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("m1.medium"))
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	d := newTestDetector(srv.URL)
+
+	res, err := d.Detect(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	assert.Eventually(t, func() bool {
+		return open.Load() == 0
+	}, time.Second, 10*time.Millisecond)
 }
