@@ -5,6 +5,7 @@ package x_test
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -19,6 +20,19 @@ import (
 	"go.opentelemetry.io/contrib/otelconf"
 	"go.opentelemetry.io/contrib/otelconf/x"
 )
+
+func ExampleParseYAMLStrict() {
+	_, err := x.ParseYAMLStrict([]byte(`file_format: "1.2"
+instrumentation/development:
+  general:
+    http:
+      client:
+        known_methods: [GET, QUERY]
+`))
+	fmt.Println(err)
+	// Output:
+	// configuration schema validation failed: at "/instrumentation~1development/general/http/client/known_methods" (line 6, column 9): unrecognized field
+}
 
 func Example() {
 	b, err := os.ReadFile(filepath.Join("testdata", "v1.0.0.yaml"))
