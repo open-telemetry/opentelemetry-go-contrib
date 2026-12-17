@@ -25,6 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Convert array resource attribute values configured in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x`, `go.opentelemetry.io/contrib/otelconf/v0.2.0`, and `go.opentelemetry.io/contrib/otelconf/v0.3.0` to the corresponding OpenTelemetry slice attribute instead of a string such as `[a b]`. (#10625)
 - Support universe-prefixed (`u-*`) regions and zones when detecting `cloud.region` and `cloud.availability_zone` in `go.opentelemetry.io/contrib/detectors/gcp`. (#10539)
 - Do not record expected 3xx service outcomes (such as a conditional request answered with 304 Not Modified) as span errors in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, while preserving transport and deserialization errors on 3xx responses. (#10077)
 - Set the semantic convention `SchemaURL` on the `Tracer` and `Meter` instrumentation scopes in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10535)

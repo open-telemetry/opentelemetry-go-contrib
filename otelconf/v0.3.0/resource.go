@@ -18,7 +18,13 @@ func newResource(res *Resource) *resource.Resource {
 	attrs := make([]attribute.KeyValue, 0, len(res.Attributes))
 
 	for _, v := range res.Attributes {
-		attrs = append(attrs, kv.FromNameValue(v.Name, v.Value))
+		var typ string
+		if v.Type != nil {
+			if s, ok := v.Type.Value.(string); ok {
+				typ = s
+			}
+		}
+		attrs = append(attrs, kv.FromNameValueWithType(v.Name, v.Value, typ))
 	}
 
 	if res.SchemaUrl == nil {

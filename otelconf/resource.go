@@ -25,7 +25,11 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 
 	attrs := make([]attribute.KeyValue, 0, len(r.Attributes))
 	for _, v := range r.Attributes {
-		attrs = append(attrs, kv.FromNameValue(v.Name, v.Value))
+		var typ string
+		if v.Type != nil {
+			typ = string(*v.Type)
+		}
+		attrs = append(attrs, kv.FromNameValueWithType(v.Name, v.Value, typ))
 	}
 
 	var schema string
