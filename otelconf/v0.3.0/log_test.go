@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -936,4 +937,47 @@ func (*grpcLogsCollector) Export(
 	_ *collogpb.ExportLogsServiceRequest,
 ) (*collogpb.ExportLogsServiceResponse, error) {
 	return &collogpb.ExportLogsServiceResponse{}, nil
+}
+
+func Test_otlpGRPCLogExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCLogsCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCLogExporter(t.Context(), &OTLP{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+	assert.Error(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+}
+
+func Test_otlpHTTPLogExporterIgnoresInsecureEnv(t *testing.T) {
+	// The server serves plaintext HTTP. The configured endpoint has an https
+	// scheme, so the export must not reach it.
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", srv.URL)
+
+	exporter, err := otlpHTTPLogExporter(t.Context(), &OTLP{
+		Endpoint: new("https" + srv.URL[len("http"):] + "/v1/logs"),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+	assert.Error(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+	assert.Zero(t, requests.Load())
 }

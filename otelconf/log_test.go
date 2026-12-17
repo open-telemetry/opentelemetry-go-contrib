@@ -1047,3 +1047,23 @@ func Test_otlpHTTPLogExporterEndpointWithOtherScheme(t *testing.T) {
 
 	assert.Equal(t, []string{"/custom/logs"}, configured.Paths())
 }
+
+func Test_otlpGRPCLogExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCLogsCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCLogExporter(t.Context(), &OTLPGrpcExporter{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	logFactory := sdklogtest.RecordFactory{Body: attribute.StringValue("test")}
+	assert.Error(t, exporter.Export(t.Context(), []sdklog.Record{logFactory.NewRecord()}))
+}

@@ -184,19 +184,25 @@ func otlpGRPCSpanExporter(ctx context.Context, otlpConfig *OTLP) (sdktrace.SpanE
 
 			u = &url.URL{Host: endpoint}
 		}
-		// ParseRequestURI leaves the Host field empty when no
-		// scheme is specified (i.e. localhost:4317). This check is
-		// here to support the case where a user may not specify a
-		// scheme. The code does its best effort here by using
-		// otlpConfig.Endpoint as-is in that case.
-		if u.Host != "" {
-			opts = append(opts, otlptracegrpc.WithEndpoint(u.Host))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the transport
+			// security from the scheme, so it is not taken from an endpoint or
+			// insecure environment variable.
+			opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
 		} else {
-			opts = append(opts, otlptracegrpc.WithEndpoint(*otlpConfig.Endpoint))
-		}
-
-		if u.Scheme == "http" || (u.Scheme != "https" && otlpConfig.Insecure != nil && *otlpConfig.Insecure) {
-			opts = append(opts, otlptracegrpc.WithInsecure())
+			// ParseRequestURI leaves the Host field empty when no
+			// scheme is specified (i.e. localhost:4317). This check is
+			// here to support the case where a user may not specify a
+			// scheme. The code does its best effort here by using
+			// otlpConfig.Endpoint as-is in that case.
+			if u.Host != "" {
+				opts = append(opts, otlptracegrpc.WithEndpoint(u.Host))
+			} else {
+				opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+			}
+			if otlpConfig.Insecure != nil && *otlpConfig.Insecure {
+				opts = append(opts, otlptracegrpc.WithInsecure())
+			}
 		}
 	}
 
@@ -240,19 +246,27 @@ func otlpHTTPSpanExporter(ctx context.Context, otlpConfig *OTLP) (sdktrace.SpanE
 		if err != nil {
 			return nil, err
 		}
-		opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
-
-		if u.Scheme == "http" {
-			opts = append(opts, otlptracehttp.WithInsecure())
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
+			// path, so neither is taken from an endpoint environment variable.
+			opts = append(opts, otlptracehttp.WithEndpointURL(*otlpConfig.Endpoint))
+			if u.Path == "" {
+				// WithEndpointURL uses the root path for a URL without a path.
+				opts = append(opts, otlptracehttp.WithURLPath("/v1/traces"))
+			}
 		} else {
+			opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
+			if u.Path != "" {
+				opts = append(opts, otlptracehttp.WithURLPath(u.Path))
+			}
+		}
+
+		if u.Scheme != "http" {
 			tlsConfig, err := tls.CreateConfig(otlpConfig.Certificate, otlpConfig.ClientCertificate, otlpConfig.ClientKey)
 			if err != nil {
 				return nil, err
 			}
 			opts = append(opts, otlptracehttp.WithTLSClientConfig(tlsConfig))
-		}
-		if u.Path != "" {
-			opts = append(opts, otlptracehttp.WithURLPath(u.Path))
 		}
 	}
 	if otlpConfig.Compression != nil {

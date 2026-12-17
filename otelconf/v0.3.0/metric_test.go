@@ -15,6 +15,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2039,4 +2040,87 @@ func (*grpcMetricCollector) Export(
 	_ *v1.ExportMetricsServiceRequest,
 ) (*v1.ExportMetricsServiceResponse, error) {
 	return &v1.ExportMetricsServiceResponse{}, nil
+}
+
+func Test_otlpGRPCMetricExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCMetricCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCMetricExporter(t.Context(), &OTLPMetric{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	res, err := resource.New(t.Context())
+	require.NoError(t, err)
+
+	assert.Error(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{
+		Resource: res,
+		ScopeMetrics: []metricdata.ScopeMetrics{
+			{
+				Metrics: []metricdata.Metrics{
+					{
+						Name: "test-metric",
+						Data: metricdata.Gauge[int64]{
+							DataPoints: []metricdata.DataPoint[int64]{
+								{
+									Value: 1,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}))
+}
+
+func Test_otlpHTTPMetricExporterIgnoresInsecureEnv(t *testing.T) {
+	// The server serves plaintext HTTP. The configured endpoint has an https
+	// scheme, so the export must not reach it.
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srv.URL)
+
+	exporter, err := otlpHTTPMetricExporter(t.Context(), &OTLPMetric{
+		Endpoint: new("https" + srv.URL[len("http"):] + "/v1/metrics"),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	res, err := resource.New(t.Context())
+	require.NoError(t, err)
+
+	assert.Error(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{
+		Resource: res,
+		ScopeMetrics: []metricdata.ScopeMetrics{
+			{
+				Metrics: []metricdata.Metrics{
+					{
+						Name: "test-metric",
+						Data: metricdata.Gauge[int64]{
+							DataPoints: []metricdata.DataPoint[int64]{
+								{
+									Value: 1,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}))
+	assert.Zero(t, requests.Load())
 }

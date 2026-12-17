@@ -1188,3 +1188,28 @@ func startTLSServer(t *testing.T, h http.Handler) (serverURL, caFile string) {
 
 	return srv.URL, caFile
 }
+
+func Test_otlpGRPCSpanExporterIgnoresInsecureEnv(t *testing.T) {
+	// The collector serves plaintext gRPC. The configured endpoint has an
+	// https scheme, so the export must not reach it.
+	n, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	startGRPCTraceCollector(t, n, nil)
+
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://"+n.Addr().String())
+
+	exporter, err := otlpGRPCSpanExporter(t.Context(), &OTLPGrpcExporter{
+		Endpoint: new("https://" + n.Addr().String()),
+		Timeout:  new(1000),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, exporter.Shutdown(t.Context())) }()
+
+	input := tracetest.SpanStubs{
+		{
+			Name: "test-span",
+		},
+	}
+
+	assert.Error(t, exporter.ExportSpans(t.Context(), input.Snapshots()))
+}

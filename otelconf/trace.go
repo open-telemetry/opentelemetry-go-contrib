@@ -236,19 +236,25 @@ func otlpGRPCSpanExporter(ctx context.Context, otlpConfig *OTLPGrpcExporter) (sd
 
 			u = &url.URL{Host: endpoint}
 		}
-		// ParseRequestURI leaves the Host field empty when no
-		// scheme is specified (i.e. localhost:4317). This check is
-		// here to support the case where a user may not specify a
-		// scheme. The code does its best effort here by using
-		// otlpConfig.Endpoint as-is in that case.
-		if u.Host != "" {
-			opts = append(opts, otlptracegrpc.WithEndpoint(u.Host))
+		if u.Scheme == "http" || u.Scheme == "https" {
+			// Unlike WithEndpoint, WithEndpointURL also sets the transport
+			// security from the scheme, so it is not taken from an endpoint or
+			// insecure environment variable.
+			opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
 		} else {
-			opts = append(opts, otlptracegrpc.WithEndpoint(*otlpConfig.Endpoint))
-		}
-
-		if u.Scheme == "http" || (u.Scheme != "https" && otlpConfig.Tls != nil && otlpConfig.Tls.Insecure != nil && *otlpConfig.Tls.Insecure) {
-			opts = append(opts, otlptracegrpc.WithInsecure())
+			// ParseRequestURI leaves the Host field empty when no
+			// scheme is specified (i.e. localhost:4317). This check is
+			// here to support the case where a user may not specify a
+			// scheme. The code does its best effort here by using
+			// otlpConfig.Endpoint as-is in that case.
+			if u.Host != "" {
+				opts = append(opts, otlptracegrpc.WithEndpoint(u.Host))
+			} else {
+				opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+			}
+			if otlpConfig.Tls != nil && otlpConfig.Tls.Insecure != nil && *otlpConfig.Tls.Insecure {
+				opts = append(opts, otlptracegrpc.WithInsecure())
+			}
 		}
 	}
 
