@@ -7,6 +7,7 @@
 package semconv
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,33 +52,68 @@ func TestSplitHostPort(t *testing.T) {
 	}
 }
 
-func TestStandardizeHTTPMethod(t *testing.T) {
+func TestNewMethodLookupFrom(t *testing.T) {
 	tests := []struct {
-		method string
-		want   string
+		name    string
+		methods []string
+		want    []string
 	}{
-		{"GET", "GET"},
-		{"get", "GET"},
-		{"POST", "POST"},
-		{"post", "POST"},
-		{"PUT", "PUT"},
-		{"put", "PUT"},
-		{"DELETE", "DELETE"},
-		{"delete", "DELETE"},
-		{"HEAD", "HEAD"},
-		{"head", "HEAD"},
-		{"OPTIONS", "OPTIONS"},
-		{"options", "OPTIONS"},
-		{"CONNECT", "CONNECT"},
-		{"connect", "CONNECT"},
-		{"TRACE", "TRACE"},
-		{"trace", "TRACE"},
-		{"PATCH", "PATCH"},
-		{"patch", "PATCH"},
-		{"unknown", "_OTHER"},
-		{"", "_OTHER"},
+		{
+			name: "default methods",
+			want: []string{
+				"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS",
+				"PATCH", "POST", "PUT", "TRACE", "QUERY",
+			},
+		},
+		{
+			name:    "custom methods replace defaults",
+			methods: []string{"FOO", "BAR"},
+			want:    []string{"FOO", "BAR"},
+		},
+		{
+			name:    "empty environment value",
+			methods: strings.Split("", ","),
+			want:    []string{},
+		},
+		{
+			name:    "only separators and whitespace",
+			methods: strings.Split(" , ", ","),
+			want:    []string{},
+		},
+		{
+			name:    "case sensitive methods",
+			methods: []string{"get", "FOO"},
+			want:    []string{"get", "FOO"},
+		},
+		{
+			name:    "empty entries are ignored",
+			methods: []string{"GET", "", "POST"},
+			want:    []string{"GET", "POST"},
+		},
 	}
-	for _, test := range tests {
-		assert.Equal(t, test.want, standardizeHTTPMethod(test.method))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := newMethodLookupFrom(tt.methods)
+			assert.Len(t, got, len(tt.want))
+
+			for _, method := range tt.want {
+				assert.Contains(t, got, method)
+			}
+		})
 	}
+}
+
+func TestNewMethodLookupReadsEnvironment(t *testing.T) {
+	t.Setenv(knownHTTPMethodsEnv, "GET,FOO")
+
+	lookup := newMethodLookup()
+	assert.Contains(t, lookup, "GET")
+	assert.Contains(t, lookup, "FOO")
+	assert.NotContains(t, lookup, "POST")
+
+	t.Setenv(knownHTTPMethodsEnv, "")
+
+	lookup = newMethodLookup()
+	assert.Empty(t, lookup)
 }

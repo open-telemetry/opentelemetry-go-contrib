@@ -49,9 +49,6 @@ func Middleware(service string, opts ...Option) gin.HandlerFunc {
 	if cfg.MeterProvider == nil {
 		cfg.MeterProvider = otel.GetMeterProvider()
 	}
-	if cfg.SpanNameFormatter == nil {
-		cfg.SpanNameFormatter = defaultSpanNameFormatter
-	}
 
 	meter := cfg.MeterProvider.Meter(
 		ScopeName,
@@ -62,6 +59,10 @@ func Middleware(service string, opts ...Option) gin.HandlerFunc {
 		RecordRequestBodySize:  true,
 		RecordResponseBodySize: true,
 	})
+
+	if cfg.SpanNameFormatter == nil {
+		cfg.SpanNameFormatter = defaultSpanNameFormatter(sc.SpanMethod)
+	}
 
 	return func(c *gin.Context) {
 		requestStartTime := time.Now()

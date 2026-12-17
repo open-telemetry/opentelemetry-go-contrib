@@ -277,7 +277,7 @@ func TestNewTraceRequest_Client(t *testing.T) {
 	req.Header.Set("User-Agent", "go-test-agent")
 
 	want := []attribute.KeyValue{
-		attribute.String("http.request.method", "POST"),
+		attribute.String("http.request.method", "_OTHER"),
 		attribute.String("http.request.method_original", "pOST"),
 		attribute.String("url.full", url),
 		attribute.String("server.address", "example.com"),
@@ -286,6 +286,97 @@ func TestNewTraceRequest_Client(t *testing.T) {
 	}
 	client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
 	assert.ElementsMatch(t, want, client.RequestTraceAttrs(req))
+}
+
+func TestHTTPMethodLookupFromEnvironment(t *testing.T) {
+	tests := []struct {
+		name       string
+		methods    string
+		method     string
+		wantMethod string
+		wantSpan   string
+	}{
+		{
+			name:       "custom methods",
+			methods:    "GET,CUSTOM",
+			method:     "CUSTOM",
+			wantMethod: "CUSTOM",
+			wantSpan:   "CUSTOM",
+		},
+		{
+			name:       "empty methods",
+			methods:    "",
+			method:     "CUSTOM",
+			wantMethod: "_OTHER",
+			wantSpan:   "HTTP",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", tt.methods)
+
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				tt.method,
+				"http://example.com/path",
+				nil,
+			)
+
+			// Client paths.
+			client := semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{})
+
+			assert.Equal(t, tt.wantSpan, client.SpanName(req))
+
+			clientTraceAttrs := client.RequestTraceAttrs(req)
+			assert.Contains(t, clientTraceAttrs,
+				attribute.String("http.request.method", tt.wantMethod))
+
+			if tt.wantMethod == "_OTHER" {
+				assert.Contains(t, clientTraceAttrs,
+					attribute.String("http.request.method_original", tt.method))
+			} else {
+				assert.NotContains(t, clientTraceAttrs,
+					attribute.String("http.request.method_original", tt.method))
+			}
+
+			clientMetricAttrs := client.MetricAttributes(req, nil, 200, nil)
+			assert.Contains(t, clientMetricAttrs,
+				attribute.String("http.request.method", tt.wantMethod))
+
+			activeRequestsOption := client.ActiveRequestsOption(req, nil)
+			activeRequestsAttrs := metric.NewAddConfig(
+				[]metric.AddOption{activeRequestsOption},
+			).Attributes()
+			assert.Contains(t, activeRequestsAttrs.ToSlice(),
+				attribute.String("http.request.method", tt.wantMethod))
+
+			// Server paths.
+			server := semconv.NewHTTPServer(nil, semconv.HTTPServerOptions{})
+
+			assert.Equal(t, tt.wantSpan, server.SpanName(req))
+
+			serverTraceAttrs := server.RequestTraceAttrs(
+				"",
+				req,
+				semconv.RequestTraceAttrsOpts{},
+			)
+			assert.Contains(t, serverTraceAttrs,
+				attribute.String("http.request.method", tt.wantMethod))
+
+			if tt.wantMethod == "_OTHER" {
+				assert.Contains(t, serverTraceAttrs,
+					attribute.String("http.request.method_original", tt.method))
+			} else {
+				assert.NotContains(t, serverTraceAttrs,
+					attribute.String("http.request.method_original", tt.method))
+			}
+
+			serverMetricAttrs := server.MetricAttributes("", req, 200, "", nil)
+			assert.Contains(t, serverMetricAttrs,
+				attribute.String("http.request.method", tt.wantMethod))
+		})
+	}
 }
 
 func TestNewTraceResponse_Client(t *testing.T) {
@@ -326,7 +417,7 @@ func TestClientRequest(t *testing.T) {
 	req.Header.Set("User-Agent", "go-test-agent")
 
 	want := []attribute.KeyValue{
-		attribute.String("http.request.method", "POST"),
+		attribute.String("http.request.method", "_OTHER"),
 		attribute.String("http.request.method_original", "pOST"),
 		attribute.String("url.full", url),
 		attribute.String("server.address", "example.com"),

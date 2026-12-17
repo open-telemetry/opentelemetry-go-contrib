@@ -9,6 +9,7 @@ backwards incompatible ways as feedback is applied.
 ## Features
 
 - [Include Opt-In Metrics](#include-opt-in-metrics)
+- [Known HTTP Methods](#known-http-methods)
 - [Include Opt-In Metric Attributes](#include-opt-in-metric-attributes)
 
 ### Include Opt-In Metrics
@@ -25,12 +26,34 @@ The supported metrics are:
 - `http.client.active_requests`, produced by `Transport`. A request is counted
   from the start of `RoundTrip` until the underlying `RoundTripper` returns.
 - `http.client.request.body.size`, produced by `Transport`.
-- `http.server.request.body.size` and `http.server.response.body.size`, produced by `Handler` and `Middleware`.
+- `http.server.request.body.size` and `http.server.response.body.size`, produced
+  by `Handler` and `Middleware`.
 
 The body-size metrics are disabled by default and can be enabled independently.
 
 Unknown names are ignored. Once the metrics API supports the opt-in metric
 advisory parameter, this environment variable will be replaced by it.
+
+### Known HTTP Methods
+
+The `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` environment variable configures
+the HTTP methods recognized by the instrumentation. Set it to a comma-separated
+list of method names:
+
+```console
+export OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS=GET,POST,PUT,DELETE,QUERY
+```
+
+Method matching is case-sensitive. For example, `GET` and `get` are treated as
+different method names.
+
+When this variable is set, its list replaces the default known methods; it does
+not add to them. The default list is `CONNECT`, `DELETE`, `GET`, `HEAD`,
+`OPTIONS`, `PATCH`, `POST`, `PUT`, `QUERY`, and `TRACE`. Include any default
+methods you want to keep when providing a custom list.
+
+The environment variable is read when the instrumentation is constructed.
+Changes made afterward do not affect already-constructed instrumentation.
 
 ### Include Opt-In Metric Attributes
 

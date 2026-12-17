@@ -171,8 +171,17 @@ func TestSDKIntegration(t *testing.T) {
 			method:       "post",
 			path:         "/book/foo",
 			reqFunc:      nil,
-			wantSpanName: "POST /book/{title}",
-			wantMethod:   http.MethodPost,
+			wantSpanName: "HTTP /book/{title}",
+			wantMethod:   "_OTHER",
+			wantRoute:    "/book/{title}",
+		},
+		{
+			name:         "default QUERY method",
+			method:       "QUERY",
+			path:         "/book/foo",
+			reqFunc:      nil,
+			wantSpanName: "QUERY /book/{title}",
+			wantMethod:   "QUERY",
 			wantRoute:    "/book/{title}",
 		},
 		{
@@ -500,6 +509,7 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 		name       string
 		methods    []string
 		wantMethod string
+		wantRoute  string
 		wantSpan   string
 	}{
 		{
@@ -511,8 +521,8 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 		{
 			name:       "lowercase",
 			methods:    []string{"get"},
-			wantMethod: http.MethodGet,
-			wantSpan:   "GET",
+			wantMethod: "_OTHER",
+			wantSpan:   "HTTP",
 		},
 		{
 			name: "non-standard",
@@ -583,6 +593,152 @@ func TestRouteNotFoundMetricAttributesUseNormalizedMethod(t *testing.T) {
 	}
 }
 
+func TestKnownHTTPMethodsEnvTelemetry(t *testing.T) {
+	tests := []struct {
+		name                string
+		envValue            string
+		wantFOOMethod       string
+		wantFOOSpanName     string
+		wantPOSTMethod      string
+		wantPOSTSpanName    string
+		wantUnmatchedMethod string
+		wantUnmatchedSpan   string
+	}{
+		{
+			name:                "replacement list",
+			envValue:            "GET,FOO",
+			wantFOOMethod:       "FOO",
+			wantFOOSpanName:     "FOO /book/{title}",
+			wantPOSTMethod:      "_OTHER",
+			wantPOSTSpanName:    "HTTP /book/{title}",
+			wantUnmatchedMethod: "GET",
+			wantUnmatchedSpan:   "GET",
+		},
+		{
+			name:                "empty override",
+			envValue:            "",
+			wantFOOMethod:       "_OTHER",
+			wantFOOSpanName:     "HTTP /book/{title}",
+			wantPOSTMethod:      "_OTHER",
+			wantPOSTSpanName:    "HTTP /book/{title}",
+			wantUnmatchedMethod: "_OTHER",
+			wantUnmatchedSpan:   "HTTP",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", tc.envValue)
+
+			sr := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+			router := mux.NewRouter()
+			router.Use(otelmux.Middleware("foobar",
+				otelmux.WithTracerProvider(tp),
+				otelmux.WithMeterProvider(mp),
+			))
+			router.HandleFunc("/book/{title}", ok)
+			router.Host("localhost").HandlerFunc(ok)
+
+			for _, req := range []struct {
+				method string
+				path   string
+				host   string
+			}{
+				{method: "FOO", path: "/book/go", host: "example.com"},
+				{method: http.MethodPost, path: "/book/go", host: "example.com"},
+				{method: http.MethodGet, path: "/", host: "localhost"},
+			} {
+				r := httptest.NewRequestWithContext(
+					t.Context(),
+					req.method,
+					"http://"+req.host+req.path,
+					http.NoBody,
+				)
+				r.Host = req.host
+				router.ServeHTTP(httptest.NewRecorder(), r)
+			}
+
+			spans := sr.Ended()
+			require.Len(t, spans, 3)
+
+			methodAttr := func(s sdktrace.ReadOnlySpan) string {
+				for _, a := range s.Attributes() {
+					if a.Key == semconv.HTTPRequestMethodKey {
+						return a.Value.AsString()
+					}
+				}
+				return ""
+			}
+
+			assert.Equal(t, tc.wantFOOSpanName, spans[0].Name())
+			assert.Equal(t, tc.wantFOOMethod, methodAttr(spans[0]))
+			assert.Equal(t, tc.wantPOSTSpanName, spans[1].Name())
+			assert.Equal(t, tc.wantPOSTMethod, methodAttr(spans[1]))
+
+			// The unmatched request has no route template, so its span
+			// name is the normalized method (or HTTP for _OTHER).
+			assert.Equal(t, tc.wantUnmatchedSpan, spans[2].Name())
+			assert.Equal(t, tc.wantUnmatchedMethod, methodAttr(spans[2]))
+
+			for _, a := range spans[2].Attributes() {
+				assert.NotEqual(t, semconv.HTTPRouteKey, a.Key)
+			}
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+
+			var metricMethods []string
+			var matchedRoutePresent bool
+			var unmatchedRouteAbsent bool
+
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != "http.server.request.duration" {
+						continue
+					}
+
+					hist, ok := m.Data.(metricdata.Histogram[float64])
+					require.True(t, ok)
+
+					for _, dp := range hist.DataPoints {
+						var dpMethod string
+						var hasRoute bool
+
+						for _, a := range dp.Attributes.ToSlice() {
+							switch a.Key {
+							case semconv.HTTPRequestMethodKey:
+								dpMethod = a.Value.AsString()
+							case semconv.HTTPRouteKey:
+								hasRoute = true
+							}
+						}
+
+						if dpMethod != "" {
+							metricMethods = append(metricMethods, dpMethod)
+						}
+
+						if hasRoute {
+							matchedRoutePresent = true
+						} else if dpMethod == tc.wantUnmatchedMethod {
+							unmatchedRouteAbsent = true
+						}
+					}
+				}
+			}
+
+			assert.Contains(t, metricMethods, tc.wantFOOMethod)
+			assert.Contains(t, metricMethods, tc.wantPOSTMethod)
+			assert.Contains(t, metricMethods, tc.wantUnmatchedMethod)
+			assert.True(t, matchedRoutePresent, "http.route should be set for matched routes")
+			assert.True(t, unmatchedRouteAbsent, "http.route should be absent for the unmatched route")
+		})
+	}
+}
+
 func TestHandlerWithMetricAttributesFn(t *testing.T) {
 	const (
 		serverRequestSize  = "http.server.request.body.size"
@@ -644,12 +800,12 @@ func TestHandlerWithMetricAttributesFn(t *testing.T) {
 				d, ok := m.Data.(metricdata.Histogram[int64])
 				assert.True(t, ok)
 				assert.Len(t, d.DataPoints, 1)
-				containsAttributes(t, d.DataPoints[0].Attributes, testCases[0].wantAdditionalAttribute)
+				containsAttributes(t, d.DataPoints[0].Attributes, tc.wantAdditionalAttribute)
 			case serverDuration:
 				d, ok := m.Data.(metricdata.Histogram[float64])
 				assert.True(t, ok)
 				assert.Len(t, d.DataPoints, 1)
-				containsAttributes(t, d.DataPoints[0].Attributes, testCases[0].wantAdditionalAttribute)
+				containsAttributes(t, d.DataPoints[0].Attributes, tc.wantAdditionalAttribute)
 			default:
 				// Intentional failure to keep the test updated with changes in metrics
 				t.Errorf("Unexpected metric name")

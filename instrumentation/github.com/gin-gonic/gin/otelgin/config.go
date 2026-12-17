@@ -7,8 +7,6 @@ package otelgin
 
 import (
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel/attribute"
@@ -30,23 +28,16 @@ type config struct {
 }
 
 // defaultSpanNameFormatter is the default span name formatter.
-var defaultSpanNameFormatter SpanNameFormatter = func(c *gin.Context) string {
-	method := strings.ToUpper(c.Request.Method)
-	if !slices.Contains([]string{
-		http.MethodGet, http.MethodHead,
-		http.MethodPost, http.MethodPut,
-		http.MethodPatch, http.MethodDelete,
-		http.MethodConnect, http.MethodOptions,
-		http.MethodTrace,
-	}, method) {
-		method = "HTTP"
-	}
+func defaultSpanNameFormatter(spanMethod func(string) string) SpanNameFormatter {
+	return func(c *gin.Context) string {
+		method := spanMethod(c.Request.Method)
 
-	if path := c.FullPath(); path != "" {
-		return method + " " + path
-	}
+		if path := c.FullPath(); path != "" {
+			return method + " " + path
+		}
 
-	return method
+		return method
+	}
 }
 
 // Filter is a predicate used to determine whether a given http.request should
