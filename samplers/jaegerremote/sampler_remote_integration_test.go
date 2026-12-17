@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -16,6 +15,7 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/samplers/jaegerremote"
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/testutils"
 )
 
@@ -41,9 +41,9 @@ func TestRemotelyControlledSampler_Attributes(t *testing.T) {
 
 	t.Run("probabilistic", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{
-				StrategyType: jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-				ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+			&sampling.StrategyResponse{
+				StrategyType: sampling.StrategyTypeProbabilistic,
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 					SamplingRate: testDefaultSamplingProbability,
 				},
 			})
@@ -56,9 +56,9 @@ func TestRemotelyControlledSampler_Attributes(t *testing.T) {
 
 	t.Run("ratelimitng", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{
-				StrategyType: jaeger_api_v2.SamplingStrategyType_RATE_LIMITING,
-				RateLimitingSampling: &jaeger_api_v2.RateLimitingSamplingStrategy{
+			&sampling.StrategyResponse{
+				StrategyType: sampling.StrategyTypeRateLimiting,
+				RateLimitingSampling: &sampling.RateLimitingStrategy{
 					MaxTracesPerSecond: 1,
 				},
 			})
@@ -71,7 +71,7 @@ func TestRemotelyControlledSampler_Attributes(t *testing.T) {
 
 	t.Run("per operation", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{OperationSampling: &jaeger_api_v2.PerOperationSamplingStrategies{
+			&sampling.StrategyResponse{OperationSampling: &sampling.PerOperationStrategies{
 				DefaultSamplingProbability:       testDefaultSamplingProbability,
 				DefaultLowerBoundTracesPerSecond: 1.0,
 			}})
@@ -101,9 +101,9 @@ func TestRemotelyControlledSampler_AttributesDisabled(t *testing.T) {
 
 	t.Run("probabilistic", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{
-				StrategyType: jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-				ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+			&sampling.StrategyResponse{
+				StrategyType: sampling.StrategyTypeProbabilistic,
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 					SamplingRate: testDefaultSamplingProbability,
 				},
 			})
@@ -116,9 +116,9 @@ func TestRemotelyControlledSampler_AttributesDisabled(t *testing.T) {
 
 	t.Run("ratelimitng", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{
-				StrategyType: jaeger_api_v2.SamplingStrategyType_RATE_LIMITING,
-				RateLimitingSampling: &jaeger_api_v2.RateLimitingSamplingStrategy{
+			&sampling.StrategyResponse{
+				StrategyType: sampling.StrategyTypeRateLimiting,
+				RateLimitingSampling: &sampling.RateLimitingStrategy{
 					MaxTracesPerSecond: 1,
 				},
 			})
@@ -131,7 +131,7 @@ func TestRemotelyControlledSampler_AttributesDisabled(t *testing.T) {
 
 	t.Run("per operation", func(t *testing.T) {
 		agent.AddSamplingStrategy("client app",
-			&jaeger_api_v2.SamplingStrategyResponse{OperationSampling: &jaeger_api_v2.PerOperationSamplingStrategies{
+			&sampling.StrategyResponse{OperationSampling: &sampling.PerOperationStrategies{
 				DefaultSamplingProbability:       testDefaultSamplingProbability,
 				DefaultLowerBoundTracesPerSecond: 1.0,
 			}})

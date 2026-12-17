@@ -23,13 +23,13 @@ import (
 	"math"
 	"sync"
 
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/x"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/ratelimiter"
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 )
 
 const (
@@ -282,7 +282,7 @@ type perOperationSamplerParams struct {
 	OperationNameLateBinding bool
 
 	// Initial configuration of the sampling strategies (usually retrieved from the backend by Remote Sampler).
-	Strategies *jaeger_api_v2.PerOperationSamplingStrategies
+	Strategies *sampling.PerOperationStrategies
 }
 
 // newPerOperationSampler returns a new perOperationSampler.
@@ -291,7 +291,7 @@ func newPerOperationSampler(params perOperationSamplerParams, attributesDisabled
 		params.MaxOperations = defaultMaxOperations
 	}
 	if params.Strategies == nil {
-		params.Strategies = &jaeger_api_v2.PerOperationSamplingStrategies{}
+		params.Strategies = &sampling.PerOperationStrategies{}
 	}
 	samplers := make(map[string]*guaranteedThroughputProbabilisticSampler)
 	for _, strategy := range params.Strategies.PerOperationStrategies {
@@ -351,7 +351,7 @@ func (*perOperationSampler) Description() string {
 	return "perOperationSampler{}"
 }
 
-func (s *perOperationSampler) update(strategies *jaeger_api_v2.PerOperationSamplingStrategies) {
+func (s *perOperationSampler) update(strategies *sampling.PerOperationStrategies) {
 	if strategies == nil {
 		return
 	}

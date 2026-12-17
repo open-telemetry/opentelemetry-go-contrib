@@ -26,13 +26,14 @@ import (
 	"strings"
 	"testing"
 
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/x"
 	oteltrace "go.opentelemetry.io/otel/trace"
+
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 )
 
 const (
@@ -165,13 +166,13 @@ func TestGuaranteedThroughputProbabilisticSamplerUpdate(t *testing.T) {
 }
 
 func TestAdaptiveSampler(t *testing.T) {
-	samplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+	samplingRates := []*sampling.OperationStrategy{
 		{
 			Operation:             testOperationName,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: testDefaultSamplingProbability},
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: testDefaultSamplingProbability},
 		},
 	}
-	strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       testDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: 1.0,
 		PerOperationStrategies:           samplingRates,
@@ -206,14 +207,14 @@ func TestAdaptiveSampler(t *testing.T) {
 }
 
 func TestAdaptiveSamplerProbabilitySampling(t *testing.T) {
-	strategies := func(operation string, defaultSamplingProbability float64) *jaeger_api_v2.PerOperationSamplingStrategies {
-		return &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := func(operation string, defaultSamplingProbability float64) *sampling.PerOperationStrategies {
+		return &sampling.PerOperationStrategies{
 			DefaultSamplingProbability:       defaultSamplingProbability,
 			DefaultLowerBoundTracesPerSecond: 1.0,
-			PerOperationStrategies: []*jaeger_api_v2.OperationSamplingStrategy{
+			PerOperationStrategies: []*sampling.OperationStrategy{
 				{
 					Operation:             operation,
-					ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: 0.25},
+					ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: 0.25},
 				},
 			},
 		}
@@ -253,13 +254,13 @@ func TestAdaptiveSamplerProbabilitySampling(t *testing.T) {
 }
 
 func TestAdaptiveSamplerErrors(t *testing.T) {
-	strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       testDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: 2.0,
-		PerOperationStrategies: []*jaeger_api_v2.OperationSamplingStrategy{
+		PerOperationStrategies: []*sampling.OperationStrategy{
 			{
 				Operation:             testOperationName,
-				ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: -0.1},
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: -0.1},
 			},
 		},
 	}
@@ -281,13 +282,13 @@ func TestAdaptiveSamplerErrors(t *testing.T) {
 func TestAdaptiveSamplerUpdate(t *testing.T) {
 	samplingRate := 0.1
 	lowerBound := 2.0
-	samplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+	samplingRates := []*sampling.OperationStrategy{
 		{
 			Operation:             testOperationName,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: samplingRate},
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: samplingRate},
 		},
 	}
-	strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       testDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: lowerBound,
 		PerOperationStrategies:           samplingRates,
@@ -306,17 +307,17 @@ func TestAdaptiveSamplerUpdate(t *testing.T) {
 	newSamplingRate := 0.2
 	newLowerBound := 3.0
 	newDefaultSamplingProbability := 0.1
-	newSamplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+	newSamplingRates := []*sampling.OperationStrategy{
 		{
 			Operation:             testOperationName,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: newSamplingRate},
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: newSamplingRate},
 		},
 		{
 			Operation:             testFirstTimeOperationName,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: newSamplingRate},
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: newSamplingRate},
 		},
 	}
-	strategies = &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies = &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       newDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: newLowerBound,
 		PerOperationStrategies:           newSamplingRates,
@@ -329,13 +330,13 @@ func TestAdaptiveSamplerUpdate(t *testing.T) {
 }
 
 func TestMaxOperations(t *testing.T) {
-	samplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+	samplingRates := []*sampling.OperationStrategy{
 		{
 			Operation:             testOperationName,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: 0.1},
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: 0.1},
 		},
 	}
-	strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       testDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: 2.0,
 		PerOperationStrategies:           samplingRates,
@@ -427,13 +428,13 @@ func TestAttributes(t *testing.T) {
 	t.Run("per operation", func(t *testing.T) {
 		t.Parallel()
 
-		samplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+		samplingRates := []*sampling.OperationStrategy{
 			{
 				Operation:             testOperationName,
-				ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: testDefaultSamplingProbability},
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: testDefaultSamplingProbability},
 			},
 		}
-		strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+		strategies := &sampling.PerOperationStrategies{
 			DefaultSamplingProbability:       testDefaultSamplingProbability,
 			DefaultLowerBoundTracesPerSecond: 1.0,
 			PerOperationStrategies:           samplingRates,
@@ -464,13 +465,13 @@ func TestAttributes(t *testing.T) {
 	t.Run("per operation attributes disabled", func(t *testing.T) {
 		t.Parallel()
 
-		samplingRates := []*jaeger_api_v2.OperationSamplingStrategy{
+		samplingRates := []*sampling.OperationStrategy{
 			{
 				Operation:             testOperationName,
-				ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: testDefaultSamplingProbability},
+				ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: testDefaultSamplingProbability},
 			},
 		}
-		strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+		strategies := &sampling.PerOperationStrategies{
 			DefaultSamplingProbability:       testDefaultSamplingProbability,
 			DefaultLowerBoundTracesPerSecond: 1.0,
 			PerOperationStrategies:           samplingRates,
@@ -631,7 +632,7 @@ func TestGuaranteedThroughputProbabilisticSamplerTraceState(t *testing.T) {
 func TestPerOperationSamplerNilStrategies(t *testing.T) {
 	testCases := []struct {
 		name               string
-		strategies         *jaeger_api_v2.PerOperationSamplingStrategies
+		strategies         *sampling.PerOperationStrategies
 		wantValidOperation bool
 	}{
 		{
@@ -641,10 +642,10 @@ func TestPerOperationSamplerNilStrategies(t *testing.T) {
 		},
 		{
 			name: "nil entry and missing probabilisticSampling skipped while valid entry preserved",
-			strategies: &jaeger_api_v2.PerOperationSamplingStrategies{
+			strategies: &sampling.PerOperationStrategies{
 				DefaultSamplingProbability:       0.0,
 				DefaultLowerBoundTracesPerSecond: 0.0,
-				PerOperationStrategies: []*jaeger_api_v2.OperationSamplingStrategy{
+				PerOperationStrategies: []*sampling.OperationStrategy{
 					nil,
 					{
 						Operation:             "incomplete-op",
@@ -652,7 +653,7 @@ func TestPerOperationSamplerNilStrategies(t *testing.T) {
 					},
 					{
 						Operation: testOperationName,
-						ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+						ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 							SamplingRate: 1.0,
 						},
 					},

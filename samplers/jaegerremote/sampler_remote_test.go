@@ -32,13 +32,13 @@ import (
 	"time"
 
 	"github.com/go-logr/logr/testr"
-	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/x"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
+	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/sampling"
 	"go.opentelemetry.io/contrib/samplers/jaegerremote/internal/testutils"
 )
 
@@ -85,18 +85,18 @@ func (c *testSamplingStrategyFetcher) Fetch(string) ([]byte, error) {
 type testSamplingStrategyParser struct{}
 
 func (*testSamplingStrategyParser) Parse(response []byte) (any, error) {
-	strategy := new(jaeger_api_v2.SamplingStrategyResponse)
+	strategy := new(sampling.StrategyResponse)
 
 	switch string(response) {
 	case "probabilistic":
-		strategy.StrategyType = jaeger_api_v2.SamplingStrategyType_PROBABILISTIC
-		strategy.ProbabilisticSampling = &jaeger_api_v2.ProbabilisticSamplingStrategy{
+		strategy.StrategyType = sampling.StrategyTypeProbabilistic
+		strategy.ProbabilisticSampling = &sampling.ProbabilisticStrategy{
 			SamplingRate: 0.85,
 		}
 		return strategy, nil
 	case "rateLimiting":
-		strategy.StrategyType = jaeger_api_v2.SamplingStrategyType_RATE_LIMITING
-		strategy.RateLimitingSampling = &jaeger_api_v2.RateLimitingSamplingStrategy{
+		strategy.StrategyType = sampling.StrategyTypeRateLimiting
+		strategy.RateLimitingSampling = &sampling.RateLimitingStrategy{
 			MaxTracesPerSecond: 100,
 		}
 		return strategy, nil
@@ -210,7 +210,7 @@ func TestRemotelyControlledSampler(t *testing.T) {
 	remoteSampler.setSampler(defaultSampler)
 
 	agent.AddSamplingStrategy("client app",
-		getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, testDefaultSamplingProbability))
+		getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, testDefaultSamplingProbability))
 	remoteSampler.UpdateSampler()
 	s1, ok := remoteSampler.sampler.(*probabilisticSampler)
 	assert.True(t, ok)
@@ -226,7 +226,7 @@ func TestRemotelyControlledSampler(t *testing.T) {
 	// Use a distinct startup strategy so the later assertion cannot be satisfied
 	// by pollControllerWithTicker's immediate update before the ticker fires.
 	agent.AddSamplingStrategy("client app",
-		getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_RATE_LIMITING, 1))
+		getSamplingStrategyResponse(sampling.StrategyTypeRateLimiting, 1))
 	c := make(chan time.Time)
 	ticker := &time.Ticker{C: c}
 	// reset closed so the next call to Close() correctly stops the polling goroutine
@@ -247,7 +247,7 @@ func TestRemotelyControlledSampler(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 
 	agent.AddSamplingStrategy("client app",
-		getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, testDefaultSamplingProbability))
+		getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, testDefaultSamplingProbability))
 	c <- time.Now() // force update based on timer
 	remoteSampler.Close()
 	<-done
@@ -301,9 +301,9 @@ func TestRemotelyControlledSampler_updateSampler(t *testing.T) {
 			initSampler, ok := sampler.sampler.(*probabilisticSampler)
 			assert.True(t, ok)
 
-			res := &jaeger_api_v2.SamplingStrategyResponse{
-				StrategyType: jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-				OperationSampling: &jaeger_api_v2.PerOperationSamplingStrategies{
+			res := &sampling.StrategyResponse{
+				StrategyType: sampling.StrategyTypeProbabilistic,
+				OperationSampling: &sampling.PerOperationStrategies{
 					DefaultSamplingProbability:       test.defaultProbability,
 					DefaultLowerBoundTracesPerSecond: 0.001,
 				},
@@ -311,9 +311,9 @@ func TestRemotelyControlledSampler_updateSampler(t *testing.T) {
 			for opName, prob := range test.probabilities {
 				res.OperationSampling.PerOperationStrategies = append(
 					res.OperationSampling.PerOperationStrategies,
-					&jaeger_api_v2.OperationSamplingStrategy{
+					&sampling.OperationStrategy{
 						Operation: opName,
-						ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+						ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 							SamplingRate: prob,
 						},
 					},
@@ -373,16 +373,16 @@ func TestRemotelyControlledSampler_multiStrategyResponse(t *testing.T) {
 	testUnusedOpName := "unused_op"
 	testUnusedOpSamplingRate := 0.0
 
-	res := &jaeger_api_v2.SamplingStrategyResponse{
-		StrategyType:          jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-		ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: defaultSampingRate},
-		OperationSampling: &jaeger_api_v2.PerOperationSamplingStrategies{
+	res := &sampling.StrategyResponse{
+		StrategyType:          sampling.StrategyTypeProbabilistic,
+		ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: defaultSampingRate},
+		OperationSampling: &sampling.PerOperationStrategies{
 			DefaultSamplingProbability:       defaultSampingRate,
 			DefaultLowerBoundTracesPerSecond: 0.001,
-			PerOperationStrategies: []*jaeger_api_v2.OperationSamplingStrategy{
+			PerOperationStrategies: []*sampling.OperationStrategy{
 				{
 					Operation: testUnusedOpName,
-					ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+					ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 						SamplingRate: testUnusedOpSamplingRate,
 					},
 				},
@@ -430,7 +430,7 @@ func TestRemotelyControlledSampler_updateSamplerFromAdaptiveSampler(t *testing.T
 	defer agent.Close()
 	remoteSampler.Close() // close the second time (initAgent already called Close)
 
-	strategies := &jaeger_api_v2.PerOperationSamplingStrategies{
+	strategies := &sampling.PerOperationStrategies{
 		DefaultSamplingProbability:       testDefaultSamplingProbability,
 		DefaultLowerBoundTracesPerSecond: 1.0,
 	}
@@ -443,7 +443,7 @@ func TestRemotelyControlledSampler_updateSamplerFromAdaptiveSampler(t *testing.T
 	remoteSampler.setSampler(adaptiveSampler)
 
 	agent.AddSamplingStrategy("client app",
-		getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, 0.5))
+		getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, 0.5))
 	remoteSampler.UpdateSampler()
 
 	// Sampler should have been updated to probabilistic
@@ -454,7 +454,7 @@ func TestRemotelyControlledSampler_updateSamplerFromAdaptiveSampler(t *testing.T
 	remoteSampler.setSampler(adaptiveSampler)
 
 	agent.AddSamplingStrategy("client app",
-		getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_RATE_LIMITING, 1))
+		getSamplingStrategyResponse(sampling.StrategyTypeRateLimiting, 1))
 	remoteSampler.UpdateSampler()
 
 	// Sampler should have been updated to ratelimiting
@@ -465,7 +465,7 @@ func TestRemotelyControlledSampler_updateSamplerFromAdaptiveSampler(t *testing.T
 	remoteSampler.setSampler(adaptiveSampler)
 
 	// Update existing adaptive sampler
-	agent.AddSamplingStrategy("client app", &jaeger_api_v2.SamplingStrategyResponse{OperationSampling: strategies})
+	agent.AddSamplingStrategy("client app", &sampling.StrategyResponse{OperationSampling: strategies})
 	remoteSampler.UpdateSampler()
 }
 
@@ -478,7 +478,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 	otherRateLimitingSampler := newRateLimitingSampler(3, false)
 
 	testCases := []struct {
-		res                  *jaeger_api_v2.SamplingStrategyResponse
+		res                  *sampling.StrategyResponse
 		initSampler          trace.Sampler
 		expectedSampler      trace.Sampler
 		shouldErr            bool
@@ -486,7 +486,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 		caption              string
 	}{
 		{
-			res:                  getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, 1.5),
+			res:                  getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, 1.5),
 			initSampler:          probabilisticSampler,
 			expectedSampler:      maxProbabilisticSampler,
 			shouldErr:            true,
@@ -494,7 +494,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 			caption:              "invalid probabilistic strategy",
 		},
 		{
-			res:                  getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, 0.002),
+			res:                  getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, 0.002),
 			initSampler:          probabilisticSampler,
 			expectedSampler:      probabilisticSampler,
 			shouldErr:            false,
@@ -502,7 +502,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 			caption:              "unchanged probabilistic strategy",
 		},
 		{
-			res:                  getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_PROBABILISTIC, 0.003),
+			res:                  getSamplingStrategyResponse(sampling.StrategyTypeProbabilistic, 0.003),
 			initSampler:          probabilisticSampler,
 			expectedSampler:      otherProbabilisticSampler,
 			shouldErr:            false,
@@ -510,7 +510,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 			caption:              "valid probabilistic strategy",
 		},
 		{
-			res:                  getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_RATE_LIMITING, 2),
+			res:                  getSamplingStrategyResponse(sampling.StrategyTypeRateLimiting, 2),
 			initSampler:          rateLimitingSampler,
 			expectedSampler:      rateLimitingSampler,
 			shouldErr:            false,
@@ -518,7 +518,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 			caption:              "unchanged rate limiting strategy",
 		},
 		{
-			res:                  getSamplingStrategyResponse(jaeger_api_v2.SamplingStrategyType_RATE_LIMITING, 3),
+			res:                  getSamplingStrategyResponse(sampling.StrategyTypeRateLimiting, 3),
 			initSampler:          rateLimitingSampler,
 			expectedSampler:      otherRateLimitingSampler,
 			shouldErr:            false,
@@ -526,7 +526,7 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 			caption:              "valid rate limiting strategy",
 		},
 		{
-			res:                  &jaeger_api_v2.SamplingStrategyResponse{},
+			res:                  &sampling.StrategyResponse{},
 			initSampler:          rateLimitingSampler,
 			expectedSampler:      rateLimitingSampler,
 			shouldErr:            true,
@@ -563,19 +563,19 @@ func TestRemotelyControlledSampler_updateRateLimitingOrProbabilisticSampler(t *t
 	}
 }
 
-func getSamplingStrategyResponse(strategyType jaeger_api_v2.SamplingStrategyType, value float64) *jaeger_api_v2.SamplingStrategyResponse {
-	if strategyType == jaeger_api_v2.SamplingStrategyType_PROBABILISTIC {
-		return &jaeger_api_v2.SamplingStrategyResponse{
-			StrategyType: jaeger_api_v2.SamplingStrategyType_PROBABILISTIC,
-			ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{
+func getSamplingStrategyResponse(strategyType sampling.StrategyType, value float64) *sampling.StrategyResponse {
+	if strategyType == sampling.StrategyTypeProbabilistic {
+		return &sampling.StrategyResponse{
+			StrategyType: sampling.StrategyTypeProbabilistic,
+			ProbabilisticSampling: &sampling.ProbabilisticStrategy{
 				SamplingRate: value,
 			},
 		}
 	}
-	if strategyType == jaeger_api_v2.SamplingStrategyType_RATE_LIMITING {
-		return &jaeger_api_v2.SamplingStrategyResponse{
-			StrategyType: jaeger_api_v2.SamplingStrategyType_RATE_LIMITING,
-			RateLimitingSampling: &jaeger_api_v2.RateLimitingSamplingStrategy{
+	if strategyType == sampling.StrategyTypeRateLimiting {
+		return &sampling.StrategyResponse{
+			StrategyType: sampling.StrategyTypeRateLimiting,
+			RateLimitingSampling: &sampling.RateLimitingStrategy{
 				MaxTracesPerSecond: int32(value),
 			},
 		}
@@ -584,11 +584,11 @@ func getSamplingStrategyResponse(strategyType jaeger_api_v2.SamplingStrategyType
 }
 
 func TestSamplerUpdatersProbabilitySampling(t *testing.T) {
-	probabilistic := &jaeger_api_v2.SamplingStrategyResponse{
-		ProbabilisticSampling: &jaeger_api_v2.ProbabilisticSamplingStrategy{SamplingRate: 0.25},
+	probabilistic := &sampling.StrategyResponse{
+		ProbabilisticSampling: &sampling.ProbabilisticStrategy{SamplingRate: 0.25},
 	}
-	perOperation := &jaeger_api_v2.SamplingStrategyResponse{
-		OperationSampling: &jaeger_api_v2.PerOperationSamplingStrategies{DefaultSamplingProbability: 0.25},
+	perOperation := &sampling.StrategyResponse{
+		OperationSampling: &sampling.PerOperationStrategies{DefaultSamplingProbability: 0.25},
 	}
 
 	for _, tc := range []struct {
@@ -614,18 +614,18 @@ func TestSamplerUpdatersProbabilitySampling(t *testing.T) {
 }
 
 func TestSamplingStrategyParserImpl(t *testing.T) {
-	assertProbabilistic := func(t *testing.T, s *jaeger_api_v2.SamplingStrategyResponse) {
-		require.NotNil(t, s.GetProbabilisticSampling(), "output: %+v", s)
-		require.Equal(t, 0.42, s.GetProbabilisticSampling().GetSamplingRate(), "output: %+v", s)
+	assertProbabilistic := func(t *testing.T, s *sampling.StrategyResponse) {
+		require.NotNil(t, s.ProbabilisticSampling, "output: %+v", s)
+		require.Equal(t, 0.42, s.ProbabilisticSampling.SamplingRate, "output: %+v", s)
 	}
-	assertRateLimiting := func(t *testing.T, s *jaeger_api_v2.SamplingStrategyResponse) {
-		require.NotNil(t, s.GetRateLimitingSampling(), "output: %+v", s)
-		require.EqualValues(t, 42, s.GetRateLimitingSampling().GetMaxTracesPerSecond(), "output: %+v", s)
+	assertRateLimiting := func(t *testing.T, s *sampling.StrategyResponse) {
+		require.NotNil(t, s.RateLimitingSampling, "output: %+v", s)
+		require.EqualValues(t, 42, s.RateLimitingSampling.MaxTracesPerSecond, "output: %+v", s)
 	}
 	tests := []struct {
 		name   string
 		json   string
-		assert func(t *testing.T, s *jaeger_api_v2.SamplingStrategyResponse)
+		assert func(t *testing.T, s *sampling.StrategyResponse)
 	}{
 		{
 			name:   "official JSON probabilistic",
@@ -652,7 +652,7 @@ func TestSamplingStrategyParserImpl(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			val, err := new(samplingStrategyParserImpl).Parse([]byte(test.json))
 			require.NoError(t, err)
-			s := val.(*jaeger_api_v2.SamplingStrategyResponse)
+			s := val.(*sampling.StrategyResponse)
 			test.assert(t, s)
 		})
 	}
