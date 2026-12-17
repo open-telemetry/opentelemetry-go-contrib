@@ -951,6 +951,14 @@ func TestGot1xxResponseHeaderOptions(t *testing.T) {
 			wantMIME: []string{"Set-Cookie=session=secret-session-value,other=secret-second-value", "Link=</style.css>; rel=preload"},
 			hasMIME:  true,
 		},
+		{
+			name:       "WithRedactedHeaders after WithInsecureHeaders redacts only listed headers",
+			opts:       []otelhttptrace.ClientTraceOption{otelhttptrace.WithInsecureHeaders(), otelhttptrace.WithRedactedHeaders("Link")},
+			spanName:   "http.receive",
+			wantMIME:   []string{"Set-Cookie=session=secret-session-value,other=secret-second-value", "Link=****"},
+			absentMIME: []string{"style.css"},
+			hasMIME:    true,
+		},
 	}
 
 	for _, tt := range tests {

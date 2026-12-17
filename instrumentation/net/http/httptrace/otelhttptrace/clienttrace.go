@@ -91,6 +91,11 @@ func WithoutSubSpans() ClientTraceOption {
 // Proxy-Authorization, Cookie, Set-Cookie.
 func WithRedactedHeaders(headers ...string) ClientTraceOption {
 	return clientTraceOptionFunc(func(ct *clientTracer) {
+		if ct.redactedHeaders == nil {
+			// WithInsecureHeaders clears the map, so it has to be
+			// recreated before the listed headers can be added back.
+			ct.redactedHeaders = make(map[string]struct{}, len(headers))
+		}
 		for _, header := range headers {
 			ct.redactedHeaders[strings.ToLower(header)] = struct{}{}
 		}
