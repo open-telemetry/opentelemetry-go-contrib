@@ -310,25 +310,73 @@ func TestSpanName(t *testing.T) {
 		{http.MethodConnect, "/user/:id", "/user/1", nil, "CONNECT /user/:id"},
 		{http.MethodOptions, "/user/:id", "/user/1", nil, "OPTIONS /user/:id"},
 		{http.MethodTrace, "/user/:id", "/user/1", nil, "TRACE /user/:id"},
+
 		// Test for no route
 		{http.MethodGet, "", "/user/1", nil, "GET"},
-		// Test for invalid method
+
+		// Test for invalid methods
 		{"INVALID", "/user/:id", "/user/1", nil, "HTTP /user/:id"},
+		{"get", "/user/:id", "/user/1", nil, "HTTP /user/:id"},
+
 		// Test for custom span name formatter
-		{http.MethodGet, "/user/:id", "/user/1", func(c *gin.Context) string { return c.Request.URL.Path }, "/user/1"},
+		{
+			http.MethodGet,
+			"/user/:id",
+			"/user/1",
+			func(c *gin.Context) string {
+				return c.Request.URL.Path
+			},
+			"/user/1",
+		},
 	}
+
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("method: %s, route: %s, requestPath: %s", tc.method, tc.route, tc.requestPath), func(t *testing.T) {
 			defer sr.Reset()
 
 			router := gin.New()
-			router.Use(otelgin.Middleware("foobar", otelgin.WithTracerProvider(provider), otelgin.WithSpanNameFormatter(tc.spanNameFormatter)))
-			router.Handle(tc.method, tc.route, func(*gin.Context) {})
 
-			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), tc.method, tc.requestPath, http.NoBody))
+			// Gin matches routes using the original HTTP method.
+			// Change it before otelgin middleware processes the request.
+			if tc.method == "get" {
+				router.Use(func(c *gin.Context) {
+					c.Request.Method = "get"
+					c.Next()
+				})
+			}
+
+			router.Use(otelgin.Middleware(
+				"foobar",
+				otelgin.WithTracerProvider(provider),
+				otelgin.WithSpanNameFormatter(tc.spanNameFormatter),
+			))
+
+			router.Handle(strings.ToUpper(tc.method), tc.route, func(*gin.Context) {})
+
+			requestMethod := tc.method
+			if tc.method == "get" {
+				requestMethod = http.MethodGet
+			}
+
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				requestMethod,
+				tc.requestPath,
+				http.NoBody,
+			)
+
+			router.ServeHTTP(httptest.NewRecorder(), req)
 
 			require.Len(t, sr.Ended(), 1, "should emit a span")
 			assert.Equal(t, tc.wantSpanName, sr.Ended()[0].Name(), "span name not correct")
+
+			if tc.method == "get" {
+				assert.Contains(
+					t,
+					sr.Ended()[0].Attributes(),
+					attribute.String("http.request.method", "_OTHER"),
+				)
+			}
 		})
 	}
 }
@@ -558,7 +606,6 @@ func TestMetrics(t *testing.T) {
 			attrs := []attribute.KeyValue{
 				attribute.String("http.request.method", "GET"),
 				attribute.Int64("http.response.status_code", tt.wantStatus),
-
 				attribute.String("network.protocol.version", fmt.Sprintf("1.%d", r.ProtoMinor)),
 				attribute.String("server.address", "foobar"),
 				attribute.String("url.scheme", "http"),

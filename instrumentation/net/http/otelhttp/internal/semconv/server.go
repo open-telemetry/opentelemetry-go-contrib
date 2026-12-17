@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -309,7 +308,10 @@ func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
 // It returns "{method} {route}" when the request has a pattern,
 // or just "{method}" when no route is available.
 func (HTTPServer) SpanName(r *http.Request) string {
-	method := httpMethodSpanName(r.Method)
+	method := "HTTP"
+	if _, ok := methodLookup[r.Method]; ok {
+		method = r.Method
+	}
 
 	route := httpRoute(r.Pattern)
 	if route != "" {
@@ -326,11 +328,7 @@ func (HTTPServer) method(method string) (attribute.KeyValue, attribute.KeyValue)
 		return attr, attribute.KeyValue{}
 	}
 
-	orig := semconv.HTTPRequestMethodOriginal(method)
-	if attr, ok := methodLookup[strings.ToUpper(method)]; ok {
-		return attr, orig
-	}
-	return semconv.HTTPRequestMethodOther, orig
+	return semconv.HTTPRequestMethodOther, semconv.HTTPRequestMethodOriginal(method)
 }
 
 func (n HTTPServer) scheme(https bool) attribute.KeyValue { //nolint:revive // ignore linter
@@ -402,6 +400,9 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 			num++
 		}
 	}
+
+	method, _ := n.method(req.Method)
+
 	protoName, protoVersion := netProtocol(req.Proto)
 	if includeProtocolName(protoName, protoVersion) {
 		num++
@@ -422,7 +423,7 @@ func (n HTTPServer) MetricAttributes(server string, req *http.Request, statusCod
 
 	attributes := slices.Grow(additionalAttributes, num)
 	attributes = append(attributes,
-		semconv.HTTPRequestMethodKey.String(standardizeHTTPMethod(req.Method)),
+		method,
 		n.scheme(req.TLS != nil))
 
 	if host != "" {

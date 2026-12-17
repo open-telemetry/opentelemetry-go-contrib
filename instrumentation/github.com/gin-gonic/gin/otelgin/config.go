@@ -8,7 +8,6 @@ package otelgin
 import (
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel/attribute"
@@ -31,7 +30,7 @@ type config struct {
 
 // defaultSpanNameFormatter is the default span name formatter.
 var defaultSpanNameFormatter SpanNameFormatter = func(c *gin.Context) string {
-	method := strings.ToUpper(c.Request.Method)
+	method := c.Request.Method
 	if !slices.Contains([]string{
 		http.MethodGet, http.MethodHead,
 		http.MethodPost, http.MethodPut,

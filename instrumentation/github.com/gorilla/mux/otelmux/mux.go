@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/felixge/httpsnoop"
@@ -113,10 +112,9 @@ func defaultSpanNameFunc(routeName string, r *http.Request) string {
 	return method + " " + routeName
 }
 
-// normalizeMethod returns the upper-cased m if it is a known HTTP method,
-// otherwise fallback. Upper-casing matches how http.request.method is recorded.
+// normalizeMethod returns m if it exactly matches a known HTTP method,
+// otherwise fallback. Matching is case-sensitive, as for http.request.method.
 func normalizeMethod(m, fallback string) string {
-	m = strings.ToUpper(m)
 	if _, ok := validMethods[m]; !ok {
 		return fallback
 	}
