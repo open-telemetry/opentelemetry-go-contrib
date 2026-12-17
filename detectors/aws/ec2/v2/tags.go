@@ -406,7 +406,7 @@ func (c *tagsClient) send(ctx context.Context, body string) (tagsPage, error) {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return tagsPage{}, parseAPIError(resp.StatusCode, data)
+		return tagsPage{}, parseAPIError(resp, data)
 	}
 
 	var out describeTagsResponse
@@ -441,52 +441,39 @@ type errorResponse struct {
 	RequestID string `xml:"RequestID"`
 }
 
-// apiError is an error response of the EC2 API. It implements
-// [smithy.APIError] and exposes the HTTP status so the AWS retryer can decide
-// if it is retryable.
-type apiError struct {
-	status    int
-	code      string
-	message   string
-	requestID string
-}
-
-var _ smithy.APIError = (*apiError)(nil)
-
-func parseAPIError(status int, data []byte) error {
-	e := &apiError{status: status, code: "UnknownError", message: http.StatusText(status)}
-	var resp errorResponse
-	if err := xml.Unmarshal(data, &resp); err == nil {
-		e.requestID = resp.RequestID
-		if len(resp.Errors) > 0 {
-			if resp.Errors[0].Code != "" {
-				e.code = resp.Errors[0].Code
+// parseAPIError returns the error of an error response of the EC2 API. As in
+// the AWS SDK, the response is wrapped in an [awshttp.ResponseError] around a
+// [smithy.GenericAPIError], so the retryer sees the HTTP status and treats an
+// unmodeled error, such as a 429 response with an unknown code, as retryable.
+func parseAPIError(resp *http.Response, data []byte) error {
+	apiErr := &smithy.GenericAPIError{Code: "UnknownError", Message: http.StatusText(resp.StatusCode)}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		apiErr.Fault = smithy.FaultServer
+	} else {
+		apiErr.Fault = smithy.FaultClient
+	}
+	var requestID string
+	var out errorResponse
+	if err := xml.Unmarshal(data, &out); err == nil {
+		requestID = out.RequestID
+		if len(out.Errors) > 0 {
+			if out.Errors[0].Code != "" {
+				apiErr.Code = out.Errors[0].Code
 			}
-			if resp.Errors[0].Message != "" {
-				e.message = resp.Errors[0].Message
+			if out.Errors[0].Message != "" {
+				apiErr.Message = out.Errors[0].Message
 			}
 		}
 	}
-	return e
-}
-
-func (e *apiError) Error() string {
-	s := fmt.Sprintf("DescribeTags: https response error StatusCode: %d", e.status)
-	if e.requestID != "" {
-		s += ", RequestID: " + e.requestID
+	return &smithy.OperationError{
+		ServiceID:     endpointSDKID,
+		OperationName: "DescribeTags",
+		Err: &awshttp.ResponseError{
+			ResponseError: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: resp},
+				Err:      apiErr,
+			},
+			RequestID: requestID,
+		},
 	}
-	return s + ", api error " + e.code + ": " + e.message
 }
-
-func (e *apiError) ErrorCode() string    { return e.code }
-func (e *apiError) ErrorMessage() string { return e.message }
-
-func (e *apiError) ErrorFault() smithy.ErrorFault {
-	if e.status >= 500 {
-		return smithy.FaultServer
-	}
-	return smithy.FaultClient
-}
-
-// HTTPStatusCode returns the HTTP status of the response.
-func (e *apiError) HTTPStatusCode() int { return e.status }

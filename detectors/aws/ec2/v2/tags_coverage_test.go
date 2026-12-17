@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -188,10 +187,4 @@ func TestTagsClientSendErrors(t *testing.T) {
 		var canceled *smithy.CanceledError
 		assert.ErrorAs(t, err, &canceled)
 	})
-}
-
-func TestAPIErrorFault(t *testing.T) {
-	assert.Equal(t, smithy.FaultServer, (&apiError{status: http.StatusServiceUnavailable}).ErrorFault())
-	assert.Equal(t, smithy.FaultClient, (&apiError{status: http.StatusBadRequest}).ErrorFault())
-	assert.True(t, strings.HasPrefix((&apiError{status: 500, code: "X"}).Error(), "DescribeTags"))
 }

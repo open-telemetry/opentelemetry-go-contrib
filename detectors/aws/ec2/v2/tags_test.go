@@ -25,10 +25,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -553,6 +555,15 @@ func TestTagsClientMaxAttemptsWinsOverEnvironment(t *testing.T) {
 		assert.Equal(t, 9, c.retryer.MaxAttempts())
 	})
 
+	t.Run("environment applies with only the max backoff option", func(t *testing.T) {
+		backoff := 3 * time.Second
+		cfg, err := loadConfig(t.Context(), config{maxBackoff: &backoff})
+		require.NoError(t, err)
+		assert.Equal(t, 9, cfg.Retryer().MaxAttempts())
+		c := newTagsClientFromConfig(cfg, "us-west-2").(*tagsClient)
+		assert.Equal(t, 9, c.retryer.MaxAttempts())
+	})
+
 	for _, limit := range []int{2, 12} {
 		t.Run("option wins", func(t *testing.T) {
 			cfg, err := loadConfig(t.Context(), config{maxAttempts: &limit})
@@ -1031,3 +1042,56 @@ func TestTagsClientRestoresRetryQuota(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestTagsClientRetriesUnmodeledTooManyRequests checks that a 429 response is
+// retried whatever its error code, as for the EC2 service client.
+func TestTagsClientRetriesUnmodeledTooManyRequests(t *testing.T) {
+	for name, body := range map[string]string{
+		"unknown code": `<Response><Errors><Error><Code>SomethingElse</Code><Message>slow down</Message></Error></Errors><RequestID>req-429</RequestID></Response>`,
+		"not xml":      "too many requests",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) < 3 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, body)
+					return
+				}
+				_, _ = io.WriteString(w, tagsPageTwo)
+			}))
+			t.Cleanup(srv.Close)
+
+			page, err := newTestTagsClient(t, srv).DescribeTags(t.Context(), "i-1", "")
+			require.NoError(t, err)
+			assert.Len(t, page.Tags, 1)
+			assert.EqualValues(t, 3, calls.Load())
+		})
+	}
+}
+
+func TestTagsClientErrorTypes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, tagsErrorBody)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := newTestTagsClient(t, srv).DescribeTags(t.Context(), "i-1", "")
+	var generic *smithy.GenericAPIError
+	require.ErrorAs(t, err, &generic)
+	assert.Equal(t, smithy.FaultClient, generic.ErrorFault())
+	var awsResp *awshttp.ResponseError
+	require.ErrorAs(t, err, &awsResp)
+	assert.Equal(t, http.StatusForbidden, awsResp.HTTPStatusCode())
+	assert.Equal(t, "req-err", awsResp.ServiceRequestID())
+	var smithyResp *smithyhttp.ResponseError
+	require.ErrorAs(t, err, &smithyResp)
+}
+
+func TestParseAPIErrorFault(t *testing.T) {
+	err := parseAPIError(&http.Response{StatusCode: http.StatusServiceUnavailable}, nil)
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, smithy.FaultServer, apiErr.ErrorFault())
+}

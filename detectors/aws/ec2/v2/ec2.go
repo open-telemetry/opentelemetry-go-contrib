@@ -316,8 +316,13 @@ func loadConfig(ctx context.Context, c config, extra ...func(*awsconfig.LoadOpti
 		}
 		cfg.Retryer = func() aws.Retryer {
 			r := retryer()
+			// A default retryer ignores cfg.RetryMaxAttempts, which holds
+			// AWS_MAX_ATTEMPTS or the max_attempts of the shared config, so
+			// apply it as the AWS SDK service clients do.
 			if c.maxAttempts != nil {
 				r = retry.AddWithMaxAttempts(r, *c.maxAttempts)
+			} else if cfg.RetryMaxAttempts > 0 {
+				r = retry.AddWithMaxAttempts(r, cfg.RetryMaxAttempts)
 			}
 			if c.maxBackoff != nil {
 				r = retry.AddWithMaxBackoffDelay(r, *c.maxBackoff)
