@@ -45,6 +45,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Do not record an empty `aws.dynamodb.select` attribute on DynamoDB `Query` and `Scan` spans in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws` when the request does not set `Select`. (#10337)
 - Do not send task metadata requests through the `HTTP_PROXY`/`HTTPS_PROXY` proxy in `go.opentelemetry.io/contrib/detectors/aws/ecs`. (#10308)
 - Report the response body as text, not as a list of characters, in the error returned when the remote sampling server answers with an error status in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#10529)
+- The top-level `attribute_limits` configuration is no longer ignored in `go.opentelemetry.io/contrib/otelconf`. Its `attribute_count_limit` and `attribute_value_length_limit` now apply to the tracer and logger providers as the fallback when `tracer_provider.limits` or `logger_provider.limits` does not set them. Negative values in `attribute_limits` are now rejected when parsing. (#10566)
 - Match `*` and `?` wildcards in `IncludeExclude` attribute filters, and let exclusions win over inclusions instead of returning an error for an entry listed in both, in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x`, `go.opentelemetry.io/contrib/otelconf/v0.2.0` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`. (#10538)
 
 ### Removed

@@ -582,6 +582,20 @@ func (j *CardinalityLimits) UnmarshalJSON(value []byte) error {
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
+func (j *AttributeLimits) UnmarshalJSON(value []byte) error {
+	type Plain AttributeLimits
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if err := validateAttributeLimits((*AttributeLimits)(&plain)); err != nil {
+		return err
+	}
+	*j = AttributeLimits(plain)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
 func (j *SpanLimits) UnmarshalJSON(value []byte) error {
 	type Plain SpanLimits
 	var plain Plain

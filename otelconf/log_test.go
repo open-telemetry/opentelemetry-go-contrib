@@ -996,6 +996,82 @@ func (*grpcLogsCollector) Export(
 	return &collogpb.ExportLogsServiceResponse{}, nil
 }
 
+type recordingLogProcessor struct {
+	records []sdklog.Record
+}
+
+func (p *recordingLogProcessor) OnEmit(_ context.Context, r *sdklog.Record) error {
+	p.records = append(p.records, r.Clone())
+	return nil
+}
+
+func (*recordingLogProcessor) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+func (*recordingLogProcessor) Shutdown(context.Context) error                         { return nil }
+func (*recordingLogProcessor) ForceFlush(context.Context) error                       { return nil }
+
+func TestLoggerProviderGeneralAttributeLimits(t *testing.T) {
+	tests := []struct {
+		name       string
+		general    *AttributeLimits
+		limits     *LogRecordLimits
+		wantCount  int
+		wantString string
+	}{
+		{
+			name:       "general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			wantCount:  1,
+			wantString: "ab",
+		},
+		{
+			name:       "logger-provider-overrides-general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &LogRecordLimits{AttributeCountLimit: new(2), AttributeValueLengthLimit: new(3)},
+			wantCount:  2,
+			wantString: "abc",
+		},
+		{
+			name:       "general-fills-unset-logger-provider-limits",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &LogRecordLimits{AttributeValueLengthLimit: new(3)},
+			wantCount:  1,
+			wantString: "abc",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &recordingLogProcessor{}
+			cfg := configOptions{
+				loggerProviderOptions: []sdklog.LoggerProviderOption{sdklog.WithProcessor(p)},
+				opentelemetryConfig: OpenTelemetryConfiguration{
+					AttributeLimits: tt.general,
+					LoggerProvider:  &LoggerProvider{Limits: tt.limits},
+				},
+			}
+			lp, shutdown, err := loggerProvider(cfg, resource.Default())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, shutdown(t.Context())) }()
+
+			var r log.Record
+			r.AddAttributes(
+				attribute.String("a", "abcdef"),
+				attribute.String("b", "abcdef"),
+				attribute.String("c", "abcdef"),
+			)
+			lp.Logger("test").Emit(t.Context(), r)
+
+			require.Len(t, p.records, 1)
+			var got []attribute.KeyValue
+			p.records[0].WalkAttributes(func(kv attribute.KeyValue) bool {
+				got = append(got, kv)
+				return true
+			})
+			require.Len(t, got, tt.wantCount)
+			assert.Equal(t, tt.wantString, got[0].Value.AsString())
+		})
+	}
+}
+
 func Test_otlpHTTPLogExporterIgnoresEndpointEnv(t *testing.T) {
 	tests := []struct {
 		name     string

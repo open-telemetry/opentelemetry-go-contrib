@@ -1203,6 +1203,80 @@ func (*grpcTraceCollector) Export(
 	return &v1.ExportTraceServiceResponse{}, nil
 }
 
+func TestTracerProviderGeneralAttributeLimits(t *testing.T) {
+	tests := []struct {
+		name       string
+		general    *AttributeLimits
+		limits     *SpanLimits
+		wantCount  int
+		wantString string
+	}{
+		{
+			name:       "general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			wantCount:  1,
+			wantString: "ab",
+		},
+		{
+			name:       "tracer-provider-overrides-general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &SpanLimits{AttributeCountLimit: new(2), AttributeValueLengthLimit: new(3)},
+			wantCount:  2,
+			wantString: "abc",
+		},
+		{
+			name:       "general-fills-unset-tracer-provider-limits",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &SpanLimits{AttributeValueLengthLimit: new(3)},
+			wantCount:  1,
+			wantString: "abc",
+		},
+		{
+			name:      "tracer-provider-zero-count-overrides-general",
+			general:   &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:    &SpanLimits{AttributeCountLimit: new(0)},
+			wantCount: 0,
+		},
+		{
+			name:       "tracer-provider-zero-length-overrides-general",
+			general:    &AttributeLimits{AttributeCountLimit: new(1), AttributeValueLengthLimit: new(2)},
+			limits:     &SpanLimits{AttributeValueLengthLimit: new(0)},
+			wantCount:  1,
+			wantString: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			cfg := configOptions{
+				tracerProviderOptions: []sdktrace.TracerProviderOption{sdktrace.WithSpanProcessor(sr)},
+				opentelemetryConfig: OpenTelemetryConfiguration{
+					AttributeLimits: tt.general,
+					TracerProvider:  &TracerProvider{Limits: tt.limits},
+				},
+			}
+			tp, shutdown, err := tracerProvider(cfg, resource.Default())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, shutdown(t.Context())) }()
+
+			_, span := tp.Tracer("test").Start(t.Context(), "span", trace.WithAttributes(
+				attribute.String("a", "abcdef"),
+				attribute.String("b", "abcdef"),
+				attribute.String("c", "abcdef"),
+			))
+			span.End()
+
+			spans := sr.Ended()
+			require.Len(t, spans, 1)
+			attrs := spans[0].Attributes()
+			require.Len(t, attrs, tt.wantCount)
+			if tt.wantCount > 0 {
+				assert.Equal(t, tt.wantString, attrs[0].Value.AsString())
+			}
+		})
+	}
+}
+
 func Test_otlpHTTPSpanExporterIgnoresEndpointEnv(t *testing.T) {
 	tests := []struct {
 		name     string

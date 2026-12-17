@@ -411,6 +411,20 @@ func (j *CardinalityLimits) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler.
+func (j *AttributeLimits) UnmarshalYAML(node *yaml.Node) error {
+	type Plain AttributeLimits
+	var plain Plain
+	if err := node.Decode(&plain); err != nil {
+		return errors.Join(newErrUnmarshal(j), err)
+	}
+	if err := validateAttributeLimits((*AttributeLimits)(&plain)); err != nil {
+		return err
+	}
+	*j = AttributeLimits(plain)
+	return nil
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler.
 func (j *SpanLimits) UnmarshalYAML(node *yaml.Node) error {
 	type Plain SpanLimits
 	var plain Plain

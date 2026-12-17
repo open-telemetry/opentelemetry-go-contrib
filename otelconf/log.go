@@ -43,9 +43,19 @@ func loggerProvider(cfg configOptions, res *resource.Resource) (log.LoggerProvid
 		return noop.NewLoggerProvider(), noopShutdown, errors.Join(errs...)
 	}
 
+	var limits LogRecordLimits
 	if cfg.opentelemetryConfig.LoggerProvider.Limits != nil {
-		opts = logProcessorLimits(opts, *cfg.opentelemetryConfig.LoggerProvider.Limits)
+		limits = *cfg.opentelemetryConfig.LoggerProvider.Limits
 	}
+	if general := cfg.opentelemetryConfig.AttributeLimits; general != nil {
+		if limits.AttributeCountLimit == nil {
+			limits.AttributeCountLimit = LogRecordLimitsAttributeCountLimit(general.AttributeCountLimit)
+		}
+		if limits.AttributeValueLengthLimit == nil {
+			limits.AttributeValueLengthLimit = LogRecordLimitsAttributeValueLengthLimit(general.AttributeValueLengthLimit)
+		}
+	}
+	opts = logProcessorLimits(opts, limits)
 	lp := sdklog.NewLoggerProvider(opts...)
 	return lp, lp.Shutdown, nil
 }
