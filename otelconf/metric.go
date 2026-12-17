@@ -28,6 +28,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	"google.golang.org/grpc/credentials"
 
+	"go.opentelemetry.io/contrib/otelconf/internal/endpointurl"
 	"go.opentelemetry.io/contrib/otelconf/internal/tls"
 )
 
@@ -199,14 +200,15 @@ func otlpHTTPMetricExporter(ctx context.Context, otlpConfig *OTLPHttpMetricExpor
 		return nil, err
 	}
 	if otlpConfig.Endpoint != nil {
-		u, err := url.ParseRequestURI(*otlpConfig.Endpoint)
+		endpointURL := endpointurl.WithScheme(*otlpConfig.Endpoint)
+		u, err := url.ParseRequestURI(endpointURL)
 		if err != nil {
 			return nil, errors.Join(newErrInvalid("endpoint parsing failed"), err)
 		}
 		if u.Scheme == "http" || u.Scheme == "https" {
 			// Unlike WithEndpoint, WithEndpointURL also sets the scheme and
 			// path, so neither is taken from an endpoint environment variable.
-			opts = append(opts, otlpmetrichttp.WithEndpointURL(*otlpConfig.Endpoint))
+			opts = append(opts, otlpmetrichttp.WithEndpointURL(endpointURL))
 			if u.Path == "" {
 				// WithEndpointURL uses the root path for a URL without a path.
 				opts = append(opts, otlpmetrichttp.WithURLPath("/v1/metrics"))
