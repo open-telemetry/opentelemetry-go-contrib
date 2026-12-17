@@ -229,7 +229,18 @@ func (d *ResourceDetector) client(address string) (*http.Client, error) {
 			TLSClientConfig:   tlsConfig,
 			DisableKeepAlives: true,
 		},
+		CheckRedirect: refuseRedirect,
 	}, nil
+}
+
+// refuseRedirect refuses to follow a redirect. The API server named by the
+// address is the only host the request may reach, and it carries the service
+// account token in an Authorization header. [http.Client] keeps that header
+// across a redirect that stays on the same host, so following one would send
+// the token to another port of that host, in the clear when the redirect
+// names an http target.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return errors.New("API server returned a redirect")
 }
 
 // infrastructure requests the Infrastructure status from the OpenShift API

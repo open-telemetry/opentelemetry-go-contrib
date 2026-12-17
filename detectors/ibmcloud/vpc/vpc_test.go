@@ -264,6 +264,39 @@ func TestDetectInvalidProtocol(t *testing.T) {
 	assert.Contains(t, err.Error(), `invalid protocol "ftp"`)
 }
 
+// A redirect answered by the metadata address must not be followed. The
+// instance request carries the bearer token, and [http.Client] keeps the
+// Authorization header across a redirect that stays on the same host.
+func TestDetectRedirectIsNotFollowed(t *testing.T) {
+	var forwarded atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			forwarded.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(testInstanceJSON))
+	}))
+	t.Cleanup(elsewhere.Close)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == tokenPath && r.Method == http.MethodPut {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"test-token","expires_in":300}`))
+			return
+		}
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	detector := NewResourceDetector()
+	detector.endpoint = srv.URL
+
+	res, err := detector.Detect(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, resource.Empty(), res)
+	assert.Zero(t, forwarded.Load(), "bearer token was sent to the redirect target")
+}
+
 func TestDetectWithAttributeFilter(t *testing.T) {
 	srv := newMetadataServer(t, nil, http.StatusOK, testInstanceJSON)
 	defer srv.Close()

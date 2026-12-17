@@ -102,10 +102,20 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 		endpoint: defaultEndpoint,
 		cfg:      cfg,
 		client: &http.Client{
-			Timeout:   2 * time.Second,
-			Transport: transport,
+			Timeout:       2 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseRedirect,
 		},
 	}
+}
+
+// refuseRedirect refuses to follow a redirect. The metadata service is the only
+// host these requests may reach, and the metadata request carries the token
+// minted for it. [http.Client] drops only Authorization-like headers when it
+// follows a redirect, and only across hosts, so following one would hand the
+// token to whichever host the response names.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return errors.New("metadata service returned a redirect")
 }
 
 // fetchToken requests a token for the instance metadata service. The returned

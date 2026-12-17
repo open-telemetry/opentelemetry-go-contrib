@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -227,6 +228,28 @@ func TestDetectSendsBearerToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Bearer "+testToken, gotAuth)
 	assert.Equal(t, infrastructurePath, gotPath)
+}
+
+// A redirect answered by the API server address must not be followed. The
+// request carries the service account token, and [http.Client] keeps the
+// Authorization header across a redirect that stays on the same host.
+func TestDetectRedirectIsNotFollowed(t *testing.T) {
+	var forwarded atomic.Int32
+	elsewhere := newFakeServerFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			forwarded.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(awsInfra())
+	})
+
+	url := newFakeServerFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere+r.URL.Path, http.StatusFound)
+	})
+
+	res, err := newTestDetector(url).Detect(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Zero(t, forwarded.Load(), "service account token was sent to the redirect target")
 }
 
 // The Infrastructure document is fetched exactly once per detection.

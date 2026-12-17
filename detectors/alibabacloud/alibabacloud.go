@@ -94,8 +94,18 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 				Proxy:           nil,
 				IdleConnTimeout: 90 * time.Second,
 			},
+			CheckRedirect: refuseRedirect,
 		},
 	}
+}
+
+// refuseRedirect refuses to follow a redirect. The metadata service is the only
+// host these requests may reach, and the metadata request carries the token
+// minted for it. [http.Client] drops only Authorization-like headers when it
+// follows a redirect, and only across hosts, so following one would hand the
+// token to whichever host the response names.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return errors.New("metadata service returned a redirect")
 }
 
 // Detect detects resource attributes of the Alibaba Cloud instance the
