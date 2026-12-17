@@ -340,11 +340,13 @@ genjsonschema-cleanup:
 
 GENERATED_EXPERIMENTAL_CONFIG=./otelconf/x/generated_config.go
 GENERATED_STABLE_CONFIG=./otelconf/generated_config.go
+GENERATED_EXPERIMENTAL_SCHEMA=./otelconf/internal/schema/opentelemetry_configuration.json
 
 # Generate structs for configuration from opentelemetry-configuration schema
 genjsonschema: genjsonschema-cleanup $(GOJSONSCHEMA)
 	mkdir -p ${OPENTELEMETRY_CONFIGURATION_JSONSCHEMA_SRC_DIR}
 	curl -sSL https://api.github.com/repos/open-telemetry/opentelemetry-configuration/tarball/v1.0.0-rc.3 | tar xz --strip 1 -C ${OPENTELEMETRY_CONFIGURATION_JSONSCHEMA_SRC_DIR}
+	cp ${OPENTELEMETRY_CONFIGURATION_JSONSCHEMA_SRC_DIR}/opentelemetry_configuration.json ${GENERATED_EXPERIMENTAL_SCHEMA}
 	$(GOJSONSCHEMA) \
 		--capitalization ID \
 		--capitalization OTLP \
