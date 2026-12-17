@@ -15,6 +15,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Detect EKS environment via IAM Roles for Service Accounts (IRSA), EKS Pod Identity, Kubernetes cluster server version, and the service account OIDC issuer in `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
 - Add `go.opentelemetry.io/contrib/detectors/oraclecloud`, a new resource detector for Oracle Cloud Infrastructure (OCI) instances, ported from `processor/resourcedetectionprocessor/internal/oraclecloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.platform`, `cloud.region`, `cloud.availability_zone`, `host.id`, `host.name`, `host.type`, `k8s.cluster.name`, and `oracle_cloud.realm`. (#9407)
 - Add opt-in `server.address` and `server.port` attributes to `rpc.server.call.duration` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`, enabled by listing them in the `OTEL_GO_X_RPC_METRICS_OPTIN` environment variable. (#10493)
+- Add `WithMaxSpanNames` and the `SpanProcessorOption` type to `go.opentelemetry.io/contrib/zpages` to configure how many distinct span names `SpanProcessor` retains completed span samples for. The default remains 2000. (#10276)
+- Report the retention limits of `SpanProcessor` on the tracez summary page of `go.opentelemetry.io/contrib/zpages`: how many ended spans were not sampled once the distinct span name limit was reached, and how many active spans were evicted to make room for newer ones. (#10276)
 
 ### Changed
 

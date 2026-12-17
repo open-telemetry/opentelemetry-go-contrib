@@ -635,3 +635,64 @@ func TestSpanRows_DoesNotMutateSpan(t *testing.T) {
 	assert.Equal(t, eventsBefore, roSpan.Events(), "span.Events() was mutated in-place")
 	assert.Equal(t, eventAttrsBefore, roSpan.Events()[0].Attributes, "event.Attributes was mutated in-place")
 }
+
+func TestTracezHandler_ReportsRetentionLimits(t *testing.T) {
+	sp := NewSpanProcessor(WithMaxSpanNames(1))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sp))
+	defer func() {
+		require.NoError(t, tp.Shutdown(t.Context()))
+	}()
+	tracer := tp.Tracer("test-tracer")
+	handler := NewTracezHandler(sp)
+
+	body := func() string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tracez", http.NoBody)
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+
+	assert.NotContains(t, body(), "distinct span names")
+
+	_, admitted := tracer.Start(t.Context(), "admitted-span")
+	admitted.End()
+
+	page := body()
+	assert.Contains(t, page, "retained for at most 1 distinct span names")
+	assert.Contains(t, page, "Ended spans with other names will not be sampled.")
+
+	for range 3 {
+		_, dropped := tracer.Start(t.Context(), "dropped-span")
+		dropped.End()
+	}
+
+	page = body()
+	assert.Contains(t, page, "3 ended span(s) with other names were not sampled.")
+	assert.NotContains(t, page, "active span(s) have been dropped")
+
+	// Overflow one shard of the active span store so the page reports the
+	// evicted active spans as well.
+	for i := range maxActiveSpansPerShard + 2 {
+		var tid [16]byte
+		tid[1] = byte(i >> 8)
+		tid[2] = byte(i)
+		tid[15] = 1
+		var sid [8]byte
+		sid[1] = byte(i >> 8)
+		sid[2] = byte(i)
+		sid[7] = 1
+		sp.OnStart(t.Context(), &testSpan{
+			spanContext: trace.NewSpanContext(trace.SpanContextConfig{
+				TraceID:    tid,
+				SpanID:     sid,
+				TraceFlags: 1,
+			}),
+			name:      "leaked-span",
+			startTime: time.Unix(10, 0),
+			endTime:   time.Unix(11, 0),
+		})
+	}
+
+	assert.Contains(t, body(), "2 active span(s) have been dropped to make room for newer ones")
+}

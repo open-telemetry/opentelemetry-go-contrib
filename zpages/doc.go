@@ -48,7 +48,8 @@
 //     newly started spans evict the oldest active spans in that shard
 //     (including long-running spans if leaked spans fill that shard), so
 //     active counts reported by tracez may undercount once a shard limit is
-//     reached.
+//     reached. The tracez page reports how many active spans have been
+//     evicted.
 //   - Completed span samples: On [SpanProcessor.OnEnd], spans are grouped by
 //     span name. Spans with status code [go.opentelemetry.io/otel/codes.Error]
 //     are sampled into a per-name error bucket; all other completed spans are
@@ -58,10 +59,12 @@
 //     spans in a circular buffer (overwriting the oldest entry when full) and
 //     accepts at most one span per second based on span end time.
 //   - Distinct span names: Completed sample storage retains at most 2000
-//     distinct span names (up to 200,000 completed spans total across 10
-//     buckets per name). Once 2000 distinct names are admitted, those names
-//     are retained until [SpanProcessor.Shutdown] (not evicted while active) and
-//     ended spans with unseen names are not sampled. Avoid unbounded or
+//     distinct span names by default (up to 200,000 completed spans total
+//     across 10 buckets per name), configurable with [WithMaxSpanNames]. Once
+//     that many distinct names are admitted, those names are retained until
+//     [SpanProcessor.Shutdown] (not evicted while active) and ended spans with
+//     unseen names are not sampled; the tracez page reports that the limit was
+//     reached and how many ended spans it dropped. Avoid unbounded or
 //     caller-controlled span names, as they can fill the table early and
 //     prevent newer span names from being sampled.
 //
