@@ -319,29 +319,34 @@ func (c *config) handleRPC(
 		}
 	case *stats.InPayload:
 	case *stats.InHeader:
-		if !rs.Client {
-			needSpan := span.IsRecording()
-			needMetric := gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx)
-			if needSpan || needMetric {
-				if authorities := rs.Header.Get(":authority"); len(authorities) > 0 && authorities[0] != "" {
-					addr, port, hasPort := parseAuthority(authorities[0])
-					if needSpan && addr != "" {
-						attrs := make([]attribute.KeyValue, 1, 2)
-						attrs[0] = semconv.ServerAddress(addr)
-						if hasPort {
-							attrs = append(attrs, semconv.ServerPort(port))
-						}
-						span.SetAttributes(attrs...)
-					}
-					if needMetric {
-						if c.recordServerAddress && addr != "" {
-							gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
-						}
-						if c.recordServerPort && hasPort {
-							gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
-						}
-					}
-				}
+		if rs.Client {
+			return
+		}
+		needSpan := span.IsRecording()
+		needMetric := gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx)
+		if !needSpan && !needMetric {
+			return
+		}
+		authorities := rs.Header.Get(":authority")
+		if len(authorities) == 0 || authorities[0] == "" {
+			return
+		}
+
+		addr, port, hasPort := parseAuthority(authorities[0])
+		if needSpan && addr != "" {
+			attrs := make([]attribute.KeyValue, 1, 2)
+			attrs[0] = semconv.ServerAddress(addr)
+			if hasPort {
+				attrs = append(attrs, semconv.ServerPort(port))
+			}
+			span.SetAttributes(attrs...)
+		}
+		if needMetric {
+			if c.recordServerAddress && addr != "" {
+				gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
+			}
+			if c.recordServerPort && hasPort {
+				gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
 			}
 		}
 	case *stats.OutPayload:
