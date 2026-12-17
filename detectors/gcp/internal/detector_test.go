@@ -262,6 +262,13 @@ func TestMetadataGettersContextPropagation(t *testing.T) {
 			},
 		},
 		{
+			name: "GCEHostImageName",
+			call: func(ctx context.Context, d *Detector) error {
+				_, err := d.GCEHostImageName(ctx)
+				return err
+			},
+		},
+		{
 			name: "GCEHostID",
 			call: func(ctx context.Context, d *Detector) error {
 				_, err := d.GCEHostID(ctx)

@@ -31,6 +31,7 @@ type gcpDetector interface {
 	GCEHostType(context.Context) (string, error)
 	GCEHostID(context.Context) (string, error)
 	GCEHostName(context.Context) (string, error)
+	GCEHostImageName(context.Context) (string, error)
 	GCEInstanceHostname(context.Context) (string, error)
 	GCEInstanceName(context.Context) (string, error)
 	GCEInstanceLabels(context.Context) (map[string]string, error)

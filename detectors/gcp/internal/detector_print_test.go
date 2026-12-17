@@ -85,6 +85,8 @@ func TestDetectorPrint(t *testing.T) {
 	log("GCEHostName", v, err)
 	v, err = d.GCEHostType(t.Context())
 	log("GCEHostType", v, err)
+	v, err = d.GCEHostImageName(t.Context())
+	log("GCEHostImageName", v, err)
 	v, err = d.GCEInstanceHostname(t.Context())
 	log("GCEInstanceHostname", v, err)
 	v, err = d.GCEInstanceName(t.Context())

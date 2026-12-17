@@ -35,6 +35,7 @@ const (
 	// See the available GCE instance metadata:
 	// https://cloud.google.com/compute/docs/metadata/predefined-metadata-keys#instance-metadata
 	machineTypeMetadataAttr = "instance/machine-type"
+	imageMetadataAttr       = "instance/image"
 	// https://cloud.google.com/compute/docs/instance-groups/getting-info-about-migs#checking_if_a_vm_instance_is_part_of_a_mig
 	createdByInstanceAttr    = "created-by"
 	computeInstancesGetScope = "https://www.googleapis.com/auth/compute.readonly"
@@ -53,6 +54,22 @@ func (d *Detector) GCEHostType(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return lastPathSegment(v), nil
+}
+
+// GCEHostImageName returns the name of the VM image from which the instance
+// was created (the last path segment of the instance/image metadata value).
+// It returns an empty string with a nil error when the metadata key is not
+// defined or empty (for example, when a VM was booted from a disk without a
+// source image).
+func (d *Detector) GCEHostImageName(ctx context.Context) (string, error) {
+	v, err := d.metadata.GetWithContext(ctx, imageMetadataAttr)
+	if err != nil {
+		if _, ok := errors.AsType[metadata.NotDefinedError](err); ok {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(v[strings.LastIndex(v, "/")+1:]), nil
 }
 
 // GCEHostID returns the instance ID of the instance on which this program is running.
