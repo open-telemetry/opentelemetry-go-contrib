@@ -19,7 +19,10 @@ package internal
 
 import (
 	"context"
+	"errors"
 	"strings"
+
+	"cloud.google.com/go/compute/metadata"
 )
 
 const (
@@ -134,4 +137,21 @@ func (d *Detector) FaaSCloudRegion(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return region[strings.LastIndex(region, "/")+1:], nil
+}
+
+// FaaSAvailabilityZone detects the availability zone from the instance/zone
+// metadata endpoint (which has the format projects/<project_number>/zones/<zone>)
+// and returns the trailing zone segment. It returns an empty string with a nil
+// error when instance/zone is not defined.
+//
+// https://cloud.google.com/run/docs/container-contract#metadata-server
+func (d *Detector) FaaSAvailabilityZone(ctx context.Context) (string, error) {
+	zone, err := d.metadata.ZoneWithContext(ctx)
+	if err != nil {
+		if _, ok := errors.AsType[metadata.NotDefinedError](err); ok {
+			return "", nil
+		}
+		return "", err
+	}
+	return zone, nil
 }

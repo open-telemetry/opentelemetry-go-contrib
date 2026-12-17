@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Add the `cloud.availability_zone` resource attribute for Cloud Run services, Cloud Run jobs, and Cloud Functions in `go.opentelemetry.io/contrib/detectors/gcp`. (#10619)
 - Add node-level attributes (`cloud.account.id`, `cloud.availability_zone`, `cloud.region`, `host.id`, `host.image.id`, `host.name`, `host.type`) and EC2 instance tag cluster name resolution to `go.opentelemetry.io/contrib/detectors/aws/eks`, matching the `eks` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#9951)
 - Add `NewResourceDetectorWithOptions` and the options `WithAttributeFilter`, `WithKeySelector`, `WithNodeEnvVar`, and `WithAWSConfig` to `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
 - Detect EKS environment via IAM Roles for Service Accounts (IRSA), EKS Pod Identity, Kubernetes cluster server version, and the service account OIDC issuer in `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)

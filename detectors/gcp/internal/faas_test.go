@@ -182,3 +182,85 @@ func TestFaaSCloudRegionErr(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, instance)
 }
+
+func TestFaaSAvailabilityZone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rawZone string
+		want    string
+	}{
+		{
+			name:    "full resource path",
+			rawZone: "projects/1234567890/zones/us-central1-1",
+			want:    "us-central1-1",
+		},
+		{
+			name:    "leading slash resource path",
+			rawZone: "/projects/1234567890/zones/us-central1-1",
+			want:    "us-central1-1",
+		},
+		{
+			name:    "surrounding whitespace",
+			rawZone: "  projects/1234567890/zones/us-central1-1\n",
+			want:    "us-central1-1",
+		},
+		{
+			name:    "bare zone",
+			rawZone: "us-central1-1",
+			want:    "us-central1-1",
+		},
+		{
+			name:    "trailing slash without zone",
+			rawZone: "projects/1234567890/zones/",
+			want:    "",
+		},
+		{
+			name:    "trailing slash and whitespace",
+			rawZone: "projects/1234567890/zones/ \n",
+			want:    "",
+		},
+		{
+			name:    "empty value",
+			rawZone: "",
+			want:    "",
+		},
+		{
+			name:    "whitespace only",
+			rawZone: "  \n",
+			want:    "",
+		},
+		{
+			name:    "slash only",
+			rawZone: "/",
+			want:    "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewTestDetector(newFakeMetadataTransport(t,
+				"instance/zone", tc.rawZone,
+			), &FakeOSProvider{})
+			zone, err := d.FaaSAvailabilityZone(t.Context())
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, zone)
+		})
+	}
+}
+
+func TestFaaSAvailabilityZoneNotDefined(t *testing.T) {
+	fmpi := newFakeMetadataTransport(t)
+	delete(fmpi.Metadata, "instance/zone")
+	d := NewTestDetector(fmpi, &FakeOSProvider{})
+
+	zone, err := d.FaaSAvailabilityZone(t.Context())
+	assert.NoError(t, err)
+	assert.Empty(t, zone)
+}
+
+func TestFaaSAvailabilityZoneErr(t *testing.T) {
+	d := NewTestDetector(&FakeMetadataTransport{
+		Err: fmt.Errorf("fake error"),
+	}, &FakeOSProvider{})
+	zone, err := d.FaaSAvailabilityZone(t.Context())
+	assert.Error(t, err)
+	assert.Empty(t, zone)
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -350,6 +351,30 @@ func TestDetect(t *testing.T) {
 		{
 			desc: "Cloud Run",
 			detector: &detector{detector: &fakeGCPDetector{
+				projectID:            "my-project",
+				cloudPlatform:        internal.CloudRun,
+				faaSID:               "1472385723456792345",
+				faaSCloudRegion:      "us-central1",
+				faaSAvailabilityZone: "us-central1-1",
+				faaSName:             "my-service",
+				faaSVersion:          "123456",
+			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("123456"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run without availability zone",
+			detector: &detector{detector: &fakeGCPDetector{
 				projectID:       "my-project",
 				cloudPlatform:   internal.CloudRun,
 				faaSID:          "1472385723456792345",
@@ -357,6 +382,30 @@ func TestDetect(t *testing.T) {
 				faaSName:        "my-service",
 				faaSVersion:     "123456",
 			}},
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("123456"),
+				semconv.FaaSInstance("1472385723456792345"),
+			),
+		},
+		{
+			desc: "Cloud Run with availability zone error",
+			detector: &detector{detector: &fakeGCPDetector{
+				projectID:               "my-project",
+				cloudPlatform:           internal.CloudRun,
+				faaSID:                  "1472385723456792345",
+				faaSCloudRegion:         "us-central1",
+				faaSAvailabilityZoneErr: fmt.Errorf("failed to get zone"),
+				faaSName:                "my-service",
+				faaSVersion:             "123456",
+			}},
+			expectErr: true,
 			expectedResource: resource.NewWithAttributes(
 				semconv.SchemaURL,
 				semconv.CloudProviderGCP,
@@ -396,6 +445,7 @@ func TestDetect(t *testing.T) {
 				cloudPlatform:        internal.CloudRunJob,
 				faaSID:               "1472385723456792345",
 				faaSCloudRegion:      "us-central1",
+				faaSAvailabilityZone: "us-central1-1",
 				faaSName:             "my-service",
 				cloudRunJobExecution: "my-service-ekdih",
 				cloudRunJobTaskIndex: "0",
@@ -406,6 +456,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudRun,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
 				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/jobs/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.GCPCloudRunJobExecution("my-service-ekdih"),
@@ -440,12 +491,13 @@ func TestDetect(t *testing.T) {
 		{
 			desc: "Cloud Functions",
 			detector: &detector{detector: &fakeGCPDetector{
-				projectID:       "my-project",
-				cloudPlatform:   internal.CloudFunctions,
-				faaSID:          "1472385723456792345",
-				faaSCloudRegion: "us-central1",
-				faaSName:        "my-service",
-				faaSVersion:     "123456",
+				projectID:            "my-project",
+				cloudPlatform:        internal.CloudFunctions,
+				faaSID:               "1472385723456792345",
+				faaSCloudRegion:      "us-central1",
+				faaSAvailabilityZone: "us-central1-1",
+				faaSName:             "my-service",
+				faaSVersion:          "123456",
 			}},
 			expectedResource: resource.NewWithAttributes(
 				semconv.SchemaURL,
@@ -453,6 +505,7 @@ func TestDetect(t *testing.T) {
 				semconv.CloudAccountID("my-project"),
 				semconv.CloudPlatformGCPCloudFunctions,
 				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
 				semconv.CloudResourceID("//cloudfunctions.googleapis.com/projects/my-project/locations/us-central1/functions/my-service"),
 				semconv.FaaSName("my-service"),
 				semconv.FaaSVersion("123456"),
@@ -1126,6 +1179,273 @@ func TestDetectGCEInstanceLabelsContextCancellation(t *testing.T) {
 	), res)
 }
 
+func TestDetectFaaSAvailabilityZone(t *testing.T) {
+	for _, tc := range []struct {
+		desc             string
+		env              map[string]string
+		zoneStatus       int
+		zoneBody         string
+		expectErr        bool
+		expectZoneLookup bool
+		expectedResource *resource.Resource
+	}{
+		{
+			desc: "Cloud Run service with zone",
+			env: map[string]string{
+				"K_CONFIGURATION": "my-config",
+				"K_SERVICE":       "my-service",
+				"K_REVISION":      "my-service-00001",
+			},
+			zoneStatus:       http.StatusOK,
+			zoneBody:         "projects/123456789012/zones/us-central1-1",
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("my-service-00001"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+			),
+		},
+		{
+			desc: "Cloud Run service with zone not defined",
+			env: map[string]string{
+				"K_CONFIGURATION": "my-config",
+				"K_SERVICE":       "my-service",
+				"K_REVISION":      "my-service-00001",
+			},
+			zoneStatus:       http.StatusNotFound,
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("my-service-00001"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+			),
+		},
+		{
+			desc: "Cloud Run service with zone error returns partial resource",
+			env: map[string]string{
+				"K_CONFIGURATION": "my-config",
+				"K_SERVICE":       "my-service",
+				"K_REVISION":      "my-service-00001",
+			},
+			zoneStatus:       http.StatusForbidden,
+			zoneBody:         "forbidden",
+			expectErr:        true,
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-service"),
+				semconv.FaaSVersion("my-service-00001"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/services/my-service"),
+			),
+		},
+		{
+			desc: "Cloud Run job with zone",
+			env: map[string]string{
+				"CLOUD_RUN_JOB":        "my-job",
+				"CLOUD_RUN_EXECUTION":  "my-job-exec-1",
+				"CLOUD_RUN_TASK_INDEX": "0",
+			},
+			zoneStatus:       http.StatusOK,
+			zoneBody:         "projects/123456789012/zones/us-central1-1",
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-job"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.GCPCloudRunJobExecution("my-job-exec-1"),
+				semconv.GCPCloudRunJobTaskIndex(0),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/jobs/my-job"),
+			),
+		},
+		{
+			desc: "Cloud Run job with zone not defined",
+			env: map[string]string{
+				"CLOUD_RUN_JOB":        "my-job",
+				"CLOUD_RUN_EXECUTION":  "my-job-exec-1",
+				"CLOUD_RUN_TASK_INDEX": "0",
+			},
+			zoneStatus:       http.StatusNotFound,
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-job"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.GCPCloudRunJobExecution("my-job-exec-1"),
+				semconv.GCPCloudRunJobTaskIndex(0),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/jobs/my-job"),
+			),
+		},
+		{
+			desc: "Cloud Functions with zone",
+			env: map[string]string{
+				"FUNCTION_TARGET": "my-func",
+				"K_SERVICE":       "my-func",
+				"K_REVISION":      "1",
+			},
+			zoneStatus:       http.StatusOK,
+			zoneBody:         "projects/123456789012/zones/us-central1-1",
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudFunctions,
+				semconv.FaaSName("my-func"),
+				semconv.FaaSVersion("1"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudAvailabilityZone("us-central1-1"),
+				semconv.CloudResourceID("//cloudfunctions.googleapis.com/projects/my-project/locations/us-central1/functions/my-func"),
+			),
+		},
+		{
+			desc: "Cloud Functions with zone not defined",
+			env: map[string]string{
+				"FUNCTION_TARGET": "my-func",
+				"K_SERVICE":       "my-func",
+				"K_REVISION":      "1",
+			},
+			zoneStatus:       http.StatusNotFound,
+			expectZoneLookup: true,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudFunctions,
+				semconv.FaaSName("my-func"),
+				semconv.FaaSVersion("1"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//cloudfunctions.googleapis.com/projects/my-project/locations/us-central1/functions/my-func"),
+			),
+		},
+		{
+			desc: "Cloud Run worker pool omits zone without querying metadata",
+			env: map[string]string{
+				"CLOUD_RUN_WORKER_POOL": "my-pool",
+				"CLOUD_RUN_REVISION":    "my-pool-00001",
+			},
+			zoneStatus:       http.StatusOK,
+			zoneBody:         "projects/123456789012/zones/us-central1-1",
+			expectZoneLookup: false,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-pool"),
+				semconv.FaaSVersion("my-pool-00001"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/workerPools/my-pool"),
+			),
+		},
+		{
+			desc: "Cloud Run instance omits zone without querying metadata",
+			env: map[string]string{
+				"CLOUD_RUN_INSTANCE": "my-instance",
+			},
+			zoneStatus:       http.StatusOK,
+			zoneBody:         "projects/123456789012/zones/us-central1-1",
+			expectZoneLookup: false,
+			expectedResource: resource.NewWithAttributes(
+				semconv.SchemaURL,
+				semconv.CloudProviderGCP,
+				semconv.CloudAccountID("my-project"),
+				semconv.CloudPlatformGCPCloudRun,
+				semconv.FaaSName("my-instance"),
+				semconv.FaaSInstance("1472385723456792345"),
+				semconv.CloudRegion("us-central1"),
+				semconv.CloudResourceID("//run.googleapis.com/projects/my-project/locations/us-central1/instances/my-instance"),
+			),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			var zoneRequested bool
+			metadataResp := map[string]string{
+				"/computeMetadata/v1/project/project-id": "my-project",
+				"/computeMetadata/v1/instance/id":        "1472385723456792345",
+				"/computeMetadata/v1/instance/region":    "projects/123456789012/regions/us-central1",
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/computeMetadata/v1/instance/zone" {
+					zoneRequested = true
+					w.WriteHeader(tc.zoneStatus)
+					_, _ = w.Write([]byte(tc.zoneBody))
+					return
+				}
+				v, ok := metadataResp[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(v))
+			}))
+			defer srv.Close()
+
+			for _, env := range []string{
+				"BMS_PROJECT_ID",
+				"KUBERNETES_SERVICE_HOST",
+				"K_CONFIGURATION",
+				"K_SERVICE",
+				"K_REVISION",
+				"FUNCTION_TARGET",
+				"CLOUD_RUN_JOB",
+				"CLOUD_RUN_EXECUTION",
+				"CLOUD_RUN_TASK_INDEX",
+				"CLOUD_RUN_WORKER_POOL",
+				"CLOUD_RUN_REVISION",
+				"CLOUD_RUN_INSTANCE",
+				"GAE_ENV",
+				"GAE_SERVICE",
+			} {
+				t.Setenv(env, "")
+				require.NoError(t, os.Unsetenv(env))
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+
+			res, err := NewDetector().Detect(t.Context())
+			if tc.expectErr {
+				require.ErrorIs(t, err, resource.ErrPartialResource)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectZoneLookup, zoneRequested)
+			assert.Equal(t, tc.expectedResource, res)
+		})
+	}
+}
+
 func TestGCEDetectHostType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/computeMetadata/v1/instance/machine-type" {
@@ -1209,6 +1529,7 @@ type fakeGCPDetector struct {
 	migErr                          error
 	gceLabelsErr                    error
 	gceHostNameErr                  error
+	faaSAvailabilityZoneErr         error
 	cloudPlatformCalls              int
 	cloudPlatformCtx                context.Context
 	onProjectID                     func(context.Context) (string, error)
@@ -1227,6 +1548,7 @@ type fakeGCPDetector struct {
 	faaSVersion                     string
 	faaSID                          string
 	faaSCloudRegion                 string
+	faaSAvailabilityZone            string
 	appEngineAvailabilityZone       string
 	appEngineRegion                 string
 	appEngineServiceName            string
@@ -1335,6 +1657,16 @@ func (f *fakeGCPDetector) FaaSCloudRegion(_ context.Context) (string, error) {
 		return "", f.err
 	}
 	return f.faaSCloudRegion, nil
+}
+
+func (f *fakeGCPDetector) FaaSAvailabilityZone(_ context.Context) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.faaSAvailabilityZoneErr != nil {
+		return "", f.faaSAvailabilityZoneErr
+	}
+	return f.faaSAvailabilityZone, nil
 }
 
 func (f *fakeGCPDetector) AppEngineFlexAvailabilityZoneAndRegion(_ context.Context) (string, string, error) {

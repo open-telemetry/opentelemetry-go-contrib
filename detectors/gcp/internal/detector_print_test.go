@@ -70,6 +70,8 @@ func TestDetectorPrint(t *testing.T) {
 	log("CloudRunJobTaskIndex", v, err)
 	v, err = d.FaaSCloudRegion(t.Context())
 	log("FaaSCloudRegion", v, err)
+	v, err = d.FaaSAvailabilityZone(t.Context())
+	log("FaaSAvailabilityZone", v, err)
 	v, err = d.FaaSID(t.Context())
 	log("FaaSID", v, err)
 	v, err = d.FaaSName(t.Context())
