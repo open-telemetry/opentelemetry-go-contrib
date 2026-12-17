@@ -21,6 +21,7 @@ package jaegerremote
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 
 	jaeger_api_v2 "github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
@@ -90,7 +91,8 @@ func (s *probabilisticSampler) ShouldSample(p trace.SamplingParameters) trace.Sa
 	if r.Decision == trace.Drop {
 		return r
 	}
-	r.Attributes = s.attributes
+	// Copy: callers may modify the returned attributes in place, which must not affect s.attributes.
+	r.Attributes = slices.Clone(s.attributes)
 	return r
 }
 
@@ -159,7 +161,8 @@ func (s *rateLimitingSampler) ShouldSample(p trace.SamplingParameters) trace.Sam
 		return trace.SamplingResult{
 			Decision:   trace.RecordAndSample,
 			Tracestate: state,
-			Attributes: s.attributes,
+			// Copy: callers may modify the returned attributes in place, which must not affect s.attributes.
+			Attributes: slices.Clone(s.attributes),
 		}
 	}
 	return trace.SamplingResult{
