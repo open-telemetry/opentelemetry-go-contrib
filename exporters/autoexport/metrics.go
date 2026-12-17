@@ -198,7 +198,12 @@ func init() {
 		// environment variable names and defaults specified at https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/#prometheus-exporter
 		host := getenv("OTEL_EXPORTER_PROMETHEUS_HOST", "localhost")
 		port := getenv("OTEL_EXPORTER_PROMETHEUS_PORT", "9464")
-		addr := host + ":" + port
+		// The host may be an IPv6 address with or without brackets, and
+		// JoinHostPort adds its own.
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+		addr := net.JoinHostPort(host, port)
 		lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 		if err != nil {
 			return nil, errors.Join(
