@@ -32,6 +32,12 @@ func TestOptInMetrics(t *testing.T) {
 	}
 }
 
+func TestOptInMetricsConnectionDuration(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.active_requests, http.client.connection.duration")
+	assert.True(t, OptInMetrics.Enabled("http.client.connection.duration"))
+	assert.False(t, OptInMetrics.Enabled("http.client.open_connections"))
+}
+
 func TestOptInMetricAttributes(t *testing.T) {
 	const key = "OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN"
 	require.Equal(t, key, OptInMetricAttributes.Key())

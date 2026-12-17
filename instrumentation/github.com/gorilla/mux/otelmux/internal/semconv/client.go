@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -30,6 +31,7 @@ type HTTPClient struct {
 	requestBodySize       httpconv.ClientRequestBodySize
 	requestDuration       httpconv.ClientRequestDuration
 	activeRequests        httpconv.ClientActiveRequests
+	connectionDuration    httpconv.ClientConnectionDuration
 	recordRequestBodySize bool
 	recordURLScheme       bool
 }
@@ -38,6 +40,9 @@ type HTTPClient struct {
 type HTTPClientOptions struct {
 	RecordRequestBodySize bool
 	RecordURLScheme       bool
+	// RecordConnectionDuration creates the http.client.connection.duration
+	// instrument. It is opt-in.
+	RecordConnectionDuration bool
 }
 
 func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
@@ -61,6 +66,14 @@ func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
 
 	client.activeRequests, err = httpconv.NewClientActiveRequests(meter)
 	handleErr(err)
+
+	if opts.RecordConnectionDuration {
+		client.connectionDuration, err = httpconv.NewClientConnectionDuration(
+			meter,
+			metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10),
+		)
+		handleErr(err)
+	}
 
 	return client
 }
@@ -487,6 +500,25 @@ func (n HTTPClient) AddActiveRequests(ctx context.Context, incr int64, opt metri
 	*addOpts = append(*addOpts, opt)
 
 	n.activeRequests.Inst().Add(ctx, incr, *addOpts...)
+}
+
+// RecordConnectionDuration records d on the http.client.connection.duration
+// metric for a connection established to serve req. It does nothing unless
+// HTTPClientOptions.RecordConnectionDuration was set.
+func (n HTTPClient) RecordConnectionDuration(ctx context.Context, req *http.Request, d time.Duration) {
+	if n.connectionDuration.Inst() == nil {
+		return
+	}
+	host, port, scheme := effectiveRequestHostPort(req)
+	attributes := make([]attribute.KeyValue, 0, 3)
+	attributes = append(attributes, semconv.ServerAddress(host))
+	if port > 0 {
+		attributes = append(attributes, semconv.ServerPort(port))
+	}
+	if n.recordURLScheme {
+		attributes = append(attributes, n.scheme(req, scheme))
+	}
+	n.connectionDuration.RecordSet(ctx, durationToSeconds(d), attribute.NewSet(attributes...))
 }
 
 // serverAddressPort returns the server.address and server.port of req. The
