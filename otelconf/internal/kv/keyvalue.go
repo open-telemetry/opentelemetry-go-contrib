@@ -6,8 +6,11 @@
 package kv
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -45,4 +48,28 @@ func FromNameValue(k string, v any) attribute.KeyValue {
 	default:
 		return attribute.String(k, fmt.Sprint(v))
 	}
+}
+
+// FromList parses a comma separated list of key=value pairs in the format of
+// the OTEL_RESOURCE_ATTRIBUTES environment variable, as the
+// go.opentelemetry.io/otel/sdk/resource package does.
+func FromList(list string) ([]attribute.KeyValue, error) {
+	if list == "" {
+		return nil, nil
+	}
+	pairs := strings.Split(list, ",")
+	attrs := make([]attribute.KeyValue, 0, len(pairs))
+	for _, p := range pairs {
+		k, v, found := strings.Cut(p, "=")
+		if !found {
+			return nil, errors.New("missing value")
+		}
+		v = strings.TrimSpace(v)
+		if decoded, err := url.PathUnescape(v); err == nil {
+			// Like the SDK, keep a value that is not valid percent-encoding as is.
+			v = decoded
+		}
+		attrs = append(attrs, attribute.String(strings.TrimSpace(k), v))
+	}
+	return attrs, nil
 }

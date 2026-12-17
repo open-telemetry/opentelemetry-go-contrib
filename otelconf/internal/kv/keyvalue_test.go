@@ -39,3 +39,21 @@ func TestFromNameValue(t *testing.T) {
 		})
 	}
 }
+
+func TestFromList(t *testing.T) {
+	got, err := FromList("a=1, b = x%20y ,c=100%")
+	require.NoError(t, err)
+	require.Equal(t, []attribute.KeyValue{
+		attribute.String("a", "1"),
+		attribute.String("b", "x y"),
+		// Invalid percent-encoding is kept as is.
+		attribute.String("c", "100%"),
+	}, got)
+
+	got, err = FromList("")
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	_, err = FromList("a=1,b")
+	require.Error(t, err)
+}

@@ -83,6 +83,30 @@ func TestNewResource(t *testing.T) {
 				attribute.Bool("attr-bool", true),
 			},
 		},
+		{
+			name: "resource-with-attributes-list",
+			config: &Resource{
+				AttributesList: new("service.namespace=ns-a, service.version=1.0.0,team=a%20b"),
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.ServiceNamespace("ns-a"),
+				semconv.ServiceVersion("1.0.0"),
+				attribute.String("team", "a b"),
+			},
+		},
+		{
+			name: "resource-attributes-override-attributes-list",
+			config: &Resource{
+				Attributes: []AttributeNameValue{
+					{Name: string(semconv.ServiceNameKey), Value: "service-a"},
+				},
+				AttributesList: new("service.name=service-b,service.namespace=ns-a"),
+			},
+			wantAttrs: []attribute.KeyValue{
+				semconv.ServiceName("service-a"),
+				semconv.ServiceNamespace("ns-a"),
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,6 +126,13 @@ func TestNewResource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewResourceInvalidAttributesList(t *testing.T) {
+	_, err := newResource(t.Context(), &Resource{
+		AttributesList: new("service.namespace=ns-a,service.version"),
+	})
+	require.ErrorIs(t, err, newErrInvalid("invalid attributes_list"))
 }
 
 func TestNewResourceUsesContext(t *testing.T) {
