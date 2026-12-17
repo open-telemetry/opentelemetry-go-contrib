@@ -60,6 +60,7 @@ detectors/oraclecloud/                                                  @open-te
 detectors/kubeadm/                                                      @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/openshift/                                                    @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/openstack/nova/                                               @open-telemetry/go-approvers @paulojmdias @iblancasa
+detectors/render/                                                       @open-telemetry/go-approvers @paulojmdias
 detectors/scaleway/                                                     @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/tencent/cvm/                                                  @open-telemetry/go-approvers @paulojmdias @iblancasa
 detectors/upcloud/                                                      @open-telemetry/go-approvers @paulojmdias @iblancasa
