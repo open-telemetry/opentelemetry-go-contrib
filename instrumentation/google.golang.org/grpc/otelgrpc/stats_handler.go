@@ -319,26 +319,34 @@ func (c *config) handleRPC(
 		}
 	case *stats.InPayload:
 	case *stats.InHeader:
-		if !rs.Client {
-			if rs.LocalAddr != nil && span.IsRecording() {
-				addr, port, hasPort := parseServerNetAddr(rs.LocalAddr)
-				attrs := make([]attribute.KeyValue, 1, 2)
-				attrs[0] = semconv.ServerAddress(addr)
-				if hasPort {
-					attrs = append(attrs, semconv.ServerPort(port))
-				}
-				span.SetAttributes(attrs...)
+		if rs.Client {
+			return
+		}
+		needSpan := span.IsRecording()
+		needMetric := gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx)
+		if !needSpan && !needMetric {
+			return
+		}
+		authorities := rs.Header.Get(":authority")
+		if len(authorities) == 0 || authorities[0] == "" {
+			return
+		}
+
+		addr, port, hasPort := parseAuthority(authorities[0])
+		if needSpan && addr != "" {
+			attrs := make([]attribute.KeyValue, 1, 2)
+			attrs[0] = semconv.ServerAddress(addr)
+			if hasPort {
+				attrs = append(attrs, semconv.ServerPort(port))
 			}
-			if gctx != nil && (c.recordServerAddress || c.recordServerPort) && duration != nil && duration.Enabled(ctx) {
-				if authorities := rs.Header.Get(":authority"); len(authorities) > 0 && authorities[0] != "" {
-					addr, port, hasPort := parseAuthority(authorities[0])
-					if c.recordServerAddress && addr != "" {
-						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
-					}
-					if c.recordServerPort && hasPort {
-						gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
-					}
-				}
+			span.SetAttributes(attrs...)
+		}
+		if needMetric {
+			if c.recordServerAddress && addr != "" {
+				gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerAddress(addr))
+			}
+			if c.recordServerPort && hasPort {
+				gctx.metricAttrs = append(gctx.metricAttrs, semconv.ServerPort(port))
 			}
 		}
 	case *stats.OutPayload:
@@ -442,18 +450,6 @@ func parseAuthority(authority string) (host string, port int, hasPort bool) {
 		return h, 0, false
 	}
 	return h, int(p), true
-}
-
-// parseServerNetAddr extracts server address and numeric port from a net.Addr.
-// Unix domain socket addresses are returned verbatim without a port so socket
-// paths containing colons are not split as host:port pairs.
-func parseServerNetAddr(a net.Addr) (addr string, port int, hasPort bool) {
-	switch a.Network() {
-	case "unix", "unixgram", "unixpacket":
-		return a.String(), 0, false
-	default:
-		return parseServerAddr(a.String())
-	}
 }
 
 func canonicalString(code grpc_codes.Code) string {
