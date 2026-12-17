@@ -13,7 +13,7 @@ But the following will propagate context _and_ create new, potentially recorded 
 
 ```golang
 // Setup SDK
-exp, _ := stdout.New(stdout.WithPrettyPrint())
+exp, _ := stdouttrace.New(stdouttrace.WithPrettyPrint())
 tp = sdktrace.NewTracerProvider(
     sdktrace.WithBatcher(exp),
 )
@@ -23,6 +23,18 @@ otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.
 ```
 
 ## The Demo
+
+The exporter in the snippet above is
+`go.opentelemetry.io/otel/exporters/stdout/stdouttrace`.
+
+From the repository root, run:
+
+```sh
+cd examples/passthrough
+go run .
+```
+
+The program writes its trace data to standard output and then exits.
 
 The demo has the following call structure:
 
