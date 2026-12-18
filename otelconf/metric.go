@@ -42,10 +42,12 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	opts := append(cfg.meterProviderOptions, sdkmetric.WithResource(res))
 
 	var errs []error
+	var readers []sdkmetric.Reader
 	for _, reader := range cfg.opentelemetryConfig.MeterProvider.Readers {
 		r, err := metricReader(cfg.ctx, reader)
 		if err == nil {
 			opts = append(opts, sdkmetric.WithReader(r))
+			readers = append(readers, r)
 		} else {
 			errs = append(errs, err)
 		}
@@ -60,6 +62,13 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	}
 
 	if len(errs) > 0 {
+		if len(readers) > 0 {
+			ctx, cancel := cleanupContext(cfg.ctx)
+			defer cancel()
+			for _, r := range readers {
+				errs = append(errs, r.Shutdown(ctx))
+			}
+		}
 		return noop.NewMeterProvider(), noopShutdown, errors.Join(errs...)
 	}
 

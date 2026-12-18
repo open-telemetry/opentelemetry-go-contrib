@@ -225,7 +225,7 @@ func TestReader(t *testing.T) {
 					},
 				},
 			},
-			wantReader: readerWithServer{promExporter, nil},
+			wantReader: readerWithServer{Reader: promExporter},
 		},
 		{
 			name: "pull/prometheus/invalid strategy",
@@ -2091,4 +2091,42 @@ func Test_otlpHTTPMetricExporterEndpointWithOtherScheme(t *testing.T) {
 	require.NoError(t, exporter.Export(t.Context(), &metricdata.ResourceMetrics{}))
 
 	assert.Equal(t, []string{"/custom/metrics"}, configured.Paths())
+}
+
+func TestCreateSDKReleasesPrometheusPortOnError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		invalidReader bool
+		wantErr       string
+	}{
+		{"reader", true, "no valid metric reader"},
+		{"sampler", false, "sampler configuration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			port := lis.Addr().(*net.TCPAddr).Port
+			require.NoError(t, lis.Close())
+
+			reader := MetricReader{Pull: &PullMetricReader{Exporter: PullMetricExporter{
+				PrometheusDevelopment: &ExperimentalPrometheusMetricExporter{
+					Host: new("127.0.0.1"), Port: &port,
+				},
+			}}}
+			cfg := OpenTelemetryConfiguration{MeterProvider: &MeterProvider{Readers: []MetricReader{reader}}}
+			if tc.invalidReader {
+				cfg.MeterProvider.Readers = append(cfg.MeterProvider.Readers, MetricReader{})
+			} else {
+				cfg.TracerProvider = &TracerProvider{Sampler: &Sampler{}}
+			}
+			_, err = CreateSDK(WithOpenTelemetryConfiguration(cfg))
+			require.ErrorContains(t, err, tc.wantErr)
+
+			cfg.MeterProvider.Readers = []MetricReader{reader}
+			cfg.TracerProvider = nil
+			sdk, err := CreateSDK(WithOpenTelemetryConfiguration(cfg))
+			require.NoError(t, err)
+			require.NoError(t, sdk.Shutdown(t.Context()))
+		})
+	}
 }

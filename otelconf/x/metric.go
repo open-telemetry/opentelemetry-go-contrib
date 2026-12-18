@@ -49,10 +49,12 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	opts := append(cfg.meterProviderOptions, sdkmetric.WithResource(res))
 
 	var errs []error
+	var readers []sdkmetric.Reader
 	for _, reader := range cfg.opentelemetryConfig.MeterProvider.Readers {
 		r, err := metricReader(cfg.ctx, reader)
 		if err == nil {
 			opts = append(opts, sdkmetric.WithReader(r))
+			readers = append(readers, r)
 		} else {
 			errs = append(errs, err)
 		}
@@ -67,6 +69,13 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	}
 
 	if len(errs) > 0 {
+		if len(readers) > 0 {
+			ctx, cancel := cleanupContext(cfg.ctx)
+			defer cancel()
+			for _, r := range readers {
+				errs = append(errs, r.Shutdown(ctx))
+			}
+		}
 		return noop.NewMeterProvider(), noopShutdown, errors.Join(errs...)
 	}
 
@@ -513,13 +522,16 @@ func prometheusReader(ctx context.Context, prometheusConfig *ExperimentalPrometh
 	// Only for testing reasons, add the address to the http Server, will not be used.
 	server.Addr = lis.Addr().String()
 
+	serveDone := make(chan struct{})
 	go func() {
-		if err := server.Serve(lis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		err := server.Serve(lis)
+		close(serveDone)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			otel.Handle(fmt.Errorf("the Prometheus HTTP server exited unexpectedly: %w", err))
 		}
 	}()
 
-	return readerWithServer{reader, &server}, nil
+	return readerWithServer{reader, &server, serveDone}, nil
 }
 
 func validTranslationStrategy(strategy ExperimentalPrometheusTranslationStrategy) bool {
@@ -552,14 +564,19 @@ func prometheusReaderOpts(prometheusConfig *ExperimentalPrometheusMetricExporter
 
 type readerWithServer struct {
 	sdkmetric.Reader
-	server *http.Server
+	server    *http.Server
+	serveDone <-chan struct{}
 }
 
 func (rws readerWithServer) Shutdown(ctx context.Context) error {
-	return errors.Join(
+	err := errors.Join(
 		rws.Reader.Shutdown(ctx),
 		rws.server.Shutdown(ctx),
 	)
+	// Shutdown can run before Serve registers the listener. Wait for Serve
+	// to close it so the caller can bind the same address immediately.
+	<-rws.serveDone
+	return err
 }
 
 func view(v View) (sdkmetric.View, error) {

@@ -5,6 +5,7 @@ package x
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -3134,4 +3135,38 @@ func TestUnmarshalJSONRejectsNullResourceAttribute(t *testing.T) {
 	var cfg OpenTelemetryConfiguration
 	err := json.Unmarshal([]byte(input), &cfg)
 	require.ErrorContains(t, err, "name")
+}
+
+type shutdownSpanProcessor struct {
+	sdktrace.SpanProcessor
+	stopped     bool
+	hasDeadline bool
+}
+
+func (p *shutdownSpanProcessor) Shutdown(ctx context.Context) error {
+	p.stopped = true
+	_, p.hasDeadline = ctx.Deadline()
+	return nil
+}
+
+func TestCreateSDKShutsDownProvidersOnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader := sdkmetric.NewManualReader()
+	processor := &shutdownSpanProcessor{}
+	sdk, err := CreateSDK(
+		WithContext(ctx),
+		WithMeterProviderOptions(sdkmetric.WithReader(reader)),
+		WithTracerProviderOptions(sdktrace.WithSpanProcessor(processor)),
+		WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
+			MeterProvider:  &MeterProvider{},
+			TracerProvider: &TracerProvider{},
+			LoggerProvider: &LoggerProvider{Processors: []LogRecordProcessor{{}}},
+		}),
+	)
+	require.ErrorContains(t, err, "unsupported log processor")
+	assert.ErrorIs(t, reader.Shutdown(t.Context()), sdkmetric.ErrReaderShutdown)
+	assert.True(t, processor.stopped)
+	assert.True(t, processor.hasDeadline)
+	assert.NoError(t, sdk.Shutdown(t.Context()))
 }
