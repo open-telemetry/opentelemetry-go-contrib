@@ -216,3 +216,25 @@ func TestDetect_RespectsDeadline(t *testing.T) {
 	assert.Nil(t, res)
 	assert.Less(t, elapsed, time.Second, "Detect should return as soon as ctx expires")
 }
+
+// Detect must also surface ctx.Err() when ctx expires after the server check
+// has succeeded but while an attribute lookup is in flight, rather than
+// returning a partial resource whose error does not match ctx.Err().
+func TestDetect_DeadlineDuringAttributeLookup(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/hostname", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("srv-123"))
+	})
+	mux.HandleFunc("/instance-id", func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	withFakeMetaServer(t, mux)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	t.Cleanup(cancel)
+
+	res, err := NewResourceDetector().Detect(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, resource.ErrPartialResource)
+	assert.Nil(t, res)
+}
