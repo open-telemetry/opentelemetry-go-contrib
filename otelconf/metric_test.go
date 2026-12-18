@@ -897,17 +897,17 @@ func TestReader(t *testing.T) {
 	}
 }
 
-func TestCardinalityLimitSelector(t *testing.T) {
-	allKinds := []sdkmetric.InstrumentKind{
-		sdkmetric.InstrumentKindCounter,
-		sdkmetric.InstrumentKindUpDownCounter,
-		sdkmetric.InstrumentKindHistogram,
-		sdkmetric.InstrumentKindObservableCounter,
-		sdkmetric.InstrumentKindObservableUpDownCounter,
-		sdkmetric.InstrumentKindObservableGauge,
-		sdkmetric.InstrumentKindGauge,
-	}
+var allInstrumentKinds = []sdkmetric.InstrumentKind{
+	sdkmetric.InstrumentKindCounter,
+	sdkmetric.InstrumentKindUpDownCounter,
+	sdkmetric.InstrumentKindHistogram,
+	sdkmetric.InstrumentKindObservableCounter,
+	sdkmetric.InstrumentKindObservableUpDownCounter,
+	sdkmetric.InstrumentKindObservableGauge,
+	sdkmetric.InstrumentKindGauge,
+}
 
+func TestCardinalityLimitSelector(t *testing.T) {
 	t.Run("per-kind limits", func(t *testing.T) {
 		cl := &CardinalityLimits{
 			Counter:                 new(100),
@@ -928,7 +928,7 @@ func TestCardinalityLimitSelector(t *testing.T) {
 			sdkmetric.InstrumentKindObservableGauge:         600,
 			sdkmetric.InstrumentKindGauge:                   700,
 		}
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, expected[ik], limit)
 			assert.False(t, fallback)
@@ -940,7 +940,7 @@ func TestCardinalityLimitSelector(t *testing.T) {
 			Default: new(50),
 		}
 		sel := cardinalityLimitSelector(cl)
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, 50, limit)
 			assert.False(t, fallback)
@@ -965,12 +965,347 @@ func TestCardinalityLimitSelector(t *testing.T) {
 	t.Run("fallback to provider when no limit set", func(t *testing.T) {
 		cl := &CardinalityLimits{}
 		sel := cardinalityLimitSelector(cl)
-		for _, ik := range allKinds {
+		for _, ik := range allInstrumentKinds {
 			limit, fallback := sel(ik)
 			assert.Equal(t, 0, limit)
 			assert.True(t, fallback)
 		}
 	})
+}
+
+const (
+	otlpMetricsDefaultHistogramAggregationEnv = "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION"
+	otlpMetricsTemporalityPreferenceEnv       = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
+)
+
+var defaultBase2ExponentialHistogram = sdkmetric.AggregationBase2ExponentialHistogram{
+	MaxSize:  160,
+	MaxScale: 20,
+	NoMinMax: false,
+}
+
+type metricExporterFactory struct {
+	name        string
+	supportsEnv bool
+	new         func(context.Context, *ExporterTemporalityPreference, *ExporterDefaultHistogramAggregation) (sdkmetric.Exporter, error)
+}
+
+var metricExporterFactories = []metricExporterFactory{
+	{
+		name: "console",
+		new: func(_ context.Context, temp *ExporterTemporalityPreference, agg *ExporterDefaultHistogramAggregation) (sdkmetric.Exporter, error) {
+			return consoleMetricExporter(&ConsoleMetricExporter{
+				TemporalityPreference:       temp,
+				DefaultHistogramAggregation: agg,
+			})
+		},
+	},
+	{
+		name:        "otlp http",
+		supportsEnv: true,
+		new: func(ctx context.Context, temp *ExporterTemporalityPreference, agg *ExporterDefaultHistogramAggregation) (sdkmetric.Exporter, error) {
+			return otlpHTTPMetricExporter(ctx, &OTLPHttpMetricExporter{
+				TemporalityPreference:       temp,
+				DefaultHistogramAggregation: agg,
+			})
+		},
+	},
+	{
+		name:        "otlp grpc",
+		supportsEnv: true,
+		new: func(ctx context.Context, temp *ExporterTemporalityPreference, agg *ExporterDefaultHistogramAggregation) (sdkmetric.Exporter, error) {
+			return otlpGRPCMetricExporter(ctx, &OTLPGrpcMetricExporter{
+				TemporalityPreference:       temp,
+				DefaultHistogramAggregation: agg,
+			})
+		},
+	},
+}
+
+// requireInvalidConfigError checks both error type and message because
+// errInvalid.Is ignores Identifier.
+func requireInvalidConfigError(t *testing.T, err, wantErr error) {
+	t.Helper()
+	require.ErrorIs(t, err, wantErr)
+	require.EqualError(t, err, wantErr.Error())
+}
+
+func assertExporterTemporality(t *testing.T, exp sdkmetric.Exporter, want sdkmetric.TemporalitySelector) {
+	t.Helper()
+	for _, kind := range allInstrumentKinds {
+		assert.Equal(t, want(kind), exp.Temporality(kind), "instrument kind %v", kind)
+	}
+}
+
+func TestMetricExporterAggregation(t *testing.T) {
+	defaultHist := sdkmetric.DefaultAggregationSelector(sdkmetric.InstrumentKindHistogram)
+
+	cases := []struct {
+		name       string
+		env        string
+		configured *ExporterDefaultHistogramAggregation
+		want       sdkmetric.Aggregation
+		wantErr    error
+	}{
+		{
+			name: "omitted",
+			want: defaultHist,
+		},
+		{
+			name:       "explicit bucket histogram",
+			configured: new(ExporterDefaultHistogramAggregationExplicitBucketHistogram),
+			want:       defaultHist,
+		},
+		{
+			name:       "base2 exponential bucket histogram",
+			configured: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+			want:       defaultBase2ExponentialHistogram,
+		},
+		{
+			name:       "unsupported",
+			configured: (*ExporterDefaultHistogramAggregation)(new("invalid")),
+			wantErr:    newErrInvalid(`unsupported default histogram aggregation "invalid"`),
+		},
+		{
+			name:       "explicit overrides base2 environment",
+			env:        "base2_exponential_bucket_histogram",
+			configured: new(ExporterDefaultHistogramAggregationExplicitBucketHistogram),
+			want:       defaultHist,
+		},
+		{
+			name:       "base2 overrides explicit environment",
+			env:        "explicit_bucket_histogram",
+			configured: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+			want:       defaultBase2ExponentialHistogram,
+		},
+	}
+
+	for _, exporter := range metricExporterFactories {
+		t.Run(exporter.name, func(t *testing.T) {
+			for _, tc := range cases {
+				if tc.env != "" && !exporter.supportsEnv {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					if exporter.supportsEnv {
+						t.Setenv(otlpMetricsDefaultHistogramAggregationEnv, tc.env)
+					}
+
+					exp, err := exporter.new(t.Context(), nil, tc.configured)
+					if tc.wantErr != nil {
+						assert.Nil(t, exp)
+						requireInvalidConfigError(t, err, tc.wantErr)
+						return
+					}
+
+					require.NoError(t, err)
+					defer func() { assert.NoError(t, exp.Shutdown(t.Context())) }()
+					for _, kind := range allInstrumentKinds {
+						want := sdkmetric.DefaultAggregationSelector(kind)
+						if kind == sdkmetric.InstrumentKindHistogram {
+							want = tc.want
+						}
+						assert.Equal(t, want, exp.Aggregation(kind), "instrument kind %v", kind)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestMetricExporterTemporality(t *testing.T) {
+	cases := []struct {
+		name       string
+		env        string
+		configured *ExporterTemporalityPreference
+		want       sdkmetric.TemporalitySelector
+		wantErr    error
+	}{
+		{
+			name: "omitted",
+			want: sdkmetric.CumulativeTemporalitySelector,
+		},
+		{
+			name:       "cumulative",
+			configured: new(ExporterTemporalityPreferenceCumulative),
+			want:       sdkmetric.CumulativeTemporalitySelector,
+		},
+		{
+			name:       "delta",
+			configured: new(ExporterTemporalityPreferenceDelta),
+			want:       sdkmetric.DeltaTemporalitySelector,
+		},
+		{
+			name:       "low memory",
+			configured: new(ExporterTemporalityPreferenceLowMemory),
+			want:       sdkmetric.LowMemoryTemporalitySelector,
+		},
+		{
+			name:       "unsupported",
+			configured: (*ExporterTemporalityPreference)(new("invalid")),
+			wantErr:    newErrInvalid(`unsupported temporality preference "invalid"`),
+		},
+		{
+			name:       "cumulative overrides delta environment",
+			env:        "delta",
+			configured: new(ExporterTemporalityPreferenceCumulative),
+			want:       sdkmetric.CumulativeTemporalitySelector,
+		},
+		{
+			name:       "delta overrides cumulative environment",
+			env:        "cumulative",
+			configured: new(ExporterTemporalityPreferenceDelta),
+			want:       sdkmetric.DeltaTemporalitySelector,
+		},
+	}
+
+	for _, exporter := range metricExporterFactories {
+		t.Run(exporter.name, func(t *testing.T) {
+			for _, tc := range cases {
+				if tc.env != "" && !exporter.supportsEnv {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					if exporter.supportsEnv {
+						t.Setenv(otlpMetricsTemporalityPreferenceEnv, tc.env)
+					}
+
+					exp, err := exporter.new(t.Context(), tc.configured, nil)
+					if tc.wantErr != nil {
+						assert.Nil(t, exp)
+						requireInvalidConfigError(t, err, tc.wantErr)
+						return
+					}
+
+					require.NoError(t, err)
+					defer func() { assert.NoError(t, exp.Shutdown(t.Context())) }()
+					assertExporterTemporality(t, exp, tc.want)
+				})
+			}
+
+			t.Run("aggregation and temporality together", func(t *testing.T) {
+				if exporter.supportsEnv {
+					t.Setenv(otlpMetricsTemporalityPreferenceEnv, "")
+					t.Setenv(otlpMetricsDefaultHistogramAggregationEnv, "")
+				}
+
+				exp, err := exporter.new(
+					t.Context(),
+					new(ExporterTemporalityPreferenceDelta),
+					new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+				)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, exp.Shutdown(t.Context())) }()
+
+				assert.Equal(t, defaultBase2ExponentialHistogram, exp.Aggregation(sdkmetric.InstrumentKindHistogram))
+				assertExporterTemporality(t, exp, sdkmetric.DeltaTemporalitySelector)
+			})
+		})
+	}
+}
+
+func TestMetricReaderConsoleSelectorsWired(t *testing.T) {
+	ctx := t.Context()
+	reader, err := metricReader(ctx, MetricReader{
+		Periodic: &PeriodicMetricReader{
+			Exporter: PushMetricExporter{
+				Console: &ConsoleMetricExporter{
+					DefaultHistogramAggregation: new(ExporterDefaultHistogramAggregationBase2ExponentialBucketHistogram),
+					TemporalityPreference:       new(ExporterTemporalityPreferenceDelta),
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() { assert.NoError(t, mp.Shutdown(t.Context())) }()
+
+	meter := mp.Meter("test")
+	histogram, err := meter.Float64Histogram("test.histogram")
+	require.NoError(t, err)
+	histogram.Record(ctx, 1.5)
+	histogram.Record(ctx, 3.5)
+
+	counter, err := meter.Int64Counter("test.counter")
+	require.NoError(t, err)
+	counter.Add(ctx, 2)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	metrics := make(map[string]metricdata.Metrics)
+	for _, scopeMetrics := range rm.ScopeMetrics {
+		for _, m := range scopeMetrics.Metrics {
+			metrics[m.Name] = m
+		}
+	}
+
+	histogramMetric, ok := metrics["test.histogram"]
+	require.True(t, ok)
+	histogramData, ok := histogramMetric.Data.(metricdata.ExponentialHistogram[float64])
+	require.True(t, ok, "got %T", histogramMetric.Data)
+	assert.Equal(t, metricdata.DeltaTemporality, histogramData.Temporality)
+	require.Len(t, histogramData.DataPoints, 1)
+	histogramPoint := histogramData.DataPoints[0]
+	assert.Equal(t, uint64(2), histogramPoint.Count)
+	assert.Equal(t, 5.0, histogramPoint.Sum)
+	minVal, ok := histogramPoint.Min.Value()
+	require.True(t, ok)
+	assert.Equal(t, 1.5, minVal)
+	maxVal, ok := histogramPoint.Max.Value()
+	require.True(t, ok)
+	assert.Equal(t, 3.5, maxVal)
+
+	counterMetric, ok := metrics["test.counter"]
+	require.True(t, ok)
+	counterData, ok := counterMetric.Data.(metricdata.Sum[int64])
+	require.True(t, ok, "got %T", counterMetric.Data)
+	assert.Equal(t, metricdata.DeltaTemporality, counterData.Temporality)
+}
+
+func TestMetricReaderRejectsInvalidMetricExporterSelectors(t *testing.T) {
+	invalidAgg := (*ExporterDefaultHistogramAggregation)(new("invalid"))
+	invalidTemp := (*ExporterTemporalityPreference)(new("invalid"))
+	wantAggErr := newErrInvalid(`unsupported default histogram aggregation "invalid"`)
+	wantTempErr := newErrInvalid(`unsupported temporality preference "invalid"`)
+
+	tests := []struct {
+		name     string
+		exporter PushMetricExporter
+		wantErr  error
+	}{
+		{
+			name:     "console histogram aggregation",
+			exporter: PushMetricExporter{Console: &ConsoleMetricExporter{DefaultHistogramAggregation: invalidAgg}},
+			wantErr:  wantAggErr,
+		},
+		{
+			name:     "otlp http histogram aggregation",
+			exporter: PushMetricExporter{OTLPHttp: &OTLPHttpMetricExporter{DefaultHistogramAggregation: invalidAgg}},
+			wantErr:  wantAggErr,
+		},
+		{
+			name:     "otlp grpc histogram aggregation",
+			exporter: PushMetricExporter{OTLPGrpc: &OTLPGrpcMetricExporter{DefaultHistogramAggregation: invalidAgg}},
+			wantErr:  wantAggErr,
+		},
+		{
+			name:     "console temporality",
+			exporter: PushMetricExporter{Console: &ConsoleMetricExporter{TemporalityPreference: invalidTemp}},
+			wantErr:  wantTempErr,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader, err := metricReader(t.Context(), MetricReader{
+				Periodic: &PeriodicMetricReader{Exporter: tt.exporter},
+			})
+			assert.Nil(t, reader)
+			requireInvalidConfigError(t, err, tt.wantErr)
+		})
+	}
 }
 
 // TestMetricReaderCardinalityLimitsWired verifies that CardinalityLimits set on
