@@ -14,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+
+	"go.opentelemetry.io/contrib/detectors/gcp/internal"
 )
 
 // GCE collects resource information of GCE computing instances.
@@ -47,9 +49,8 @@ func (*GCE) Detect(ctx context.Context) (*resource.Resource, error) {
 	} else if zone != "" {
 		attributes = append(attributes, semconv.CloudAvailabilityZone(zone))
 
-		splitArr := strings.SplitN(zone, "-", 3)
-		if len(splitArr) == 3 {
-			attributes = append(attributes, semconv.CloudRegion(strings.Join(splitArr[0:2], "-")))
+		if region, err := internal.RegionFromZone(zone); err == nil {
+			attributes = append(attributes, semconv.CloudRegion(region))
 		}
 	}
 
