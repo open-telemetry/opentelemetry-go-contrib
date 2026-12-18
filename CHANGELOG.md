@@ -25,6 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Resolve the Compute Engine API endpoint from `GOOGLE_CLOUD_UNIVERSE_DOMAIN` or instance metadata `universe/universe-domain`, validate credential universe domains, and use offline self-signed JWTs for non-default universe service account credentials in `go.opentelemetry.io/contrib/detectors/gcp`. (#10540)
 - Support universe-prefixed (`u-*`) regions and zones when detecting `cloud.region` and `cloud.availability_zone` in `go.opentelemetry.io/contrib/detectors/gcp`. (#10539)
 - Do not record expected 3xx service outcomes (such as a conditional request answered with 304 Not Modified) as span errors in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, while preserving transport and deserialization errors on 3xx responses. (#10077)
 - Set the semantic convention `SchemaURL` on the `Tracer` and `Meter` instrumentation scopes in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10535)

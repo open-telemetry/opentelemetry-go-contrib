@@ -29,9 +29,13 @@ import (
 )
 
 func NewTestDetector(metadataTransport *FakeMetadataTransport, os *FakeOSProvider) *Detector {
-	return &Detector{metadata: metadata.NewClient(&http.Client{
-		Transport: metadataTransport,
-	}), os: os}
+	return &Detector{metadata: newMetadataClientWithTransport(metadataTransport), os: os}
+}
+
+func newMetadataClientWithTransport(rt http.RoundTripper) *metadata.Client {
+	return metadata.NewClient(&http.Client{
+		Transport: rt,
+	})
 }
 
 const (
