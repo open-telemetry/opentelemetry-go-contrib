@@ -32,6 +32,7 @@ type middleware struct {
 	readEvent         bool
 	writeEvent        bool
 	routeTracking     bool
+	disableURLQuery   bool
 	filters           []Filter
 	spanNameFormatter func(string, *http.Request) string
 	publicEndpointFn  func(*http.Request) bool
@@ -80,6 +81,7 @@ func (h *middleware) configure(c *config) {
 	h.readEvent = c.ReadEvent
 	h.writeEvent = c.WriteEvent
 	h.routeTracking = c.RouteTracking
+	h.disableURLQuery = c.DisableURLQuery
 	h.filters = c.Filters
 	h.spanNameFormatter = c.SpanNameFormatter
 	h.publicEndpointFn = c.PublicEndpointFn
@@ -103,10 +105,18 @@ func (h *middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 	}
 
 	ctx := h.propagators.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	reqForAttrs := r
+	if h.disableURLQuery && r.URL != nil && r.URL.RawQuery != "" {
+		u := *r.URL
+		u.RawQuery = ""
+		reqCopy := *r
+		reqCopy.URL = &u
+		reqForAttrs = &reqCopy
+	}
 	// Pre-allocate with enough capacity to prevent slices.Grow allocations
 	// 1 (Attributes) + len(spanStartOptions) + 3 (possible NewRoot, Links, Timestamp)
 	opts := make([]trace.SpanStartOption, 0, len(h.spanStartOptions)+4)
-	opts = append(opts, trace.WithAttributes(h.semconv.RequestTraceAttrs(h.server, r, semconv.RequestTraceAttrsOpts{})...))
+	opts = append(opts, trace.WithAttributes(h.semconv.RequestTraceAttrs(h.server, reqForAttrs, semconv.RequestTraceAttrsOpts{})...))
 	opts = append(opts, h.spanStartOptions...)
 	if h.publicEndpointFn != nil && h.publicEndpointFn(r.WithContext(ctx)) {
 		opts = append(opts, trace.WithNewRoot())
