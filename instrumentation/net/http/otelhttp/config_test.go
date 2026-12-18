@@ -255,8 +255,14 @@ func TestWithDisableURLQuery(t *testing.T) {
 				trace.WithSpanProcessor(spanRecorder),
 			)
 
-			var opts []otelhttp.Option
-			opts = append(opts, otelhttp.WithTracerProvider(provider))
+			var formatterRawQuery string
+			opts := []otelhttp.Option{
+				otelhttp.WithTracerProvider(provider),
+				otelhttp.WithSpanNameFormatter(func(operation string, r *http.Request) string {
+					formatterRawQuery = r.URL.RawQuery
+					return operation
+				}),
+			}
 			if disable {
 				opts = append(opts, otelhttp.WithDisableURLQuery())
 			}
@@ -277,6 +283,7 @@ func TestWithDisableURLQuery(t *testing.T) {
 
 			h.ServeHTTP(rr, r)
 
+			assert.Equal(t, "ticket=demo-only", formatterRawQuery)
 			assert.Equal(t, "ticket=demo-only", seenRawQuery)
 			assert.Equal(t, !disable, sampler.sawURLQuery)
 

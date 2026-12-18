@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- Add `WithDisableURLQuery` option to `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` to omit `url.query` from server spans before sampling while keeping the request URL intact for the wrapped handler. (#10611)
+- Add `WithDisableURLQuery` option to `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` to omit `url.query` from server spans before sampling while keeping the request URL intact for the wrapped handler. (#10612)
 
 - Add node-level attributes (`cloud.account.id`, `cloud.availability_zone`, `cloud.region`, `host.id`, `host.image.id`, `host.name`, `host.type`) and EC2 instance tag cluster name resolution to `go.opentelemetry.io/contrib/detectors/aws/eks`, matching the `eks` detector of the `resourcedetectionprocessor` in `opentelemetry-collector-contrib`. (#9951)
 - Add `NewResourceDetectorWithOptions` and the options `WithAttributeFilter`, `WithKeySelector`, `WithNodeEnvVar`, and `WithAWSConfig` to `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
