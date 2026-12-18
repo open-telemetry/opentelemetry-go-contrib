@@ -645,6 +645,87 @@ func TestGCEInstanceLabelsNonGDUFileCredentials(t *testing.T) {
 		assert.Equal(t, []string{"sts.example.com", "compute.example.com"}, hosts)
 	})
 
+	t.Run("allows non-default external_account_authorized_user with configured STS token_url", func(t *testing.T) {
+		credPath := writeJSONFile(t, "ext_auth_user_ok.json", map[string]any{
+			"type":            "external_account_authorized_user",
+			"universe_domain": "example.com",
+			"audience":        "//iam.googleapis.com/locations/global/workforcePools/pool/providers/provider",
+			"refresh_token":   "ext-refresh-tok",
+			"token_url":       "https://sts.example.com/v1/oauthtoken",
+			"token_info_url":  "https://sts.example.com/v1/introspect",
+			"client_id":       "cid",
+			"client_secret":   "csec",
+		})
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
+
+		var hosts []string
+		var stsURL string
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				switch req.URL.Host {
+				case "sts.example.com":
+					stsURL = req.URL.String()
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"access_token":"ext-user-tok","token_type":"Bearer","expires_in":3600}`)),
+					}, nil
+				case "compute.example.com":
+					assert.Equal(t, "Bearer ext-user-tok", req.Header.Get("Authorization"))
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"labels":{"env":"ext-auth-user"}}`)),
+					}, nil
+				default:
+					t.Errorf("unexpected host dialed: %s", req.URL.Host)
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+			}),
+		})
+
+		d := NewTestDetector(newFakeMetadataTransport(t,
+			"universe/universe-domain", "example.com",
+		), &FakeOSProvider{})
+
+		labels, err := d.GCEInstanceLabels(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"env": "ext-auth-user"}, labels)
+		assert.Equal(t, "https://sts.example.com/v1/oauthtoken", stsURL)
+		assert.Equal(t, []string{"sts.example.com", "compute.example.com"}, hosts)
+	})
+
+	t.Run("rejects external_account_authorized_user with mismatched universe domain before auth or compute", func(t *testing.T) {
+		credPath := writeJSONFile(t, "ext_auth_user_mismatch.json", map[string]any{
+			"type":            "external_account_authorized_user",
+			"universe_domain": "other.example",
+			"audience":        "//iam.googleapis.com/locations/global/workforcePools/pool/providers/provider",
+			"refresh_token":   "ext-refresh-tok",
+			"token_url":       "https://sts.other.example/v1/oauthtoken",
+			"token_info_url":  "https://sts.other.example/v1/introspect",
+			"client_id":       "cid",
+			"client_secret":   "csec",
+		})
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
+
+		httpCalled := false
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				httpCalled = true
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}),
+		})
+
+		d := NewTestDetector(newFakeMetadataTransport(t,
+			"universe/universe-domain", "example.com",
+		), &FakeOSProvider{})
+
+		labels, err := d.GCEInstanceLabels(ctx)
+		assert.ErrorContains(t, err, "does not match detected universe domain")
+		assert.Nil(t, labels)
+		assert.False(t, httpCalled, "must reject universe mismatch before any STS refresh or Compute request")
+	})
+
 	t.Run("rejects authorized_user on non-default universe", func(t *testing.T) {
 		credPath := writeJSONFile(t, "auth_user.json", map[string]any{
 			"type":            "authorized_user",
