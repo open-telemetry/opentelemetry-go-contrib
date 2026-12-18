@@ -5,6 +5,7 @@ package hetzner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -111,6 +112,14 @@ func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, erro
 		attrs = append(attrs, semconv.CloudAvailabilityZone(az))
 	}
 
+	if len(errs) > 0 {
+		// A lookup that failed because ctx was cancelled or expired is not a
+		// partial resource: honor the contract above and return ctx.Err().
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
 	if d.cfg.filter != nil {
 		filtered := attrs[:0]
 		for _, kv := range attrs {
@@ -124,7 +133,7 @@ func (d *ResourceDetector) Detect(ctx context.Context) (*resource.Resource, erro
 	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
 
 	if len(errs) > 0 {
-		return res, fmt.Errorf("%w: %v", resource.ErrPartialResource, errs)
+		return res, fmt.Errorf("%w: %w", resource.ErrPartialResource, errors.Join(errs...))
 	}
 	return res, nil
 }
