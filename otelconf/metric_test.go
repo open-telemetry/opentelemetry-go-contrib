@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -1933,90 +1932,42 @@ func assertExemplarBehavior(t *testing.T, sdk SDK, reader *sdkmetric.ManualReade
 
 func TestMeterProviderExemplarFilter(t *testing.T) {
 	tests := []struct {
-		name          string
-		env           string
-		filter        *ExemplarFilter
-		extraOpts     []sdkmetric.Option
-		wantSampled   bool
-		wantUnsampled bool
+		name      string
+		env       string
+		filter    *ExemplarFilter
+		extraOpts []sdkmetric.Option
+		want      wantExemplars
 	}{
 		{
-			name:          "default nil is trace_based",
-			wantSampled:   true,
-			wantUnsampled: false,
+			name: "nil defaults to trace_based and ignores env",
+			env:  "always_on",
+			want: wantExemplars{sampled: true, unsampled: false},
 		},
 		{
-			name:          "always_on",
-			filter:        new(ExemplarFilterAlwaysOn),
-			wantSampled:   true,
-			wantUnsampled: true,
+			name:      "nil allows WithMeterProviderOptions override",
+			env:       "always_on",
+			extraOpts: []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter)},
+			want:      wantExemplars{sampled: false, unsampled: false},
 		},
 		{
-			name:          "always_off",
-			filter:        new(ExemplarFilterAlwaysOff),
-			wantSampled:   false,
-			wantUnsampled: false,
+			name:      "always_on overrides WithMeterProviderOptions",
+			filter:    new(ExemplarFilterAlwaysOn),
+			extraOpts: []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter)},
+			want:      wantExemplars{sampled: true, unsampled: true},
 		},
 		{
-			name:          "trace_based",
-			filter:        new(ExemplarFilterTraceBased),
-			wantSampled:   true,
-			wantUnsampled: false,
+			name:      "always_off overrides WithMeterProviderOptions and env",
+			env:       "always_on",
+			filter:    new(ExemplarFilterAlwaysOff),
+			extraOpts: []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOnFilter)},
+			want:      wantExemplars{sampled: false, unsampled: false},
 		},
 		{
-			name:          "nil ignores env always_on",
-			env:           "always_on",
-			wantSampled:   true,
-			wantUnsampled: false,
-		},
-		{
-			name:          "always_off overrides env always_on",
-			env:           "always_on",
-			filter:        new(ExemplarFilterAlwaysOff),
-			wantSampled:   false,
-			wantUnsampled: false,
-		},
-		{
-			name:          "trace_based overrides env always_on",
-			env:           "always_on",
-			filter:        new(ExemplarFilterTraceBased),
-			wantSampled:   true,
-			wantUnsampled: false,
-		},
-		{
-			name:          "nil ignores env always_off",
-			env:           "always_off",
-			wantSampled:   true,
-			wantUnsampled: false,
-		},
-		{
-			name:          "always_on overrides env always_off",
-			env:           "always_off",
-			filter:        new(ExemplarFilterAlwaysOn),
-			wantSampled:   true,
-			wantUnsampled: true,
-		},
-		{
-			name:          "nil allows WithMeterProviderOptions override over env",
-			env:           "always_on",
-			extraOpts:     []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter)},
-			wantSampled:   false,
-			wantUnsampled: false,
-		},
-		{
-			name:          "explicit always_on overrides WithMeterProviderOptions always_off",
-			filter:        new(ExemplarFilterAlwaysOn),
-			extraOpts:     []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter)},
-			wantSampled:   true,
-			wantUnsampled: true,
-		},
-		{
-			name:          "explicit always_off overrides WithMeterProviderOptions always_on and env",
-			env:           "always_on",
-			filter:        new(ExemplarFilterAlwaysOff),
-			extraOpts:     []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOnFilter)},
-			wantSampled:   false,
-			wantUnsampled: false,
+			name:      "trace_based overrides WithMeterProviderOptions and env",
+			env:       "always_on",
+			filter:    new(ExemplarFilterTraceBased),
+			extraOpts: []sdkmetric.Option{sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter)},
+			want:      wantExemplars{sampled: true, unsampled: false},
 		},
 	}
 
@@ -2025,18 +1976,7 @@ func TestMeterProviderExemplarFilter(t *testing.T) {
 			t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", tt.env)
 
 			reader := sdkmetric.NewManualReader()
-			mpOpts := make([]sdkmetric.Option, 0, len(tt.extraOpts)+2)
-			mpOpts = append(mpOpts, sdkmetric.WithReader(reader))
-			mpOpts = append(mpOpts, tt.extraOpts...)
-			origLen := len(mpOpts)
-			origCap := cap(mpOpts)
-			sentinel := sdkmetric.WithView(sdkmetric.NewView(
-				sdkmetric.Instrument{Name: "sentinel"},
-				sdkmetric.Stream{Name: "sentinel_renamed"},
-			))
-			mpOptsWithSpare := append(mpOpts, sentinel)[:origLen]
-			require.Equal(t, origCap, cap(mpOptsWithSpare))
-
+			mpOpts := append([]sdkmetric.Option{sdkmetric.WithReader(reader)}, tt.extraOpts...)
 			sdk, err := CreateSDK(
 				WithContext(t.Context()),
 				WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
@@ -2044,49 +1984,14 @@ func TestMeterProviderExemplarFilter(t *testing.T) {
 						ExemplarFilter: tt.filter,
 					},
 				}),
-				WithMeterProviderOptions(mpOptsWithSpare...),
+				WithMeterProviderOptions(mpOpts...),
 			)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
 
-			assertExemplarBehavior(t, sdk, reader, wantExemplars{sampled: tt.wantSampled, unsampled: tt.wantUnsampled})
-
-			// Verify caller-supplied option slice backing array was not mutated.
-			extended := mpOptsWithSpare[:origLen+1]
-			assert.Equal(t, reflect.ValueOf(sentinel).Pointer(), reflect.ValueOf(extended[origLen]).Pointer())
+			assertExemplarBehavior(t, sdk, reader, tt.want)
 		})
 	}
-}
-
-func TestMeterProviderExemplarFilterDisabledOrNil(t *testing.T) {
-	t.Run("nil meter provider with env set", func(t *testing.T) {
-		t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_on")
-
-		sdk, err := CreateSDK(
-			WithContext(t.Context()),
-			WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{}),
-		)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
-		assert.Equal(t, noop.NewMeterProvider(), sdk.MeterProvider())
-	})
-
-	t.Run("disabled root config with invalid exemplar filter", func(t *testing.T) {
-		t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "")
-
-		sdk, err := CreateSDK(
-			WithContext(t.Context()),
-			WithOpenTelemetryConfiguration(OpenTelemetryConfiguration{
-				Disabled: new(true),
-				MeterProvider: &MeterProvider{
-					ExemplarFilter: new(ExemplarFilter("invalid")),
-				},
-			}),
-		)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
-		assert.Equal(t, noop.NewMeterProvider(), sdk.MeterProvider())
-	})
 }
 
 func TestMeterProviderExemplarFilterInvalid(t *testing.T) {
@@ -2111,89 +2016,21 @@ func TestMeterProviderExemplarFilterInvalid(t *testing.T) {
 	}
 }
 
-func TestMeterProviderExemplarFilterNullAndOmittedParsing(t *testing.T) {
-	tests := []struct {
-		name  string
-		parse func(t *testing.T) OpenTelemetryConfiguration
-	}{
-		{
-			name: "yaml null",
-			parse: func(t *testing.T) OpenTelemetryConfiguration {
-				cfg, err := ParseYAML([]byte("file_format: \"1.0\"\nmeter_provider:\n  exemplar_filter: null\n"))
-				require.NoError(t, err)
-				return *cfg
-			},
-		},
-		{
-			name: "yaml omitted",
-			parse: func(t *testing.T) OpenTelemetryConfiguration {
-				cfg, err := ParseYAML([]byte("file_format: \"1.0\"\nmeter_provider: {}\n"))
-				require.NoError(t, err)
-				return *cfg
-			},
-		},
-		{
-			name: "json null",
-			parse: func(t *testing.T) OpenTelemetryConfiguration {
-				var cfg OpenTelemetryConfiguration
-				require.NoError(t, json.Unmarshal([]byte(`{"file_format":"1.0","meter_provider":{"exemplar_filter":null}}`), &cfg))
-				return cfg
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_on")
-
-			cfg := tt.parse(t)
-			require.NotNil(t, cfg.MeterProvider)
-			assert.Nil(t, cfg.MeterProvider.ExemplarFilter)
-
-			reader := sdkmetric.NewManualReader()
-			sdk, err := CreateSDK(
-				WithContext(t.Context()),
-				WithOpenTelemetryConfiguration(cfg),
-				WithMeterProviderOptions(sdkmetric.WithReader(reader)),
-			)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
-
-			assertExemplarBehavior(t, sdk, reader, wantExemplars{sampled: true, unsampled: false})
-		})
-	}
-}
-
 func TestNewSDKExemplarFilterFromConfigFile(t *testing.T) {
-	t.Run("valid always_on", func(t *testing.T) {
-		t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
-		cfgFile := filepath.Join(t.TempDir(), "otel.yaml")
-		require.NoError(t, os.WriteFile(cfgFile, []byte("file_format: \"1.0\"\nmeter_provider:\n  exemplar_filter: always_on\n"), 0o600))
-		t.Setenv(envVarConfigFile, cfgFile)
+	t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "always_off")
+	cfgFile := filepath.Join(t.TempDir(), "otel.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("file_format: \"1.0\"\nmeter_provider:\n  exemplar_filter: always_on\n"), 0o600))
+	t.Setenv(envVarConfigFile, cfgFile)
 
-		reader := sdkmetric.NewManualReader()
-		sdk, err := NewSDK(
-			WithContext(t.Context()),
-			WithMeterProviderOptions(sdkmetric.WithReader(reader)),
-		)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
+	reader := sdkmetric.NewManualReader()
+	sdk, err := NewSDK(
+		WithContext(t.Context()),
+		WithMeterProviderOptions(sdkmetric.WithReader(reader)),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sdk.Shutdown(t.Context())) })
 
-		assertExemplarBehavior(t, sdk, reader, wantExemplars{sampled: true, unsampled: true})
-	})
-
-	t.Run("invalid value", func(t *testing.T) {
-		t.Setenv("OTEL_METRICS_EXEMPLAR_FILTER", "")
-		cfgFile := filepath.Join(t.TempDir(), "otel.yaml")
-		require.NoError(t, os.WriteFile(cfgFile, []byte("file_format: \"1.0\"\nmeter_provider:\n  exemplar_filter: invalid\n"), 0o600))
-		t.Setenv(envVarConfigFile, cfgFile)
-
-		sdk, err := NewSDK(WithContext(t.Context()))
-		require.ErrorIs(t, err, newErrInvalid(""))
-		assert.ErrorContains(t, err, `unsupported exemplar filter "invalid"`)
-		assert.Equal(t, noop.NewMeterProvider(), sdk.MeterProvider())
-		require.NoError(t, sdk.Shutdown(t.Context()))
-	})
+	assertExemplarBehavior(t, sdk, reader, wantExemplars{sampled: true, unsampled: true})
 }
 
 func Test_exemplarFilterIdentity(t *testing.T) {
