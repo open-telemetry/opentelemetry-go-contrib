@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/exemplar"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"google.golang.org/grpc/credentials"
@@ -46,7 +47,28 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 	if cfg.opentelemetryConfig.MeterProvider == nil {
 		return noop.NewMeterProvider(), noopShutdown, nil
 	}
-	opts := append(cfg.meterProviderOptions, sdkmetric.WithResource(res))
+
+	var (
+		configuredFilter exemplar.Filter
+		err              error
+	)
+	if cfg.opentelemetryConfig.MeterProvider.ExemplarFilter != nil {
+		configuredFilter, err = exemplarFilter(*cfg.opentelemetryConfig.MeterProvider.ExemplarFilter)
+		if err != nil {
+			return noop.NewMeterProvider(), noopShutdown, err
+		}
+	}
+
+	opts := make([]sdkmetric.Option, 0, len(cfg.meterProviderOptions)+3+len(cfg.opentelemetryConfig.MeterProvider.Readers)+len(cfg.opentelemetryConfig.MeterProvider.Views))
+	// Override any OTEL_METRICS_EXEMPLAR_FILTER read by sdkmetric.NewMeterProvider
+	// before applying caller options, so declarative config defaults to trace_based
+	// while still allowing WithMeterProviderOptions to supply a filter when unset.
+	opts = append(opts, sdkmetric.WithExemplarFilter(exemplar.TraceBasedFilter))
+	opts = append(opts, cfg.meterProviderOptions...)
+	opts = append(opts, sdkmetric.WithResource(res))
+	if configuredFilter != nil {
+		opts = append(opts, sdkmetric.WithExemplarFilter(configuredFilter))
+	}
 
 	var errs []error
 	for _, reader := range cfg.opentelemetryConfig.MeterProvider.Readers {
@@ -72,6 +94,24 @@ func meterProvider(cfg configOptions, res *resource.Resource) (metric.MeterProvi
 
 	mp := sdkmetric.NewMeterProvider(opts...)
 	return mp, mp.Shutdown, nil
+}
+
+// exemplarFilter maps a configured ExemplarFilter to the corresponding SDK filter.
+// It returns the package-level filter functions directly so the SDK retains its
+// DropReservoir fast path based on function pointer identity.
+// Note: this function is intentionally duplicated from otelconf because the two packages define
+// their own ExemplarFilter types. Changes here must be mirrored there.
+func exemplarFilter(filter ExemplarFilter) (exemplar.Filter, error) {
+	switch filter {
+	case ExemplarFilterAlwaysOff:
+		return exemplar.AlwaysOffFilter, nil
+	case ExemplarFilterAlwaysOn:
+		return exemplar.AlwaysOnFilter, nil
+	case ExemplarFilterTraceBased:
+		return exemplar.TraceBasedFilter, nil
+	default:
+		return nil, newErrInvalid(fmt.Sprintf("unsupported exemplar filter %q", filter))
+	}
 }
 
 func metricReader(ctx context.Context, r MetricReader) (sdkmetric.Reader, error) {
