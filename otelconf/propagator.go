@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otel/propagation"
-	"golang.org/x/exp/maps"
 
 	"go.opentelemetry.io/contrib/propagators/autoprop"
 )
@@ -22,31 +21,31 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		return propagation.NewCompositeTextMapPropagator(), nil
 	}
 
-	names := map[string]struct{}{}
+	names := make([]string, 0, n)
 	for _, propagator := range p.Composite {
 		if propagator.B3 != nil {
-			names["b3"] = struct{}{}
+			names = append(names, "b3")
 		}
 		if propagator.B3Multi != nil {
-			names["b3multi"] = struct{}{}
+			names = append(names, "b3multi")
 		}
 		if propagator.Baggage != nil {
-			names["baggage"] = struct{}{}
+			names = append(names, "baggage")
 		}
 		if propagator.Jaeger != nil {
-			names["jaeger"] = struct{}{}
+			names = append(names, "jaeger")
 		}
 		if propagator.Ottrace != nil {
-			names["ottrace"] = struct{}{}
+			names = append(names, "ottrace")
 		}
 		if propagator.Tracecontext != nil {
-			names["tracecontext"] = struct{}{}
+			names = append(names, "tracecontext")
 		}
 	}
 
 	if p.CompositeList != nil {
 		for v := range strings.SplitSeq(*p.CompositeList, ",") {
-			names[v] = struct{}{}
+			names = append(names, v)
 		}
 	}
 
@@ -54,5 +53,6 @@ func newPropagator(p *Propagator) (propagation.TextMapPropagator, error) {
 		return autoprop.NewTextMapPropagator(), nil
 	}
 
-	return autoprop.TextMapPropagator(maps.Keys(names)...)
+	// autoprop removes duplicates while preserving the first occurrence.
+	return autoprop.TextMapPropagator(names...)
 }
