@@ -25,7 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- Honor `meter_provider.exemplar_filter` in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`, defaulting to `trace_based` instead of reading `OTEL_METRICS_EXEMPLAR_FILTER`, and reject unsupported values.
+- Honor `meter_provider.exemplar_filter` in `go.opentelemetry.io/contrib/otelconf` and `go.opentelemetry.io/contrib/otelconf/x`, defaulting to `trace_based` instead of reading `OTEL_METRICS_EXEMPLAR_FILTER`, and reject unsupported values. (#10638)
 - Support universe-prefixed (`u-*`) regions and zones when detecting `cloud.region` and `cloud.availability_zone` in `go.opentelemetry.io/contrib/detectors/gcp`. (#10539)
 - Do not record expected 3xx service outcomes (such as a conditional request answered with 304 Not Modified) as span errors in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`, while preserving transport and deserialization errors on 3xx responses. (#10077)
 - Set the semantic convention `SchemaURL` on the `Tracer` and `Meter` instrumentation scopes in `go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful`. (#10535)
