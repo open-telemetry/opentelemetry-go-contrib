@@ -64,9 +64,11 @@ type tagsClient struct {
 	httpClient aws.HTTPClient
 	creds      aws.CredentialsProvider
 	retryer    aws.RetryerV2
-	signer     *v4.Signer
-	region     string
-	endpoint   string
+	// tokenPerAttempt is set for a retryer that rate limits every attempt.
+	tokenPerAttempt bool
+	signer          *v4.Signer
+	region          string
+	endpoint        string
 	// endpointErr is set if the endpoint configuration is invalid. It is
 	// returned by every request.
 	endpointErr error
@@ -90,25 +92,36 @@ func newTagsClientFromConfig(cfg aws.Config, region string) describeTagsAPI {
 	if cfg.Retryer != nil {
 		retryer = asRetryerV2(cfg.Retryer())
 	} else {
-		retryer = retry.NewStandard(func(o *retry.StandardOptions) {
+		// As the EC2 service client, honor the retry mode of the config.
+		standardOpt := func(o *retry.StandardOptions) {
 			if cfg.RetryMaxAttempts > 0 {
 				o.MaxAttempts = cfg.RetryMaxAttempts
 			}
-		})
+		}
+		switch cfg.RetryMode {
+		case aws.RetryModeAdaptive:
+			retryer = retry.NewAdaptiveMode(func(o *retry.AdaptiveModeOptions) {
+				o.StandardOptions = append(o.StandardOptions, standardOpt)
+			})
+		default:
+			retryer = retry.NewStandard(standardOpt)
+		}
 	}
 
+	_, adaptive := retryer.(*retry.AdaptiveMode)
 	endpoint, endpointErr := resolveEndpoint(cfg, region)
 
 	return &tagsClient{
-		httpClient:  httpClient,
-		creds:       cfg.Credentials,
-		retryer:     retryer,
-		signer:      v4.NewSigner(),
-		region:      region,
-		endpoint:    endpoint,
-		endpointErr: endpointErr,
-		now:         time.Now,
-		sleep:       sleepContext,
+		httpClient:      httpClient,
+		creds:           cfg.Credentials,
+		retryer:         retryer,
+		tokenPerAttempt: adaptive,
+		signer:          v4.NewSigner(),
+		region:          region,
+		endpoint:        endpoint,
+		endpointErr:     endpointErr,
+		now:             time.Now,
+		sleep:           sleepContext,
 	}
 }
 
@@ -121,11 +134,13 @@ func asRetryerV2(r aws.Retryer) aws.RetryerV2 {
 	return noAttemptTokenRetryer{r}
 }
 
-// noAttemptTokenRetryer adds attempt tokens that do nothing to a retryer.
+// noAttemptTokenRetryer adds attempt tokens to a retryer that has none.
 type noAttemptTokenRetryer struct{ aws.Retryer }
 
-func (noAttemptTokenRetryer) GetAttemptToken(context.Context) (func(error) error, error) {
-	return func(error) error { return nil }, nil
+// GetAttemptToken returns the initial token of the retryer, as the retryers of
+// the AWS SDK do, so that successful requests give back retry quota.
+func (n noAttemptTokenRetryer) GetAttemptToken(context.Context) (func(error) error, error) {
+	return n.GetInitialToken(), nil
 }
 
 // endpointSDKID is the SDK ID of the EC2 service, which names the service in
@@ -262,7 +277,8 @@ func baseEndpoint(cfg aws.Config) (string, bool, error) {
 	}
 
 	// A global endpoint of the environment is only overridden by a service
-	// specific one of the environment.
+	// specific one of the environment. As in the EC2 service client, a
+	// variable counts here once it is exported, even if it is empty.
 	_, global := os.LookupEnv("AWS_ENDPOINT_URL")
 	_, service := os.LookupEnv("AWS_ENDPOINT_URL_EC2")
 	if global && !service {
@@ -311,12 +327,20 @@ func (c *tagsClient) DescribeTags(ctx context.Context, instanceID, token string)
 	// The attempt token of the first attempt gives back retry quota after a
 	// success, and the retry token of a failed attempt is released with the
 	// result of the next one, as the retry middleware of the AWS SDK does.
-	releaseAttemptToken, tokenErr := c.retryer.GetAttemptToken(ctx)
-	if tokenErr != nil {
-		return tagsPage{}, fmt.Errorf("failed to get retry send token: %w", tokenErr)
-	}
+	// The adaptive retryer also rate limits every later attempt. Its token
+	// gives back the no-retry increment again after a successful retry, which
+	// the SDK avoids with retry metadata that is not exported, so a standard
+	// retryer only takes the token of the first attempt.
 	releaseRetryToken := func(error) error { return nil }
 	for attempt := 1; ; attempt++ {
+		releaseAttemptToken := func(error) error { return nil }
+		if attempt == 1 || c.tokenPerAttempt {
+			var tokenErr error
+			releaseAttemptToken, tokenErr = c.retryer.GetAttemptToken(ctx)
+			if tokenErr != nil {
+				return tagsPage{}, fmt.Errorf("failed to get retry send token: %w", tokenErr)
+			}
+		}
 		page, err := c.send(ctx, body)
 		if releaseErr := releaseRetryToken(err); releaseErr != nil && err != nil {
 			return tagsPage{}, fmt.Errorf("failed to release retry token after request error: %w", err)
@@ -324,16 +348,16 @@ func (c *tagsClient) DescribeTags(ctx context.Context, instanceID, token string)
 		if releaseErr := releaseAttemptToken(err); releaseErr != nil && err != nil {
 			return tagsPage{}, fmt.Errorf("failed to release initial token after request error: %w", err)
 		}
-		releaseAttemptToken = func(error) error { return nil }
 		if err == nil {
 			return page, nil
 		}
 		if ctx.Err() != nil || attempt >= c.retryer.MaxAttempts() || !c.retryer.IsErrorRetryable(err) {
 			return tagsPage{}, err
 		}
-		releaseRetryToken, tokenErr = c.retryer.GetRetryToken(ctx, err)
-		if tokenErr != nil {
-			return tagsPage{}, fmt.Errorf("%w: %w", err, tokenErr)
+		var retryTokenErr error
+		releaseRetryToken, retryTokenErr = c.retryer.GetRetryToken(ctx, err)
+		if retryTokenErr != nil {
+			return tagsPage{}, fmt.Errorf("%w: %w", err, retryTokenErr)
 		}
 		delay, delayErr := c.retryer.RetryDelay(attempt, err)
 		if delayErr != nil {

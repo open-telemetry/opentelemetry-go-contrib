@@ -450,6 +450,23 @@ func TestTagsClientBaseEndpoint(t *testing.T) {
 			want: global,
 		},
 		{
+			// As in the EC2 service client, an exported empty variable
+			// still keeps the shared config from setting the endpoint.
+			name: "empty global environment variable",
+			env:  map[string]string{"AWS_ENDPOINT_URL": ""},
+			cfg:  aws.Config{ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig}},
+			want: endpointURL("https", "ec2.us-west-2.amazonaws.com"),
+		},
+		{
+			name: "empty service environment variable",
+			env:  map[string]string{"AWS_ENDPOINT_URL": global, "AWS_ENDPOINT_URL_EC2": ""},
+			cfg: aws.Config{
+				BaseEndpoint:  aws.String(global),
+				ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig},
+			},
+			want: shared,
+		},
+		{
 			name: "service of the shared config",
 			cfg:  aws.Config{ConfigSources: []any{awsconfig.EnvConfig{}, sharedConfig}},
 			want: shared,
@@ -1094,4 +1111,69 @@ func TestParseAPIErrorFault(t *testing.T) {
 	var apiErr smithy.APIError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, smithy.FaultServer, apiErr.ErrorFault())
+}
+
+func TestTagsClientRetryMode(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		mode     aws.RetryMode
+		adaptive bool
+	}{
+		{name: "unset", adaptive: false},
+		{name: "standard", mode: aws.RetryModeStandard, adaptive: false},
+		{name: "adaptive", mode: aws.RetryModeAdaptive, adaptive: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTagsClientFromConfig(aws.Config{
+				RetryMode:        tt.mode,
+				RetryMaxAttempts: 7,
+			}, "us-west-2").(*tagsClient)
+			_, isAdaptive := c.retryer.(*retry.AdaptiveMode)
+			assert.Equal(t, tt.adaptive, isAdaptive)
+			assert.Equal(t, 7, c.retryer.MaxAttempts())
+		})
+	}
+}
+
+// TestTagsClientAdaptiveAttemptTokens checks that an adaptive retryer gets an
+// attempt token for every attempt, so that it rate limits the retries too.
+func TestTagsClientAdaptiveAttemptTokens(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newTestTagsClient(t, srv, func(cfg *aws.Config) { cfg.RetryMode = aws.RetryModeAdaptive })
+	require.True(t, c.tokenPerAttempt)
+	var released []error
+	c.retryer = recordingRetryer{
+		RetryerV2: c.retryer,
+		onRelease: func(err error) { released = append(released, err) },
+	}
+	_, err := c.DescribeTags(t.Context(), "i-1", "")
+	require.Error(t, err)
+	require.Len(t, released, 3)
+	for _, releaseErr := range released {
+		var apiErr smithy.APIError
+		assert.ErrorAs(t, releaseErr, &apiErr)
+	}
+}
+
+// recordingRetryer reports the results that its attempt tokens are released
+// with.
+type recordingRetryer struct {
+	aws.RetryerV2
+
+	onRelease func(error)
+}
+
+func (r recordingRetryer) GetAttemptToken(ctx context.Context) (func(error) error, error) {
+	release, err := r.RetryerV2.GetAttemptToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(opErr error) error {
+		r.onRelease(opErr)
+		return release(opErr)
+	}, nil
 }

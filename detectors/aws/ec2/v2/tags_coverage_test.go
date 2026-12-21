@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go"
@@ -29,6 +31,79 @@ func TestAsRetryerV2WithoutAttemptTokens(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, release(errors.New("failed")))
 	assert.NoError(t, release(nil))
+}
+
+// initialTokenRetryer counts the initial tokens that it hands out.
+type initialTokenRetryer struct {
+	aws.Retryer
+
+	initial *int
+}
+
+func (r initialTokenRetryer) GetInitialToken() func(error) error {
+	*r.initial++
+	return r.Retryer.GetInitialToken()
+}
+
+func TestAsRetryerV2UsesInitialToken(t *testing.T) {
+	var initial int
+	r := asRetryerV2(initialTokenRetryer{Retryer: retry.NewStandard(), initial: &initial})
+	_, err := r.GetAttemptToken(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, initial)
+}
+
+// TestTagsClientRestoresQuotaWithoutAttemptTokens checks that a retryer without
+// attempt tokens still gets back its retry quota after successful requests.
+func TestTagsClientRestoresQuotaWithoutAttemptTokens(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, tagsPageTwo)
+	}))
+	t.Cleanup(srv.Close)
+
+	var attempts atomic.Int32
+	counting := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return srv.Client().Transport.RoundTrip(r)
+	})}
+	limiter := ratelimit.NewTokenRateLimit(10)
+	c := newTestTagsClient(t, srv, func(cfg *aws.Config) {
+		cfg.HTTPClient = counting
+		cfg.Retryer = func() aws.Retryer {
+			return plainRetryer{retry.NewStandard(func(o *retry.StandardOptions) {
+				o.MaxAttempts = 3
+				o.RetryCost = 5
+				o.NoRetryIncrement = 1
+				o.RateLimiter = limiter
+			})}
+		}
+	})
+
+	fail.Store(true)
+	for range 3 {
+		_, err := c.DescribeTags(t.Context(), "i-1", "")
+		require.Error(t, err)
+	}
+	attempts.Store(0)
+	_, err := c.DescribeTags(t.Context(), "i-1", "")
+	require.Error(t, err)
+	require.EqualValues(t, 1, attempts.Load(), "no quota is left for a retry")
+
+	fail.Store(false)
+	for range 5 {
+		_, err := c.DescribeTags(t.Context(), "i-1", "")
+		require.NoError(t, err)
+	}
+	fail.Store(true)
+	attempts.Store(0)
+	_, err = c.DescribeTags(t.Context(), "i-1", "")
+	require.Error(t, err)
+	assert.EqualValues(t, 2, attempts.Load(), "the quota allows a retry again")
 }
 
 // endpointSource is a config source that answers the endpoint questions of
