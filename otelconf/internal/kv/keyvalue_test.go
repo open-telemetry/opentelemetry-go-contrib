@@ -11,6 +11,13 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
+func TestDoubleArrayWithInt64(t *testing.T) {
+	require.Equal(t, attribute.Float64Slice("k", []float64{1, 2}),
+		FromNameValueWithType("k", []any{int64(1), int64(2)}, "double_array"))
+	require.Equal(t, attribute.Float64Slice("k", []float64{1, 2.5}),
+		FromNameValueWithType("k", []any{int64(1), 2.5}, "double_array"))
+}
+
 func TestFromNameValue(t *testing.T) {
 	other := struct{}{}
 	for _, tt := range []struct {

@@ -122,6 +122,8 @@ func float64Slice(v []any) ([]float64, bool) {
 			s[i] = n
 		case int:
 			s[i] = float64(n)
+		case int64:
+			s[i] = float64(n)
 		default:
 			return nil, false
 		}
