@@ -6,14 +6,14 @@ package x
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -89,7 +89,7 @@ func TestNewResource(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newResource(t.Context(), tt.config)
+			got, err := newResource(t.Context(), tt.config, logr.Discard())
 			require.ErrorIs(t, err, tt.wantErrT)
 
 			assert.Equal(t, tt.wantSchemaURL, got.SchemaURL())
@@ -113,7 +113,7 @@ func TestNewResourceUsesContext(t *testing.T) {
 	got, err := newResourceWithBuilder(wantCtx, &Resource{}, func(ctx context.Context, _ ...resource.Option) (*resource.Resource, error) {
 		assert.Same(t, wantCtx, ctx)
 		return want, nil
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 	assert.Same(t, want, got)
 }
@@ -189,7 +189,7 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 					Detectors: tt.detectors,
 				},
 			}
-			got, err := newResource(t.Context(), config)
+			got, err := newResource(t.Context(), config, logr.Discard())
 			require.NoError(t, err)
 			require.NotNil(t, got)
 
@@ -244,7 +244,7 @@ func TestResourceOptsWithAWSDetectors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, resourceOpts([]ExperimentalResourceDetector{tt.detector}), 1)
+			assert.Len(t, resourceOpts([]ExperimentalResourceDetector{tt.detector}, logr.Discard()), 1)
 		})
 	}
 }
@@ -252,14 +252,14 @@ func TestResourceOptsWithAWSDetectors(t *testing.T) {
 func TestResourceOptsGCP(t *testing.T) {
 	opts := resourceOpts([]ExperimentalResourceDetector{
 		{GCP: ExperimentalGCPResourceDetector{}},
-	})
+	}, logr.Discard())
 	assert.Len(t, opts, 1)
 }
 
 func TestResourceOptsAzureVM(t *testing.T) {
 	opts := resourceOpts([]ExperimentalResourceDetector{
 		{AzureVM: ExperimentalAzureVMResourceDetector{}},
-	})
+	}, logr.Discard())
 	assert.Len(t, opts, 1)
 }
 
@@ -299,7 +299,7 @@ func TestNewResourceWithDetectionAttributesFilter(t *testing.T) {
 					},
 					Attributes: tt.attrs,
 				},
-			})
+			}, logr.Discard())
 			require.NoError(t, err)
 
 			attrs := got.Attributes()
@@ -328,7 +328,7 @@ func TestNewResourceWithDetectionAttributesFilterDoesNotApplyToConfiguredAttribu
 				Excluded: []string{"custom"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	gotAttrs := attrMap(got.Attributes())
@@ -349,7 +349,7 @@ func TestNewResourceWithDetectionAttributesFilterRemovesDetectedSchema(t *testin
 				Included: []string{"unmatched.attribute"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	assert.Equal(t, schemaURL, got.SchemaURL())
@@ -369,7 +369,7 @@ func TestNewResourceWithDetectionDoesNotOverrideConfiguredAttributes(t *testing.
 				{Service: ExperimentalServiceResourceDetector{}},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	gotAttrs := attrMap(got.Attributes())
@@ -388,7 +388,7 @@ func TestNewResourceWithDetectionAttributesFilterOverlap(t *testing.T) {
 				Excluded: []string{"host.*"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 	assert.True(t, got.Set().HasValue(semconv.ServiceNameKey))
 	assert.False(t, got.Set().HasValue(semconv.HostNameKey))
@@ -433,33 +433,61 @@ func attrMap(attrs []attribute.KeyValue) map[attribute.Key]attribute.Value {
 }
 
 func TestHostIDDetector(t *testing.T) {
+	// captureLogger records what a logger with the given verbosity writes.
+	captureLogger := func(verbosity int) (logr.Logger, *[]string) {
+		var logged []string
+		logger := funcr.New(func(_, args string) {
+			logged = append(logged, args)
+		}, funcr.Options{Verbosity: verbosity})
+		return logger, &logged
+	}
+
+	// stubHostID replaces the package-level detection function for one test.
+	stubHostID := func(t *testing.T, detect func(context.Context) (*resource.Resource, error)) {
+		t.Helper()
+		orig := hostIDDetect
+		hostIDDetect = detect
+		t.Cleanup(func() { hostIDDetect = orig })
+	}
+
 	t.Run("successful detection is passed through", func(t *testing.T) {
 		want := resource.NewWithAttributes(semconv.SchemaURL, semconv.HostID("test-host-id"))
-		d := hostIDDetector{detect: func(context.Context) (*resource.Resource, error) {
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
 			return want, nil
-		}}
+		})
 
-		got, err := d.Detect(t.Context())
+		got, err := hostIDDetector{logger: logr.Discard()}.Detect(t.Context())
 		require.NoError(t, err)
 		assert.Same(t, want, got)
 	})
 
-	t.Run("failed detection is handled and non-fatal", func(t *testing.T) {
-		var handled []error
-		orig := otel.GetErrorHandler()
-		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { handled = append(handled, err) }))
-		t.Cleanup(func() { otel.SetErrorHandler(orig) })
+	t.Run("failed detection is logged at debug level and is non-fatal", func(t *testing.T) {
+		logger, logged := captureLogger(1)
 
 		detectErr := errors.New("no host id available")
-		d := hostIDDetector{detect: func(context.Context) (*resource.Resource, error) {
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
 			return nil, detectErr
-		}}
+		})
 
-		got, err := d.Detect(t.Context())
+		got, err := hostIDDetector{logger: logger}.Detect(t.Context())
 		require.NoError(t, err)
 		assert.NotNil(t, got)
 		assert.Empty(t, got.Attributes())
-		require.Len(t, handled, 1)
-		assert.ErrorIs(t, handled[0], detectErr)
+		require.Len(t, *logged, 1)
+		assert.Contains(t, (*logged)[0], "host ID detection failed")
+		assert.Contains(t, (*logged)[0], detectErr.Error())
+	})
+
+	t.Run("a logger below debug verbosity stays quiet", func(t *testing.T) {
+		logger, logged := captureLogger(0)
+
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
+			return nil, errors.New("no host id available")
+		})
+
+		got, err := hostIDDetector{logger: logger}.Detect(t.Context())
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, *logged)
 	})
 }
