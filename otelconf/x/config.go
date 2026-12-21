@@ -159,7 +159,7 @@ func createSDK(output io.Writer, setLogger func(logr.Logger), opts ...Configurat
 		return noopSDK, newErrInvalid(err.Error())
 	}
 
-	r, err := newResource(o.ctx, o.opentelemetryConfig.Resource)
+	r, err := newResource(o.ctx, o.opentelemetryConfig.Resource, diagnosticLogger)
 	if err != nil {
 		return noopSDK, err
 	}
