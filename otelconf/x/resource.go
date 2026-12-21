@@ -6,9 +6,9 @@ package x
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"go.opentelemetry.io/otel"
+	"github.com/go-logr/logr"
+
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 
@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/contrib/otelconf/internal/kv"
 )
 
-func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.Option {
+func resourceOpts(resourceDetectors []ExperimentalResourceDetector, logger logr.Logger) []resource.Option {
 	opts := []resource.Option{}
 	for _, d := range resourceDetectors {
 		opts = append(opts, detectors.Options(detectors.Detector{
@@ -32,7 +32,7 @@ func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.O
 			opts = append(opts, resource.WithContainer())
 		}
 		if d.Host != nil {
-			opts = append(opts, resource.WithHost(), resource.WithOS(), resource.WithDetectors(hostIDDetector{}))
+			opts = append(opts, resource.WithHost(), resource.WithOS(), resource.WithDetectors(hostIDDetector{logger: logger}))
 		}
 		if d.Process != nil {
 			opts = append(opts, resource.WithProcess())
@@ -44,25 +44,27 @@ func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.O
 	return opts
 }
 
+// hostIDDetect reads the host ID from the SDK. It is a package-level variable so
+// tests can replace it, following the pattern in
+// go.opentelemetry.io/otel/sdk/resource/host_id.go.
+var hostIDDetect = func(ctx context.Context) (*resource.Resource, error) {
+	return resource.New(ctx, resource.WithHostID())
+}
+
 // hostIDDetector wraps the SDK host ID detector so that host ID detection is
-// best-effort: errors are handled instead of returned, since a stable host ID
-// is not available in every environment (for example, containers).
+// best-effort: a failure is logged at debug level and the detector reports no
+// attributes, since a stable host ID is not available in every environment (for
+// example, containers). Reporting it through the error handler would raise it to
+// error level, which is too noisy for something the SDK can work without.
 type hostIDDetector struct {
-	detect func(context.Context) (*resource.Resource, error)
+	logger logr.Logger
 }
 
 // Detect implements resource.Detector.
 func (d hostIDDetector) Detect(ctx context.Context) (*resource.Resource, error) {
-	detect := d.detect
-	if detect == nil {
-		detect = func(ctx context.Context) (*resource.Resource, error) {
-			return resource.New(ctx, resource.WithHostID())
-		}
-	}
-
-	res, err := detect(ctx)
+	res, err := hostIDDetect(ctx)
 	if err != nil {
-		otel.Handle(fmt.Errorf("host ID detection failed: %w", err))
+		d.logger.V(1).Info("host ID detection failed", "error", err)
 		return resource.NewSchemaless(), nil
 	}
 	return res, nil
@@ -70,11 +72,11 @@ func (d hostIDDetector) Detect(ctx context.Context) (*resource.Resource, error) 
 
 type resourceBuilder func(context.Context, ...resource.Option) (*resource.Resource, error)
 
-func newResource(ctx context.Context, r *Resource) (*resource.Resource, error) {
-	return newResourceWithBuilder(ctx, r, resource.New)
+func newResource(ctx context.Context, r *Resource, logger logr.Logger) (*resource.Resource, error) {
+	return newResourceWithBuilder(ctx, r, resource.New, logger)
 }
 
-func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuilder) (*resource.Resource, error) {
+func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuilder, logger logr.Logger) (*resource.Resource, error) {
 	if r == nil {
 		return resource.DefaultWithContext(ctx), nil
 	}
@@ -103,7 +105,7 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 		return result, nil
 	}
 
-	detected, err := newDetectedResource(ctx, r.DetectionDevelopment, build)
+	detected, err := newDetectedResource(ctx, r.DetectionDevelopment, build, logger)
 	if detected == nil {
 		return result, err
 	}
@@ -112,10 +114,10 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 	return merged, errors.Join(err, mergeErr)
 }
 
-func newDetectedResource(ctx context.Context, detection *ExperimentalResourceDetection, build resourceBuilder) (*resource.Resource, error) {
+func newDetectedResource(ctx context.Context, detection *ExperimentalResourceDetection, build resourceBuilder, logger logr.Logger) (*resource.Resource, error) {
 	filter := newIncludeExcludeFilter(detection.Attributes)
 
-	opts := resourceOpts(detection.Detectors)
+	opts := resourceOpts(detection.Detectors, logger)
 	if len(opts) == 0 {
 		return resource.NewSchemaless(), nil
 	}
