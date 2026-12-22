@@ -64,7 +64,7 @@ type hostIDDetector struct {
 func (d hostIDDetector) Detect(ctx context.Context) (*resource.Resource, error) {
 	res, err := hostIDDetect(ctx)
 	if err != nil {
-		d.logger.V(1).Info("host ID detection failed", "error", err)
+		d.logger.V(8).Info("host ID detection failed", "error", err)
 		return resource.NewSchemaless(), nil
 	}
 	return res, nil
