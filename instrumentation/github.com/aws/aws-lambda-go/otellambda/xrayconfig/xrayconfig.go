@@ -6,10 +6,13 @@ package xrayconfig
 
 import (
 	"context"
+	"errors"
 	"os"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/propagation"
+	sdkresource "go.opentelemetry.io/otel/sdk/resource" //nolint:depguard // NewTracerProvider requires the SDK
 	sdktrace "go.opentelemetry.io/otel/sdk/trace" //nolint:depguard // NewTracerProvider requires the SDK
 
 	lambdadetector "go.opentelemetry.io/contrib/detectors/aws/lambda"
@@ -33,8 +36,11 @@ func NewTracerProvider(ctx context.Context) (*sdktrace.TracerProvider, error) {
 
 	detector := lambdadetector.NewResourceDetector()
 	resource, err := detector.Detect(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, sdkresource.ErrPartialResource) {
 		return nil, err
+	}
+	if err != nil {
+		otel.Handle(err)
 	}
 
 	return sdktrace.NewTracerProvider(
