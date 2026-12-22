@@ -166,7 +166,7 @@ func TestDetectAvailabilityZoneReturnsAPIError(t *testing.T) {
 	}
 
 	res, err := detector.Detect(t.Context())
-	assert.ErrorContains(t, err, "Lambda metadata API returned 401 Unauthorized")
+	assert.ErrorContains(t, err, "lambda metadata API returned 401 Unauthorized")
 	assert.ErrorIs(t, err, resource.ErrPartialResource)
 	require.NotNil(t, res)
 	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
@@ -280,7 +280,7 @@ func TestDetectAvailabilityZoneDoesNotFollowRedirect(t *testing.T) {
 	})
 
 	_, err := detector.Detect(t.Context())
-	assert.ErrorContains(t, err, "Lambda metadata API returned 302 Found")
+	assert.ErrorContains(t, err, "lambda metadata API returned 302 Found")
 	assert.Equal(t, 1, requests)
 }
 
@@ -299,7 +299,7 @@ func TestDetectAvailabilityZoneRejectsNonLinkLocalAddress(t *testing.T) {
 	}
 
 	res, err := detector.Detect(t.Context())
-	assert.ErrorContains(t, err, "Lambda metadata API address must be link-local")
+	assert.ErrorContains(t, err, "lambda metadata API address must be link-local")
 	assert.False(t, requestMade)
 	require.NotNil(t, res)
 	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
@@ -375,7 +375,7 @@ func TestComposition_WithDetectorsRetainsAttributesOnMetadataFailure(t *testing.
 
 	res, err := resource.New(t.Context(), resource.WithDetectors(detector))
 	require.ErrorIs(t, err, resource.ErrPartialResource)
-	assert.ErrorContains(t, err, "Lambda metadata API returned 401 Unauthorized")
+	assert.ErrorContains(t, err, "lambda metadata API returned 401 Unauthorized")
 	require.NotNil(t, res)
 	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
 }

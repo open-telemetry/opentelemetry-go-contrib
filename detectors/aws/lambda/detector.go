@@ -32,7 +32,7 @@ const (
 	lambdaLogStreamNameEnvVar   = "AWS_LAMBDA_LOG_STREAM_NAME"
 	lambdaMemoryLimitEnvVar     = "AWS_LAMBDA_FUNCTION_MEMORY_SIZE"
 	lambdaMetadataAPIEnvVar     = "AWS_LAMBDA_METADATA_API"
-	lambdaMetadataTokenEnvVar   = "AWS_LAMBDA_METADATA_TOKEN"
+	lambdaMetadataTokenEnvVar   = "AWS_LAMBDA_METADATA_TOKEN" //nolint:gosec // Environment variable name, not a credential.
 	lambdaMetadataEndpoint      = "/2026-01-15/metadata/execution-environment"
 	lambdaMetadataTimeout       = time.Second
 	miB                         = 1 << 20
@@ -167,7 +167,7 @@ func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, 
 		return "", nil
 	}
 	if apiAddress == "" || token == "" {
-		return "", errors.New("Lambda metadata API address and token must both be set")
+		return "", errors.New("lambda metadata API address and token must both be set")
 	}
 
 	host, port, err := net.SplitHostPort(apiAddress)
@@ -176,7 +176,7 @@ func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, 
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLinkLocalUnicast() {
-		return "", errors.New("Lambda metadata API address must be link-local")
+		return "", errors.New("lambda metadata API address must be link-local")
 	}
 
 	endpoint := url.URL{
@@ -184,7 +184,7 @@ func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, 
 		Host:   net.JoinHostPort(host, port),
 		Path:   lambdaMetadataEndpoint,
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), http.NoBody)
 	if err != nil {
 		return "", fmt.Errorf("create Lambda metadata API request: %w", err)
 	}
@@ -196,7 +196,7 @@ func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Lambda metadata API returned %s", resp.Status)
+		return "", fmt.Errorf("lambda metadata API returned %s", resp.Status)
 	}
 
 	var metadata struct {
@@ -206,7 +206,7 @@ func (d *ResourceDetector) detectAvailabilityZone(ctx context.Context) (string, 
 		return "", fmt.Errorf("decode Lambda metadata API response: %w", err)
 	}
 	if metadata.AvailabilityZoneID == "" {
-		return "", errors.New("Lambda metadata API response is missing AvailabilityZoneID")
+		return "", errors.New("lambda metadata API response is missing AvailabilityZoneID")
 	}
 
 	return metadata.AvailabilityZoneID, nil
