@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -21,7 +22,8 @@ const (
 	defaultEndpoint = "http://169.254.169.254/opc/v2/instance/"
 	authHeader      = "Bearer Oracle"
 
-	maxBodySize = 1 * 1024 * 1024
+	maxBodySize     = 1 * 1024 * 1024
+	metadataTimeout = 2 * time.Second
 )
 
 // Compile-time interface assertion.
@@ -80,12 +82,17 @@ func NewResourceDetector(opts ...Option) *ResourceDetector {
 	for _, opt := range opts {
 		opt.apply(&cfg)
 	}
-	transport := &http.Transport{Proxy: nil}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout: metadataTimeout,
+		}).DialContext,
+	}
 	return &ResourceDetector{
 		endpoint: defaultEndpoint,
 		cfg:      cfg,
 		client: &http.Client{
-			Timeout:   2 * time.Second,
+			Timeout:   metadataTimeout,
 			Transport: transport,
 		},
 	}
