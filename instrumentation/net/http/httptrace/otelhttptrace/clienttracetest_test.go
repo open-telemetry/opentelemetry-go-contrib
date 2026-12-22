@@ -555,6 +555,45 @@ func TestWithInsecureHeaders(t *testing.T) {
 	)
 }
 
+func TestWithInsecureHeadersThenRedactedHeaders(t *testing.T) {
+	fixture := prepareClientTraceTest(t)
+
+	ctx, span := otel.Tracer("oteltest").Start(t.Context(), "root")
+	ctx = httptrace.WithClientTrace(
+		ctx,
+		otelhttptrace.NewClientTrace(
+			ctx,
+			otelhttptrace.WithoutSubSpans(),
+			otelhttptrace.WithInsecureHeaders(),
+			otelhttptrace.WithRedactedHeaders("X-Api-Key"),
+		),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fixture.URL, http.NoBody)
+	require.NoError(t, err)
+	req.Header.Set("User-Agent", "oteltest/1.1")
+	req.Header.Set("Authorization", "Bearer token123")
+	req.Header.Set("X-Api-Key", "secret")
+	resp, err := fixture.Client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	span.End()
+	require.Len(t, fixture.SpanRecorder.Ended(), 1)
+	recSpan := fixture.SpanRecorder.Ended()[0]
+
+	gotAttributes := recSpan.Attributes()
+	assert.ElementsMatch(
+		t,
+		[]attribute.KeyValue{
+			attribute.Key("http.request.header.host").String(fixture.Address),
+			attribute.Key("http.request.header.user-agent").String("oteltest/1.1"),
+			attribute.Key("http.request.header.authorization").String("Bearer token123"),
+			attribute.Key("http.request.header.x-api-key").String("****"),
+			attribute.Key("http.request.header.accept-encoding").String("gzip"),
+		},
+		gotAttributes,
+	)
+}
+
 func TestSubSpansHeaderAttributes(t *testing.T) {
 	fixture := prepareClientTraceTest(t)
 
