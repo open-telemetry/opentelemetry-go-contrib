@@ -56,6 +56,14 @@ func TestNewResourceDetectorDisablesProxy(t *testing.T) {
 	assert.Nil(t, transport.Proxy)
 }
 
+func TestNewResourceDetectorBoundsDial(t *testing.T) {
+	detector := NewResourceDetector()
+
+	transport, ok := detector.client.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.NotNil(t, transport.DialContext)
+}
+
 func TestDetect_Success(t *testing.T) {
 	url := newFakeServer(t, computeMetadata{
 		HostID:             "ocid1.instance.oc1..aaaaaaa",
