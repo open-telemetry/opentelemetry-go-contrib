@@ -4,19 +4,22 @@
 package x
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+
+	"go.opentelemetry.io/contrib/otelconf/internal/diaglogger"
 )
 
 func TestNewResource(t *testing.T) {
@@ -433,15 +436,6 @@ func attrMap(attrs []attribute.KeyValue) map[attribute.Key]attribute.Value {
 }
 
 func TestHostIDDetector(t *testing.T) {
-	// captureLogger records what a logger with the given verbosity writes.
-	captureLogger := func(verbosity int) (logr.Logger, *[]string) {
-		var logged []string
-		logger := funcr.New(func(_, args string) {
-			logged = append(logged, args)
-		}, funcr.Options{Verbosity: verbosity})
-		return logger, &logged
-	}
-
 	// stubHostID replaces the package-level detection function for one test.
 	stubHostID := func(t *testing.T, detect func(context.Context) (*resource.Resource, error)) {
 		t.Helper()
@@ -461,8 +455,12 @@ func TestHostIDDetector(t *testing.T) {
 		assert.Same(t, want, got)
 	})
 
+	// Both cases build their logger with diaglogger.New, the logger the SDK
+	// derives from log_level, so what the test filters is what a user gets.
 	t.Run("failed detection is logged at debug level and is non-fatal", func(t *testing.T) {
-		logger, logged := captureLogger(1)
+		var out bytes.Buffer
+		logger, err := diaglogger.New(string(SeverityNumberDebug), &out)
+		require.NoError(t, err)
 
 		detectErr := errors.New("no host id available")
 		stubHostID(t, func(context.Context) (*resource.Resource, error) {
@@ -473,13 +471,17 @@ func TestHostIDDetector(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotNil(t, got)
 		assert.Empty(t, got.Attributes())
-		require.Len(t, *logged, 1)
-		assert.Contains(t, (*logged)[0], "host ID detection failed")
-		assert.Contains(t, (*logged)[0], detectErr.Error())
+
+		logged := out.String()
+		assert.Contains(t, logged, "host ID detection failed")
+		assert.Contains(t, logged, detectErr.Error())
+		assert.Equal(t, 1, strings.Count(logged, "host ID detection failed"), "logged once")
 	})
 
-	t.Run("a logger below debug verbosity stays quiet", func(t *testing.T) {
-		logger, logged := captureLogger(0)
+	t.Run("a logger above debug level stays quiet", func(t *testing.T) {
+		var out bytes.Buffer
+		logger, err := diaglogger.New(string(SeverityNumberInfo), &out)
+		require.NoError(t, err)
 
 		stubHostID(t, func(context.Context) (*resource.Resource, error) {
 			return nil, errors.New("no host id available")
@@ -488,6 +490,6 @@ func TestHostIDDetector(t *testing.T) {
 		got, err := hostIDDetector{logger: logger}.Detect(t.Context())
 		require.NoError(t, err)
 		assert.NotNil(t, got)
-		assert.Empty(t, *logged)
+		assert.Empty(t, out.String())
 	})
 }
