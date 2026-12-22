@@ -15,6 +15,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Detect EKS environment via IAM Roles for Service Accounts (IRSA), EKS Pod Identity, Kubernetes cluster server version, and the service account OIDC issuer in `go.opentelemetry.io/contrib/detectors/aws/eks`. (#9951)
 - Add `go.opentelemetry.io/contrib/detectors/oraclecloud`, a new resource detector for Oracle Cloud Infrastructure (OCI) instances, ported from `processor/resourcedetectionprocessor/internal/oraclecloud` in `opentelemetry-collector-contrib`. Detects `cloud.provider`, `cloud.platform`, `cloud.region`, `cloud.availability_zone`, `host.id`, `host.name`, `host.type`, `k8s.cluster.name`, and `oracle_cloud.realm`. (#9407)
 - Add opt-in `server.address` and `server.port` attributes to `rpc.server.call.duration` in `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc`, enabled by listing them in the `OTEL_GO_X_RPC_METRICS_OPTIN` environment variable. (#10493)
+- Re-add host ID detection to the `host` resource detector in `go.opentelemetry.io/contrib/otelconf/x`, on a best-effort basis: detection errors (for example, in containerized environments) are handled instead of failing resource creation, and are logged at debug level through the configured diagnostic logger. When several configured detectors set `host.id`, the attribute takes the value of the last detector in the `detectors` list (for example, with `detectors: [aws_ec2, host]`, the `host` detector's ID overwrites the EC2 one). (#10554)
 
 ### Changed
 

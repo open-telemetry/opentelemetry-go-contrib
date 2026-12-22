@@ -4,16 +4,22 @@
 package x
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+
+	"go.opentelemetry.io/contrib/otelconf/internal/diaglogger"
 )
 
 func TestNewResource(t *testing.T) {
@@ -86,7 +92,7 @@ func TestNewResource(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newResource(t.Context(), tt.config)
+			got, err := newResource(t.Context(), tt.config, logr.Discard())
 			require.ErrorIs(t, err, tt.wantErrT)
 
 			assert.Equal(t, tt.wantSchemaURL, got.SchemaURL())
@@ -110,7 +116,7 @@ func TestNewResourceUsesContext(t *testing.T) {
 	got, err := newResourceWithBuilder(wantCtx, &Resource{}, func(ctx context.Context, _ ...resource.Option) (*resource.Resource, error) {
 		assert.Same(t, wantCtx, ctx)
 		return want, nil
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 	assert.Same(t, want, got)
 }
@@ -123,6 +129,8 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 		detectors            []ExperimentalResourceDetector
 		wantHostAttributes   bool
 		wantOSAttributes     bool
+		wantHostIDAttribute  bool
+		hostIDFromEC2        bool
 		wantProcessAttribute bool
 		wantServiceAttribute bool
 		wantEC2Attributes    bool
@@ -136,8 +144,9 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			detectors: []ExperimentalResourceDetector{
 				{Host: ExperimentalHostResourceDetector{}},
 			},
-			wantHostAttributes: true,
-			wantOSAttributes:   true,
+			wantHostAttributes:  true,
+			wantOSAttributes:    true,
+			wantHostIDAttribute: true,
 		},
 		{
 			name: "process-detector-only",
@@ -151,8 +160,10 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			detectors: []ExperimentalResourceDetector{
 				{AWSEC2: ExperimentalAWSEC2ResourceDetector{}},
 			},
-			wantEC2Attributes:  true,
-			wantHostAttributes: true,
+			wantEC2Attributes:   true,
+			wantHostAttributes:  true,
+			wantHostIDAttribute: true,
+			hostIDFromEC2:       true,
 		},
 		{
 			name: "all-local-detectors",
@@ -164,6 +175,7 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 			},
 			wantHostAttributes:   true,
 			wantOSAttributes:     true,
+			wantHostIDAttribute:  true,
 			wantProcessAttribute: true,
 			wantServiceAttribute: true,
 		},
@@ -180,7 +192,7 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 					Detectors: tt.detectors,
 				},
 			}
-			got, err := newResource(t.Context(), config)
+			got, err := newResource(t.Context(), config, logr.Discard())
 			require.NoError(t, err)
 			require.NotNil(t, got)
 
@@ -190,8 +202,15 @@ func TestResourceOptsWithDetectors(t *testing.T) {
 				attrSet[attr.Key] = true
 			}
 
+			// host.id detection is best-effort: only require it from local
+			// detection when this environment has a detectable host ID. The
+			// stubbed EC2 detector always supplies one.
+			_, hostIDErr := resource.New(t.Context(), resource.WithHostID())
+			wantHostID := tt.wantHostIDAttribute && (hostIDErr == nil || tt.hostIDFromEC2)
+
 			assert.Equal(t, tt.wantHostAttributes, attrSet[semconv.HostNameKey], "should have host.name attribute")
 			assert.Equal(t, tt.wantOSAttributes, attrSet[semconv.OSTypeKey], "should have os.type attribute (from WithOS()")
+			assert.Equal(t, wantHostID, attrSet[semconv.HostIDKey], "should have host.id attribute")
 			assert.Equal(t, tt.wantProcessAttribute, attrSet[semconv.ProcessPIDKey], "should have process.pid attribute")
 			assert.Equal(t, tt.wantServiceAttribute, attrSet[semconv.ServiceInstanceIDKey], "should have service.instance.id attribute")
 			if tt.wantEC2Attributes {
@@ -228,7 +247,7 @@ func TestResourceOptsWithAWSDetectors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, resourceOpts([]ExperimentalResourceDetector{tt.detector}), 1)
+			assert.Len(t, resourceOpts([]ExperimentalResourceDetector{tt.detector}, logr.Discard()), 1)
 		})
 	}
 }
@@ -236,14 +255,14 @@ func TestResourceOptsWithAWSDetectors(t *testing.T) {
 func TestResourceOptsGCP(t *testing.T) {
 	opts := resourceOpts([]ExperimentalResourceDetector{
 		{GCP: ExperimentalGCPResourceDetector{}},
-	})
+	}, logr.Discard())
 	assert.Len(t, opts, 1)
 }
 
 func TestResourceOptsAzureVM(t *testing.T) {
 	opts := resourceOpts([]ExperimentalResourceDetector{
 		{AzureVM: ExperimentalAzureVMResourceDetector{}},
-	})
+	}, logr.Discard())
 	assert.Len(t, opts, 1)
 }
 
@@ -283,7 +302,7 @@ func TestNewResourceWithDetectionAttributesFilter(t *testing.T) {
 					},
 					Attributes: tt.attrs,
 				},
-			})
+			}, logr.Discard())
 			require.NoError(t, err)
 
 			attrs := got.Attributes()
@@ -312,7 +331,7 @@ func TestNewResourceWithDetectionAttributesFilterDoesNotApplyToConfiguredAttribu
 				Excluded: []string{"custom"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	gotAttrs := attrMap(got.Attributes())
@@ -333,7 +352,7 @@ func TestNewResourceWithDetectionAttributesFilterRemovesDetectedSchema(t *testin
 				Included: []string{"unmatched.attribute"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	assert.Equal(t, schemaURL, got.SchemaURL())
@@ -353,7 +372,7 @@ func TestNewResourceWithDetectionDoesNotOverrideConfiguredAttributes(t *testing.
 				{Service: ExperimentalServiceResourceDetector{}},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 
 	gotAttrs := attrMap(got.Attributes())
@@ -372,7 +391,7 @@ func TestNewResourceWithDetectionAttributesFilterOverlap(t *testing.T) {
 				Excluded: []string{"host.*"},
 			},
 		},
-	})
+	}, logr.Discard())
 	require.NoError(t, err)
 	assert.True(t, got.Set().HasValue(semconv.ServiceNameKey))
 	assert.False(t, got.Set().HasValue(semconv.HostNameKey))
@@ -414,4 +433,63 @@ func attrMap(attrs []attribute.KeyValue) map[attribute.Key]attribute.Value {
 		attrSet[attr.Key] = attr.Value
 	}
 	return attrSet
+}
+
+func TestHostIDDetector(t *testing.T) {
+	// stubHostID replaces the package-level detection function for one test.
+	stubHostID := func(t *testing.T, detect func(context.Context) (*resource.Resource, error)) {
+		t.Helper()
+		orig := hostIDDetect
+		hostIDDetect = detect
+		t.Cleanup(func() { hostIDDetect = orig })
+	}
+
+	t.Run("successful detection is passed through", func(t *testing.T) {
+		want := resource.NewWithAttributes(semconv.SchemaURL, semconv.HostID("test-host-id"))
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
+			return want, nil
+		})
+
+		got, err := hostIDDetector{logger: logr.Discard()}.Detect(t.Context())
+		require.NoError(t, err)
+		assert.Same(t, want, got)
+	})
+
+	// Both cases build their logger with diaglogger.New, the logger the SDK
+	// derives from log_level, so what the test filters is what a user gets.
+	t.Run("failed detection is logged at debug level and is non-fatal", func(t *testing.T) {
+		var out bytes.Buffer
+		logger, err := diaglogger.New(string(SeverityNumberDebug), &out)
+		require.NoError(t, err)
+
+		detectErr := errors.New("no host id available")
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
+			return nil, detectErr
+		})
+
+		got, err := hostIDDetector{logger: logger}.Detect(t.Context())
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got.Attributes())
+
+		logged := out.String()
+		assert.Contains(t, logged, "host ID detection failed")
+		assert.Contains(t, logged, detectErr.Error())
+		assert.Equal(t, 1, strings.Count(logged, "host ID detection failed"), "logged once")
+	})
+
+	t.Run("a logger above debug level stays quiet", func(t *testing.T) {
+		var out bytes.Buffer
+		logger, err := diaglogger.New(string(SeverityNumberInfo), &out)
+		require.NoError(t, err)
+
+		stubHostID(t, func(context.Context) (*resource.Resource, error) {
+			return nil, errors.New("no host id available")
+		})
+
+		got, err := hostIDDetector{logger: logger}.Detect(t.Context())
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, out.String())
+	})
 }
