@@ -50,6 +50,15 @@ func TestAppendMiddlewaresS3(t *testing.T) {
 			wantErrorType:      false,
 			expectedStatusCode: http.StatusNotModified,
 		},
+		"301 PermanentRedirect response": {
+			handler: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusMovedPermanently)
+				_, _ = w.Write([]byte(`<Error><Code>PermanentRedirect</Code><Message>The bucket must be addressed using the specified endpoint.</Message></Error>`))
+			},
+			wantSpanStatus:     codes.Error,
+			wantErrorType:      true,
+			expectedStatusCode: http.StatusMovedPermanently,
+		},
 		"307 truncated response body": {
 			handler: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Length", "1000")

@@ -7,6 +7,7 @@ package otelaws
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	v2Middleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
@@ -74,7 +75,7 @@ func (m otelMiddlewares) initializeMiddlewareAfter(stack *middleware.Stack) erro
 
 		out, metadata, err = next.HandleInitialize(ctx, in)
 		span.SetAttributes(m.buildAttributes(ctx, in, out)...)
-		if err != nil && !isExpected3xxOutcome(err) {
+		if err != nil && !isNotModifiedOutcome(err) {
 			span.SetAttributes(semconv.ErrorType(err))
 			span.SetStatus(codes.Error, err.Error())
 		}
@@ -84,19 +85,20 @@ func (m otelMiddlewares) initializeMiddlewareAfter(stack *middleware.Stack) erro
 		middleware.After)
 }
 
-func isExpected3xxOutcome(err error) bool {
+func isNotModifiedOutcome(err error) bool {
 	var respErr *awshttp.ResponseError
 	if !errors.As(err, &respErr) || respErr == nil || respErr.ResponseError == nil || respErr.Response == nil {
 		return false
 	}
 
-	statusCode := respErr.HTTPStatusCode()
-	if statusCode < 300 || statusCode >= 400 {
+	// A 304 answers a conditional request. Any other 3xx that reaches here is a
+	// failed operation, such as an S3 PermanentRedirect for a bucket in another region.
+	if respErr.HTTPStatusCode() != http.StatusNotModified {
 		return false
 	}
 
-	// Preserve transport, body-read, and deserialization errors on 3xx responses;
-	// only expected service outcomes (such as 304 Not Modified) implement smithy.APIError.
+	// Preserve transport, body-read, and deserialization errors on 304 responses;
+	// only expected service outcomes implement smithy.APIError.
 	var deserErr *smithy.DeserializationError
 	var serErr *smithy.SerializationError
 	if errors.As(err, &deserErr) || errors.As(err, &serErr) {

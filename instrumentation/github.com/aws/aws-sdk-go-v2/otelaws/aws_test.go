@@ -217,6 +217,12 @@ func Test_otelMiddlewares_initializeMiddlewareAfter_spanStatus(t *testing.T) {
 			wantErrorType: false,
 		},
 		{
+			name:          "301 API error is recorded as an error",
+			err:           responseErr(http.StatusMovedPermanently, &smithy.GenericAPIError{Code: "PermanentRedirect"}),
+			wantStatus:    codes.Error,
+			wantErrorType: true,
+		},
+		{
 			name:          "3xx deserialization error is recorded as an error",
 			err:           responseErr(http.StatusTemporaryRedirect, &smithy.DeserializationError{Err: io.ErrUnexpectedEOF}),
 			wantStatus:    codes.Error,
