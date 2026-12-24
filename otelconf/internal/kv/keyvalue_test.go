@@ -54,6 +54,11 @@ func TestFromList(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got)
 
+	// A value of only whitespace is empty, as in the SDK.
+	got, err = FromList("  ")
+	require.NoError(t, err)
+	require.Empty(t, got)
+
 	_, err = FromList("a=1,b")
 	require.Error(t, err)
 }

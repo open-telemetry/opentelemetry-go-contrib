@@ -52,8 +52,12 @@ func FromNameValue(k string, v any) attribute.KeyValue {
 
 // FromList parses a comma separated list of key=value pairs in the format of
 // the OTEL_RESOURCE_ATTRIBUTES environment variable, as the
-// go.opentelemetry.io/otel/sdk/resource package does.
+// go.opentelemetry.io/otel/sdk/resource package does. Unlike that package,
+// which keeps the valid pairs, FromList returns an error and no attributes when
+// any entry has no "=", because the specification says the entire value should
+// be discarded on error.
 func FromList(list string) ([]attribute.KeyValue, error) {
+	list = strings.TrimSpace(list)
 	if list == "" {
 		return nil, nil
 	}
