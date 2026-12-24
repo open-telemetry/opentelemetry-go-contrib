@@ -505,7 +505,9 @@ func TestInstrumentHandlerTracingWithMockPropagator(t *testing.T) {
 		otellambda.WithEventToCarrier(mockRequestCarrier))
 
 	wrappedCallable := reflect.ValueOf(wrapped)
-	resp := wrappedCallable.Call([]reflect.Value{reflect.ValueOf(mockPropagatorTestsContext), reflect.ValueOf(mockPropagatorTestsEvent)})
+	payload, err := json.Marshal(mockPropagatorTestsEvent)
+	require.NoError(t, err)
+	resp := wrappedCallable.Call([]reflect.Value{reflect.ValueOf(mockPropagatorTestsContext), reflect.ValueOf(json.RawMessage(payload))})
 	assert.Len(t, resp, 2)
 	assert.Equal(t, "hello world", resp[0].Interface())
 	assert.Nil(t, resp[1].Interface())
