@@ -47,7 +47,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Report the response body as text, not as a list of characters, in the error returned when the remote sampling server answers with an error status in `go.opentelemetry.io/contrib/samplers/jaegerremote`. (#10529)
 - Match `*` and `?` wildcards in `IncludeExclude` attribute filters, and let exclusions win over inclusions instead of returning an error for an entry listed in both, in `go.opentelemetry.io/contrib/otelconf`, `go.opentelemetry.io/contrib/otelconf/x`, `go.opentelemetry.io/contrib/otelconf/v0.2.0` and `go.opentelemetry.io/contrib/otelconf/v0.3.0`. (#10538)
 - Preserve the precision of integers above 2^53 in events passed to handlers wrapped with `InstrumentHandler` in `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-lambda-go/otellambda`.
-  The function returned by `InstrumentHandler` for handlers that accept an event now takes a `json.RawMessage` instead of an `any`, so code that calls it directly or type-asserts it needs to be updated.
+  The function returned by `InstrumentHandler` for handlers that accept an event now takes a `json.RawMessage` instead of an `any`, so code that calls it directly or type-asserts it needs to be updated. (#10645)
 
 ### Removed
 
