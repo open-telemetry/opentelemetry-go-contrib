@@ -28,12 +28,22 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 		attrs = append(attrs, kv.FromNameValue(v.Name, v.Value))
 	}
 
+	var listAttrs []attribute.KeyValue
+	if r.AttributesList != nil {
+		var err error
+		if listAttrs, err = kv.FromList(*r.AttributesList); err != nil {
+			return nil, newErrInvalid("invalid attributes_list")
+		}
+	}
+
 	var schema string
 	if r.SchemaUrl != nil {
 		schema = *r.SchemaUrl
 	}
 	opts := []resource.Option{
 		resource.WithAttributes(resource.DefaultWithContext(ctx).Attributes()...),
+		// Entries in attributes take precedence over entries in attributes_list.
+		resource.WithAttributes(listAttrs...),
 		resource.WithAttributes(attrs...),
 		resource.WithSchemaURL(schema),
 	}
