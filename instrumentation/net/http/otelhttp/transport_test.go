@@ -822,6 +822,11 @@ func TestTransportRequestWithTraceContext(t *testing.T) {
 	assert.Equal(t, "GET", spans[1].Name())
 	assert.NotEmpty(t, spans[1].Parent().SpanID())
 	assert.Equal(t, spans[0].SpanContext().SpanID(), spans[1].Parent().SpanID())
+	assert.Equal(t, instrumentation.Scope{
+		Name:      ScopeName,
+		Version:   Version,
+		SchemaURL: semconv.SchemaURL,
+	}, spans[1].InstrumentationScope())
 }
 
 func TestWithHTTPTrace(t *testing.T) {
@@ -1857,16 +1862,18 @@ func TestTransportNetworkProtocolVersionFromResponse(t *testing.T) {
 
 func assertClientScopeMetrics(t *testing.T, sm metricdata.ScopeMetrics, attrs attribute.Set) {
 	assert.Equal(t, instrumentation.Scope{
-		Name:    "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
-		Version: Version,
+		Name:      "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+		Version:   Version,
+		SchemaURL: semconv.SchemaURL,
 	}, sm.Scope)
 
 	require.Len(t, sm.Metrics, 2)
 
 	want := metricdata.ScopeMetrics{
 		Scope: instrumentation.Scope{
-			Name:    ScopeName,
-			Version: Version,
+			Name:      ScopeName,
+			Version:   Version,
+			SchemaURL: semconv.SchemaURL,
 		},
 		Metrics: []metricdata.Metrics{
 			{

@@ -28,6 +28,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata/metricdatatest"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -207,6 +208,11 @@ func TestHandlerBasics(t *testing.T) {
 		t.Fatalf("got %q, expected %q", got, expected)
 	}
 	assert.Equal(t, startTime, spans[0].StartTime())
+	assert.Equal(t, instrumentation.Scope{
+		Name:      ScopeName,
+		Version:   Version,
+		SchemaURL: semconv.SchemaURL,
+	}, spans[0].InstrumentationScope())
 }
 
 type readerFromResponseRecorder struct{ *httptest.ResponseRecorder }
@@ -246,16 +252,18 @@ func TestHandlerResponseBodySizeReadFrom(t *testing.T) {
 
 func assertScopeMetrics(t *testing.T, sm metricdata.ScopeMetrics, attrs attribute.Set) {
 	assert.Equal(t, instrumentation.Scope{
-		Name:    "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
-		Version: Version,
+		Name:      "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+		Version:   Version,
+		SchemaURL: semconv.SchemaURL,
 	}, sm.Scope)
 
 	require.Len(t, sm.Metrics, 3)
 
 	want := metricdata.ScopeMetrics{
 		Scope: instrumentation.Scope{
-			Name:    ScopeName,
-			Version: Version,
+			Name:      ScopeName,
+			Version:   Version,
+			SchemaURL: semconv.SchemaURL,
 		},
 		Metrics: []metricdata.Metrics{
 			{

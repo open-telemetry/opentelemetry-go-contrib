@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -66,6 +67,7 @@ func newConfig(opts ...Option) *config {
 	c.Meter = c.MeterProvider.Meter(
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
+		metric.WithSchemaURL(otelsemconv.SchemaURL),
 	)
 
 	return c

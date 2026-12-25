@@ -43,6 +43,7 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	tracer := cfg.TracerProvider.Tracer(
 		ScopeName,
 		trace.WithInstrumentationVersion(Version),
+		trace.WithSchemaURL(otelsemconv.SchemaURL),
 	)
 	if cfg.Propagators == nil {
 		cfg.Propagators = otel.GetTextMapPropagator()
@@ -56,6 +57,7 @@ func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	meter := cfg.MeterProvider.Meter(
 		ScopeName,
 		metric.WithInstrumentationVersion(Version),
+		metric.WithSchemaURL(otelsemconv.SchemaURL),
 	)
 	return func(handler http.Handler) http.Handler {
 		return traceware{
