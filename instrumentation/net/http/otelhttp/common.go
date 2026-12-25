@@ -6,6 +6,7 @@ package otelhttp
 import (
 	"net/http"
 
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -13,6 +14,13 @@ import (
 // instrumented. It must return true if the request should be instrumented.
 type Filter func(*http.Request) bool
 
+// tracerOptions is built once because newTracer is called for every request
+// when no TracerProvider is configured.
+var tracerOptions = []trace.TracerOption{
+	trace.WithInstrumentationVersion(Version),
+	trace.WithSchemaURL(otelsemconv.SchemaURL),
+}
+
 func newTracer(tp trace.TracerProvider) trace.Tracer {
-	return tp.Tracer(ScopeName, trace.WithInstrumentationVersion(Version))
+	return tp.Tracer(ScopeName, tracerOptions...)
 }

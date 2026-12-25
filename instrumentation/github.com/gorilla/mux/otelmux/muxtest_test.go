@@ -272,6 +272,9 @@ func assertSpan(t *testing.T, span sdktrace.ReadOnlySpan, name string, kind trac
 
 	assert.Equal(t, name, span.Name())
 	assert.Equal(t, kind, span.SpanKind())
+	assert.Equal(t, otelmux.ScopeName, span.InstrumentationScope().Name)
+	assert.Equal(t, otelmux.Version, span.InstrumentationScope().Version)
+	assert.Equal(t, semconv.SchemaURL, span.InstrumentationScope().SchemaURL)
 
 	got := make(map[attribute.Key]attribute.Value, len(span.Attributes()))
 	for _, a := range span.Attributes() {
@@ -470,6 +473,9 @@ func TestDefaultMetricAttributes(t *testing.T) {
 			err = reader.Collect(t.Context(), &rm)
 			require.NoError(t, err)
 			require.Len(t, rm.ScopeMetrics, 1)
+			assert.Equal(t, otelmux.ScopeName, rm.ScopeMetrics[0].Scope.Name)
+			assert.Equal(t, otelmux.Version, rm.ScopeMetrics[0].Scope.Version)
+			assert.Equal(t, semconv.SchemaURL, rm.ScopeMetrics[0].Scope.SchemaURL)
 			assert.Len(t, rm.ScopeMetrics[0].Metrics, 3)
 
 			for _, m := range rm.ScopeMetrics[0].Metrics {
