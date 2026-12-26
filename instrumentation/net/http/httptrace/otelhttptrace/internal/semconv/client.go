@@ -383,6 +383,11 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 }
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
+	// Reserve space for up to eight built-in attributes, including error.type,
+	// so the slice stays on the stack when there are no additional attributes.
+	if len(ma.AdditionalAttributes) == 0 {
+		ma.AdditionalAttributes = make([]attribute.KeyValue, 0, 8)
+	}
 	attributes := n.MetricAttributes(ma.Req, ma.Resp, ma.StatusCode, ma.AdditionalAttributes)
 
 	if ma.StatusCode > 0 {
