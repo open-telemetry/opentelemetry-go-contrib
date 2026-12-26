@@ -16,6 +16,9 @@ import (
 	"github.com/aws/aws-lambda-go/lambda/messages"
 	"github.com/aws/aws-lambda-go/lambdacontext"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 var (
@@ -223,7 +226,9 @@ func TestHandlerInvokes(t *testing.T) {
 			var args []reflect.Value
 			args = append(args, reflect.ValueOf(mockContext))
 			if handlerType.NumIn() > 1 {
-				args = append(args, reflect.ValueOf(testCase.input))
+				inputPayload, err := json.Marshal(testCase.input)
+				require.NoError(t, err)
+				args = append(args, reflect.ValueOf(json.RawMessage(inputPayload)))
 			}
 			response := handler.Call(args)
 			assert.Len(t, response, 2)
@@ -253,6 +258,86 @@ func TestHandlerInvokes(t *testing.T) {
 	}
 }
 
+func TestInstrumentHandlerPreservesEvent(t *testing.T) {
+	setEnvVars()
+
+	type event struct {
+		ID int64 `json:"id"`
+	}
+
+	testCases := []struct {
+		name    string
+		payload string
+		handler any
+		want    string
+	}{
+		{
+			name:    "integer above 2^53",
+			payload: `9007199254740993`,
+			handler: func(id int64) (int64, error) { return id, nil },
+			want:    `9007199254740993`,
+		},
+		{
+			name:    "integer above 2^53 in struct with context",
+			payload: `{"id": 9223372036854775807}`,
+			handler: func(_ context.Context, e event) (int64, error) { return e.ID, nil },
+			want:    `9223372036854775807`,
+		},
+		{
+			name:    "raw message",
+			payload: `{"id":9007199254740993}`,
+			handler: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+			want:    `{"id":9007199254740993}`,
+		},
+		{
+			name:    "null",
+			payload: `null`,
+			handler: func(e event) (int64, error) { return e.ID, nil },
+			want:    `0`,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var carrierEvent, attributeEvent []byte
+			wrapped := InstrumentHandler(testCase.handler,
+				WithEventToCarrier(func(b []byte) propagation.TextMapCarrier {
+					carrierEvent = b
+					return propagation.MapCarrier{}
+				}),
+				WithTraceAttributeFn(func(b []byte) []attribute.KeyValue {
+					attributeEvent = b
+					return nil
+				}))
+
+			for name, handler := range map[string]any{"plain": testCase.handler, "wrapped": wrapped} {
+				got, err := lambda.NewHandler(handler).Invoke(mockContext, []byte(testCase.payload))
+				require.NoError(t, err, name)
+				assert.Equal(t, testCase.want, string(got), name)
+			}
+			assert.Equal(t, []byte(testCase.payload), carrierEvent)
+			assert.Equal(t, []byte(testCase.payload), attributeEvent)
+		})
+	}
+}
+
+func BenchmarkInstrumentHandlerInvoke(b *testing.B) {
+	setEnvVars()
+
+	type event struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	handler := lambda.NewHandler(InstrumentHandler(func(context.Context, event) error { return nil }))
+	payload := []byte(`{"id":9001,"name":"test"}`)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_, _ = handler.Invoke(mockContext, payload)
+	}
+}
+
 func BenchmarkInstrumentHandler(b *testing.B) {
 	setEnvVars()
 
@@ -262,7 +347,7 @@ func BenchmarkInstrumentHandler(b *testing.B) {
 	wrapped := InstrumentHandler(customerHandler)
 	wrappedCallable := reflect.ValueOf(wrapped)
 	ctx := reflect.ValueOf(mockContext)
-	payload := reflect.ValueOf(0)
+	payload := reflect.ValueOf(json.RawMessage("0"))
 	args := []reflect.Value{ctx, payload}
 
 	b.ResetTimer()
