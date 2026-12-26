@@ -1712,6 +1712,7 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 	tests := []struct {
 		name             string
 		option           string
+		dropDuration     bool
 		wantRequestSize  bool
 		wantResponseSize bool
 	}{
@@ -1729,6 +1730,18 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 			wantResponseSize: true,
 		},
 		{
+			name:            "request body size without duration",
+			option:          "http.server.request.body.size",
+			dropDuration:    true,
+			wantRequestSize: true,
+		},
+		{
+			name:             "response body size without duration",
+			option:           "http.server.response.body.size",
+			dropDuration:     true,
+			wantResponseSize: true,
+		},
+		{
 			name:             "both request and response body size",
 			option:           "http.server.request.body.size,http.server.response.body.size",
 			wantRequestSize:  true,
@@ -1741,7 +1754,15 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 			t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", tt.option)
 
 			reader := sdkmetric.NewManualReader()
-			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			opts := []sdkmetric.Option{sdkmetric.WithReader(reader)}
+			if tt.dropDuration {
+				view := sdkmetric.NewView(
+					sdkmetric.Instrument{Name: "http.server.request.duration"},
+					sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}},
+				)
+				opts = append(opts, sdkmetric.WithView(view))
+			}
+			provider := sdkmetric.NewMeterProvider(opts...)
 
 			handler := NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, err := io.Copy(io.Discard, r.Body)
@@ -1769,7 +1790,7 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 
 			assertMetricPresence(t, rm, "http.server.request.body.size", tt.wantRequestSize)
 			assertMetricPresence(t, rm, "http.server.response.body.size", tt.wantResponseSize)
-			assertMetricPresence(t, rm, "http.server.request.duration", true)
+			assertMetricPresence(t, rm, "http.server.request.duration", !tt.dropDuration)
 		})
 	}
 }
