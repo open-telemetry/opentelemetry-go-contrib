@@ -667,6 +667,42 @@ func TestHandlerErrorFieldSetErr(t *testing.T) {
 	})
 }
 
+type errorLogValuer struct {
+	err error
+}
+
+func (v errorLogValuer) LogValue() slog.Value {
+	return slog.AnyValue(v.err)
+}
+
+func TestHandlerLogValuerErrorPreservesRecordErrorAndAttribute(t *testing.T) {
+	for _, withAttrs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("WithAttrs=%t", withAttrs), func(t *testing.T) {
+			r := new(recorder)
+			var h slog.Handler = NewHandler("", WithLoggerProvider(r))
+			record := slog.NewRecord(time.Time{}, slog.LevelInfo, "msg", 0)
+			recordErr := errors.New("record error")
+			resolvedErr := errors.New("resolved error")
+			attrs := []slog.Attr{
+				slog.Any("record_err", recordErr),
+				slog.Any("resolved_err", errorLogValuer{err: resolvedErr}),
+			}
+			if withAttrs {
+				h = h.WithAttrs(attrs)
+			} else {
+				record.AddAttrs(attrs...)
+			}
+
+			require.NoError(t, h.Handle(t.Context(), record))
+			require.Len(t, r.Records, 1)
+			got := r.Results()[0]
+			assert.ErrorIs(t, got["error"].(error), recordErr)
+			assert.Equal(t, resolvedErr.Error(), got["resolved_err"])
+			assert.NotContains(t, got, "record_err")
+		})
+	}
+}
+
 type emptyChildLogValuer struct{}
 
 func (emptyChildLogValuer) LogValue() slog.Value {

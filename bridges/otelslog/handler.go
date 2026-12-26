@@ -477,15 +477,15 @@ func (b *kvBuffer) AddAttrs(attrs []slog.Attr) {
 //
 // If attr is empty, it will be dropped.
 func (b *kvBuffer) AddAttr(attr slog.Attr) bool {
-	if attr.Value.Kind() == slog.KindLogValuer {
-		attr.Value = attr.Value.Resolve()
-	}
-
 	if !b.keepErr && attr.Value.Kind() == slog.KindAny {
 		if err, ok := attr.Value.Any().(error); ok {
 			b.err = err
 			return true
 		}
+	}
+
+	if attr.Value.Kind() == slog.KindLogValuer {
+		attr.Value = attr.Value.Resolve()
 	}
 
 	if attr.Key == "" {
