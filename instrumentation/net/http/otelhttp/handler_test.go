@@ -1730,13 +1730,13 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 			wantResponseSize: true,
 		},
 		{
-			name:            "request body size only when duration is dropped",
+			name:            "request body size without duration",
 			option:          "http.server.request.body.size",
 			dropDuration:    true,
 			wantRequestSize: true,
 		},
 		{
-			name:             "response body size only when duration is dropped",
+			name:             "response body size without duration",
 			option:           "http.server.response.body.size",
 			dropDuration:     true,
 			wantResponseSize: true,
@@ -1756,10 +1756,11 @@ func TestHandlerBodySizeMetricsOptIn(t *testing.T) {
 			reader := sdkmetric.NewManualReader()
 			opts := []sdkmetric.Option{sdkmetric.WithReader(reader)}
 			if tt.dropDuration {
-				opts = append(opts, sdkmetric.WithView(sdkmetric.NewView(
+				view := sdkmetric.NewView(
 					sdkmetric.Instrument{Name: "http.server.request.duration"},
 					sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}},
-				)))
+				)
+				opts = append(opts, sdkmetric.WithView(view))
 			}
 			provider := sdkmetric.NewMeterProvider(opts...)
 

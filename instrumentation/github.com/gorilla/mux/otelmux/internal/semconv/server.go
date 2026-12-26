@@ -289,9 +289,10 @@ var metricRecordOptionPool = &sync.Pool{
 }
 
 func (n HTTPServer) RecordMetrics(ctx context.Context, md ServerMetricData) {
-	if !n.requestDurationHistogram.Enabled(ctx) &&
-		(!n.recordRequestSize || !n.requestBodySizeHistogram.Enabled(ctx)) &&
-		(!n.recordResponseSize || !n.responseBodySizeHistogram.Enabled(ctx)) {
+	enabled := n.requestDurationHistogram.Enabled(ctx) ||
+		(n.recordRequestSize && n.requestBodySizeHistogram.Enabled(ctx)) ||
+		(n.recordResponseSize && n.responseBodySizeHistogram.Enabled(ctx))
+	if !enabled {
 		return
 	}
 
