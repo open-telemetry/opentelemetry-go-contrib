@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambdacontext"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 )
 
@@ -298,18 +299,24 @@ func TestInstrumentHandlerPreservesEvent(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			var gotEvent []byte
-			wrapped := InstrumentHandler(testCase.handler, WithEventToCarrier(func(b []byte) propagation.TextMapCarrier {
-				gotEvent = b
-				return propagation.MapCarrier{}
-			}))
+			var carrierEvent, attributeEvent []byte
+			wrapped := InstrumentHandler(testCase.handler,
+				WithEventToCarrier(func(b []byte) propagation.TextMapCarrier {
+					carrierEvent = b
+					return propagation.MapCarrier{}
+				}),
+				WithTraceAttributeFn(func(b []byte) []attribute.KeyValue {
+					attributeEvent = b
+					return nil
+				}))
 
 			for name, handler := range map[string]any{"plain": testCase.handler, "wrapped": wrapped} {
 				got, err := lambda.NewHandler(handler).Invoke(mockContext, []byte(testCase.payload))
 				require.NoError(t, err, name)
 				assert.Equal(t, testCase.want, string(got), name)
 			}
-			assert.Equal(t, []byte(testCase.payload), gotEvent)
+			assert.Equal(t, []byte(testCase.payload), carrierEvent)
+			assert.Equal(t, []byte(testCase.payload), attributeEvent)
 		})
 	}
 }

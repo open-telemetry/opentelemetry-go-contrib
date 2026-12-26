@@ -233,6 +233,34 @@ func TestInstrumentHandlerTracingError(t *testing.T) {
 	assertErrorSpan(t, memExporter.GetSpans()[0], handlerErr)
 }
 
+func TestInstrumentHandlerUnmarshalError(t *testing.T) {
+	setEnvVars(t)
+	tp, memExporter := initMockTracerProvider()
+
+	// EventToCarrier runs just before the span starts, so it also detects a
+	// span that is started but never ended, which would not be exported.
+	var handlerCalled, carrierCalled bool
+	wrapped := otellambda.InstrumentHandler(
+		func(mockRequest) error {
+			handlerCalled = true
+			return nil
+		},
+		otellambda.WithTracerProvider(tp),
+		otellambda.WithEventToCarrier(func([]byte) propagation.TextMapCarrier {
+			carrierCalled = true
+			return propagation.MapCarrier{}
+		}))
+
+	ctx := lambdacontext.NewContext(t.Context(), &mockLambdaContext)
+	_, err := lambda.NewHandler(wrapped).Invoke(ctx, []byte(`"not an object"`))
+
+	var typeErr *json.UnmarshalTypeError
+	require.ErrorAs(t, err, &typeErr)
+	assert.False(t, handlerCalled, "handler called")
+	assert.False(t, carrierCalled, "tracing started")
+	assert.Empty(t, memExporter.GetSpans())
+}
+
 func TestInstrumentHandlerTracingErrorOnlyReturn(t *testing.T) {
 	setEnvVars(t)
 	tp, memExporter := initMockTracerProvider()
