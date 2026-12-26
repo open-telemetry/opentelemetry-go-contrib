@@ -383,7 +383,8 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 }
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
-	// Keep the built-in metric attributes on the stack when no labels are added.
+	// Reserve space for up to eight built-in attributes, including error.type,
+	// so the slice stays on the stack when there are no additional attributes.
 	if len(ma.AdditionalAttributes) == 0 {
 		ma.AdditionalAttributes = make([]attribute.KeyValue, 0, 8)
 	}
