@@ -383,6 +383,10 @@ func (o MetricOpts) AddOptions() metric.AddOption {
 }
 
 func (n HTTPClient) MetricOptions(ma MetricAttributes) MetricOpts {
+	// Keep the built-in metric attributes on the stack when no labels are added.
+	if len(ma.AdditionalAttributes) == 0 {
+		ma.AdditionalAttributes = make([]attribute.KeyValue, 0, 8)
+	}
 	attributes := n.MetricAttributes(ma.Req, ma.Resp, ma.StatusCode, ma.AdditionalAttributes)
 
 	if ma.StatusCode > 0 {
