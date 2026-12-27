@@ -149,8 +149,8 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	routeStr := extractRoute(r)
-	if routeStr != "" {
+	routeStr, fromPattern := extractRoute(r)
+	if routeStr != "" && !fromPattern {
 		rAttr := tw.semconv.Route(routeStr)
 		opts = append(opts, trace.WithAttributes(rAttr))
 	}
@@ -272,14 +272,12 @@ func (tw traceware) metricAttributesFromRequest(r *http.Request) []attribute.Key
 	return attributeForRequest
 }
 
-func extractRoute(r *http.Request) string {
-	routeStr := r.Pattern
-
-	if routeStr == "" {
-		route := mux.CurrentRoute(r)
-		if route != nil {
-			routeStr, _ = route.GetPathTemplate()
-		}
+func extractRoute(r *http.Request) (routeStr string, fromPattern bool) {
+	if routeStr = semconv.HTTPRoute(r.Pattern); routeStr != "" {
+		return routeStr, true
 	}
-	return routeStr
+	if route := mux.CurrentRoute(r); route != nil {
+		routeStr, _ = route.GetPathTemplate()
+	}
+	return routeStr, false
 }
