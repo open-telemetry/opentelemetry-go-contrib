@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
+	sdkresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	lambdadetector "go.opentelemetry.io/contrib/detectors/aws/lambda"
@@ -82,6 +84,18 @@ func lambdaHandler(ctx context.Context) error {
 	return nil
 }
 
+func detectLambdaResource(ctx context.Context) (*sdkresource.Resource, error) {
+	detector := lambdadetector.NewResourceDetector()
+	res, err := detector.Detect(ctx)
+	if err != nil {
+		if !errors.Is(err, sdkresource.ErrPartialResource) {
+			return nil, err
+		}
+		log.Printf("failed to detect all Lambda resource attributes; continuing with partial resource: %v", err)
+	}
+	return res, nil
+}
+
 func main() {
 	ctx := context.Background()
 
@@ -91,8 +105,7 @@ func main() {
 		return
 	}
 
-	detector := lambdadetector.NewResourceDetector()
-	res, err := detector.Detect(ctx)
+	res, err := detectLambdaResource(ctx)
 	if err != nil {
 		log.Fatalf("failed to detect lambda resources: %v\n", err)
 		return
