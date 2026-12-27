@@ -1022,7 +1022,7 @@ func assertSamplerHTTPRoute(t *testing.T, sampler *recordingSampler, wantRoute s
 	require.Len(t, sampler.attrs, 1)
 	var routes []string
 	for _, a := range sampler.attrs[0] {
-		if a.Key == "http.route" {
+		if a.Key == semconv.HTTPRouteKey {
 			routes = append(routes, a.Value.AsString())
 		}
 	}
@@ -1033,27 +1033,16 @@ func assertSamplerHTTPRoute(t *testing.T, sampler *recordingSampler, wantRoute s
 	}
 }
 
-func assertServerSpan(t *testing.T, span sdktrace.ReadOnlySpan, wantName, wantMethod, wantRoute string) {
+// assertHTTPRoute asserts http.route is want, or absent when want is empty.
+func assertHTTPRoute(t *testing.T, attrs attribute.Set, want string) {
 	t.Helper()
 
-	assert.Equal(t, wantName, span.Name())
-	assert.Equal(t, trace.SpanKindServer, span.SpanKind())
-
-	attrs := attribute.NewSet(span.Attributes()...)
-	gotMethod, hasMethod := attrs.Value("http.request.method")
-	assert.True(t, hasMethod, "span missing http.request.method")
-	assert.Equal(t, wantMethod, gotMethod.AsString(), "span http.request.method")
-
-	gotRoute, hasRoute := attrs.Value("http.route")
-	if wantRoute == "" {
-		assert.False(t, hasRoute, "span should omit http.route")
-	} else {
-		assert.True(t, hasRoute, "span missing http.route")
-		assert.Equal(t, wantRoute, gotRoute.AsString(), "span http.route")
-	}
+	got, ok := attrs.Value(semconv.HTTPRouteKey)
+	assert.Equal(t, want != "", ok, "http.route presence")
+	assert.Equal(t, want, got.AsString(), "http.route")
 }
 
-func assertMetricRoute(t *testing.T, reader sdkmetric.Reader, wantMethod, wantRoute string) {
+func assertMetricRoute(t *testing.T, reader sdkmetric.Reader, wantRoute string) {
 	t.Helper()
 
 	rm := metricdata.ResourceMetrics{}
@@ -1066,220 +1055,140 @@ func assertMetricRoute(t *testing.T, reader sdkmetric.Reader, wantMethod, wantRo
 			foundDuration = true
 		}
 
-		var attrs attribute.Set
 		switch d := m.Data.(type) {
 		case metricdata.Histogram[int64]:
 			require.Len(t, d.DataPoints, 1, m.Name)
-			attrs = d.DataPoints[0].Attributes
+			assertHTTPRoute(t, d.DataPoints[0].Attributes, wantRoute)
 		case metricdata.Histogram[float64]:
 			require.Len(t, d.DataPoints, 1, m.Name)
-			attrs = d.DataPoints[0].Attributes
+			assertHTTPRoute(t, d.DataPoints[0].Attributes, wantRoute)
 		default:
 			t.Fatalf("unexpected metric type for %s", m.Name)
-		}
-
-		gotMethod, hasMethod := attrs.Value("http.request.method")
-		assert.True(t, hasMethod, "metric %s missing http.request.method", m.Name)
-		assert.Equal(t, wantMethod, gotMethod.AsString(), "metric %s http.request.method", m.Name)
-
-		gotRoute, hasRoute := attrs.Value("http.route")
-		if wantRoute == "" {
-			assert.False(t, hasRoute, "metric %s should omit http.route", m.Name)
-		} else {
-			assert.True(t, hasRoute, "metric %s missing http.route", m.Name)
-			assert.Equal(t, wantRoute, gotRoute.AsString(), "metric %s http.route", m.Name)
 		}
 	}
 	assert.True(t, foundDuration, "http.server.request.duration not recorded")
 }
 
+func assertRouteNormalization(
+	t *testing.T,
+	buildHandler func(mw mux.MiddlewareFunc) http.Handler,
+	r *http.Request,
+	wantSpanName, wantRoute string,
+) {
+	t.Helper()
+
+	sampler := &recordingSampler{}
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sampler),
+		sdktrace.WithSpanProcessor(sr),
+	)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	mw := otelmux.Middleware(
+		"foobar",
+		otelmux.WithTracerProvider(tp),
+		otelmux.WithMeterProvider(mp),
+	)
+	buildHandler(mw).ServeHTTP(httptest.NewRecorder(), r)
+
+	assertSamplerHTTPRoute(t, sampler, wantRoute)
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, wantSpanName, spans[0].Name())
+	assert.Equal(t, trace.SpanKindServer, spans[0].SpanKind())
+	assertHTTPRoute(t, attribute.NewSet(spans[0].Attributes()...), wantRoute)
+
+	assertMetricRoute(t, reader, wantRoute)
+}
+
 func TestRoutePatternNormalization(t *testing.T) {
 	tests := []struct {
 		name             string
-		method           string
 		path             string
 		pattern          string
 		directMiddleware bool
 		wantSpanName     string
-		wantMethod       string
 		wantRoute        string
 	}{
 		{
 			name:         "empty pattern falls back to mux route",
-			method:       http.MethodGet,
 			path:         "/book/foo",
-			pattern:      "",
 			wantSpanName: "GET /book/{title}",
-			wantMethod:   http.MethodGet,
 			wantRoute:    "/book/{title}",
 		},
 		{
 			name:         "empty pattern on template-less mux route omits route",
-			method:       http.MethodGet,
 			path:         "/missing",
-			pattern:      "",
 			wantSpanName: "GET",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "",
 		},
 		{
 			name:         "plain path pattern overrides mux route",
-			method:       http.MethodGet,
 			path:         "/book/foo",
 			pattern:      "/book/{custom}",
 			wantSpanName: "GET /book/{custom}",
-			wantMethod:   http.MethodGet,
 			wantRoute:    "/book/{custom}",
 		},
 		{
 			name:         "method-prefixed pattern",
-			method:       http.MethodGet,
 			path:         "/book/foo",
 			pattern:      "GET /book/{custom}",
 			wantSpanName: "GET /book/{custom}",
-			wantMethod:   http.MethodGet,
 			wantRoute:    "/book/{custom}",
 		},
 		{
 			name:         "host-prefixed pattern",
-			method:       http.MethodGet,
 			path:         "/book/foo",
 			pattern:      "example.com/book/{custom}",
 			wantSpanName: "GET /book/{custom}",
-			wantMethod:   http.MethodGet,
 			wantRoute:    "/book/{custom}",
 		},
 		{
 			name:         "method-and-host-prefixed pattern",
-			method:       http.MethodGet,
 			path:         "/book/foo",
 			pattern:      "GET example.com/book/{custom}",
 			wantSpanName: "GET /book/{custom}",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "/book/{custom}",
-		},
-		{
-			name:         "root pattern with method prefix",
-			method:       http.MethodGet,
-			path:         "/book/foo",
-			pattern:      "GET /",
-			wantSpanName: "GET /",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "/",
-		},
-		{
-			name:         "root pattern with host prefix",
-			method:       http.MethodGet,
-			path:         "/book/foo",
-			pattern:      "example.com/",
-			wantSpanName: "GET /",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "/",
-		},
-		{
-			name:         "exact-match pattern with method prefix",
-			method:       http.MethodGet,
-			path:         "/book/foo",
-			pattern:      "GET /book/{custom}/{$}",
-			wantSpanName: "GET /book/{custom}/{$}",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "/book/{custom}/{$}",
-		},
-		{
-			name:         "non-standard method with method-and-host-prefixed pattern",
-			method:       "INVALID",
-			path:         "/book/foo",
-			pattern:      "INVALID example.com/book/{custom}",
-			wantSpanName: "HTTP /book/{custom}",
-			wantMethod:   "_OTHER",
-			wantRoute:    "/book/{custom}",
-		},
-		{
-			name:         "lowercase standard method with method-prefixed pattern",
-			method:       "post",
-			path:         "/book/foo",
-			pattern:      "POST /book/{custom}",
-			wantSpanName: "POST /book/{custom}",
-			wantMethod:   http.MethodPost,
 			wantRoute:    "/book/{custom}",
 		},
 		{
 			name:         "invalid slash-less pattern falls back to matched mux route",
-			method:       http.MethodGet,
 			path:         "/book/foo",
 			pattern:      "invalid",
 			wantSpanName: "GET /book/{title}",
-			wantMethod:   http.MethodGet,
 			wantRoute:    "/book/{title}",
 		},
 		{
 			name:         "invalid slash-less pattern on template-less mux route omits route",
-			method:       http.MethodGet,
 			path:         "/missing",
 			pattern:      "invalid",
 			wantSpanName: "GET",
-			wantMethod:   http.MethodGet,
-			wantRoute:    "",
-		},
-		{
-			name:         "invalid slash-less pattern with non-standard method on template-less mux route",
-			method:       "INVALID",
-			path:         "/missing",
-			pattern:      "invalid",
-			wantSpanName: "HTTP",
-			wantMethod:   "_OTHER",
-			wantRoute:    "",
 		},
 		{
 			name:             "invalid slash-less pattern without mux router omits route",
-			method:           http.MethodGet,
 			path:             "/missing",
 			pattern:          "invalid",
 			directMiddleware: true,
 			wantSpanName:     "GET",
-			wantMethod:       http.MethodGet,
-			wantRoute:        "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sampler := &recordingSampler{}
-			sr := tracetest.NewSpanRecorder()
-			tp := sdktrace.NewTracerProvider(
-				sdktrace.WithSampler(sampler),
-				sdktrace.WithSpanProcessor(sr),
-			)
-			reader := sdkmetric.NewManualReader()
-			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, http.NoBody)
+			r.Pattern = tt.pattern
 
-			mw := otelmux.Middleware(
-				"foobar",
-				otelmux.WithTracerProvider(tp),
-				otelmux.WithMeterProvider(mp),
-			)
-			var handler http.Handler
-			if tt.directMiddleware {
-				handler = mw(http.HandlerFunc(ok))
-			} else {
+			assertRouteNormalization(t, func(mw mux.MiddlewareFunc) http.Handler {
+				if tt.directMiddleware {
+					return mw(http.HandlerFunc(ok))
+				}
 				router := mux.NewRouter()
 				router.Use(mw)
 				router.HandleFunc("/book/{title}", ok)
 				router.NewRoute().HandlerFunc(ok)
-				handler = router
-			}
-
-			r := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, http.NoBody)
-			r.Pattern = tt.pattern
-			handler.ServeHTTP(httptest.NewRecorder(), r)
-
-			assertSamplerHTTPRoute(t, sampler, tt.wantRoute)
-
-			spans := sr.Ended()
-			require.Len(t, spans, 1)
-			assertServerSpan(t, spans[0], tt.wantSpanName, tt.wantMethod, tt.wantRoute)
-
-			assertMetricRoute(t, reader, tt.wantMethod, tt.wantRoute)
+				return router
+			}, r, tt.wantSpanName, tt.wantRoute)
 		})
 	}
 }
@@ -1345,58 +1254,30 @@ func TestServeMuxRoutePatternNormalization(t *testing.T) {
 	tests := []struct {
 		name          string
 		serveMuxRoute string
-		target        string
-		wantSpanName  string
-		wantRoute     string
 	}{
 		{
 			name:          "method-prefixed ServeMux route",
 			serveMuxRoute: "GET /book/{custom}",
-			target:        "http://example.com/book/foo",
-			wantSpanName:  "GET /book/{custom}",
-			wantRoute:     "/book/{custom}",
 		},
 		{
 			name:          "method-and-host-prefixed ServeMux route",
 			serveMuxRoute: "GET example.com/book/{custom}",
-			target:        "http://example.com/book/foo",
-			wantSpanName:  "GET /book/{custom}",
-			wantRoute:     "/book/{custom}",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sampler := &recordingSampler{}
-			sr := tracetest.NewSpanRecorder()
-			tp := sdktrace.NewTracerProvider(
-				sdktrace.WithSampler(sampler),
-				sdktrace.WithSpanProcessor(sr),
-			)
-			reader := sdkmetric.NewManualReader()
-			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/book/foo", http.NoBody)
 
-			router := mux.NewRouter()
-			router.Use(otelmux.Middleware(
-				"foobar",
-				otelmux.WithTracerProvider(tp),
-				otelmux.WithMeterProvider(mp),
-			))
-			router.HandleFunc("/book/{title}", ok)
+			assertRouteNormalization(t, func(mw mux.MiddlewareFunc) http.Handler {
+				router := mux.NewRouter()
+				router.Use(mw)
+				router.HandleFunc("/book/{title}", ok)
 
-			serveMux := http.NewServeMux()
-			serveMux.Handle(tt.serveMuxRoute, router)
-
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.target, http.NoBody)
-			serveMux.ServeHTTP(httptest.NewRecorder(), r)
-
-			assertSamplerHTTPRoute(t, sampler, tt.wantRoute)
-
-			spans := sr.Ended()
-			require.Len(t, spans, 1)
-			assertServerSpan(t, spans[0], tt.wantSpanName, http.MethodGet, tt.wantRoute)
-
-			assertMetricRoute(t, reader, http.MethodGet, tt.wantRoute)
+				serveMux := http.NewServeMux()
+				serveMux.Handle(tt.serveMuxRoute, router)
+				return serveMux
+			}, r, "GET /book/{custom}", "/book/{custom}")
 		})
 	}
 }

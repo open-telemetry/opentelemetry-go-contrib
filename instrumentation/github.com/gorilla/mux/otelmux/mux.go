@@ -150,6 +150,7 @@ func (tw traceware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	routeStr, fromPattern := extractRoute(r)
+	// RequestTraceAttrs already added http.route when derived from r.Pattern.
 	if routeStr != "" && !fromPattern {
 		rAttr := tw.semconv.Route(routeStr)
 		opts = append(opts, trace.WithAttributes(rAttr))
