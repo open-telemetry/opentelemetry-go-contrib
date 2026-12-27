@@ -1124,6 +1124,7 @@ func Test_otlpHTTPSpanExporterIgnoresEndpointEnv(t *testing.T) {
 
 			exporter, err := otlpHTTPSpanExporter(t.Context(), &OTLPHttpExporter{
 				Endpoint: new(httpsURL + tt.path),
+				Timeout:  new(30_000),
 				Tls:      &HttpTls{CaFile: new(caFile)},
 			})
 			require.NoError(t, err)
