@@ -29,9 +29,9 @@ const (
 	ScopeName = "go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux"
 )
 
-// Middleware sets up a handler to start tracing the incoming
-// requests.  The service parameter should describe the name of the
-// (virtual) server handling the request.
+// Middleware returns a [mux.MiddlewareFunc] that traces incoming HTTP requests
+// and records HTTP server metrics. The service parameter should describe the
+// name of the (virtual) server handling the request.
 func Middleware(service string, opts ...Option) mux.MiddlewareFunc {
 	cfg := config{}
 	for _, opt := range opts {
