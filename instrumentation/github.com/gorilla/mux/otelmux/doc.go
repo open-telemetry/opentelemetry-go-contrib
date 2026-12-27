@@ -3,6 +3,7 @@
 
 // Package otelmux instruments the github.com/gorilla/mux package.
 //
-// Currently only the routing of a received message can be instrumented. To do
-// it, use the Middleware function.
+// It provides tracing and metrics instrumentation for incoming HTTP requests
+// handled by github.com/gorilla/mux. Use [Middleware] to instrument a
+// [mux.Router].
 package otelmux

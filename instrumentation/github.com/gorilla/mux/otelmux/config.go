@@ -35,13 +35,14 @@ func (o optionFunc) apply(c *config) {
 	o(c)
 }
 
-// Filter is a predicate used to determine whether a given http.request should
-// be traced. A Filter must return true if the request should be traced.
+// Filter is a predicate used to determine whether a given [http.Request]
+// should be instrumented. A Filter must return true if the request should be
+// instrumented.
 type Filter func(*http.Request) bool
 
-// WithPublicEndpoint configures the Handler to link the span with an incoming
-// span context. If this option is not provided, then the association is a child
-// association instead of a link.
+// WithPublicEndpoint configures the middleware to link the span with an
+// incoming span context. If this option is not provided, then the association
+// is a child association instead of a link.
 func WithPublicEndpoint() Option {
 	return optionFunc(func(c *config) {
 		c.PublicEndpoint = true
@@ -49,10 +50,10 @@ func WithPublicEndpoint() Option {
 }
 
 // WithPublicEndpointFn runs with every request, and allows conditionally
-// configuring the Handler to link the span with an incoming span context. If
-// this option is not provided or returns false, then the association is a
+// configuring the middleware to link the span with an incoming span context.
+// If this option is not provided or returns false, then the association is a
 // child association instead of a link.
-// Note: WithPublicEndpoint takes precedence over WithPublicEndpointFn.
+// Note: [WithPublicEndpoint] takes precedence over [WithPublicEndpointFn].
 func WithPublicEndpointFn(fn func(*http.Request) bool) Option {
 	return optionFunc(func(c *config) {
 		c.PublicEndpointFn = fn
@@ -81,28 +82,33 @@ func WithTracerProvider(provider oteltrace.TracerProvider) Option {
 }
 
 // WithSpanNameFormatter specifies a function to use for generating a custom span
-// name. By default, the route name (path template or regexp) is used. The route
-// name is provided so you can use it in the span name without needing to
-// duplicate the logic for extracting it from the request.
+// name. The routeName parameter is the normalized HTTP route extracted from
+// [http.Request.Pattern] (if present) or the matched route's path template, or
+// an empty string if unavailable.
+//
+// By default, or if fn is nil, span names follow OpenTelemetry HTTP semantic
+// conventions: "{method} {routeName}" when routeName is non-empty, or
+// "{method}" otherwise, where "{method}" is the upper-cased standard HTTP
+// method or "HTTP" for unrecognized methods.
 func WithSpanNameFormatter(fn func(routeName string, r *http.Request) string) Option {
 	return optionFunc(func(cfg *config) {
 		cfg.spanNameFormatter = fn
 	})
 }
 
-// WithFilter adds a filter to the list of filters used by the handler.
-// If any filter indicates to exclude a request then the request will not be
-// traced. All filters must allow a request to be traced for a Span to be created.
-// If no filters are provided then all requests are traced.
-// Filters will be invoked for each processed request, it is advised to make them
-// simple and fast.
+// WithFilter adds a filter to the list of filters used by the middleware.
+// If any filter rejects a request, the request will not be instrumented
+// (neither traces nor metrics will be recorded).
+// All filters must accept a request for telemetry to be recorded.
+// If no filters are provided, all requests are instrumented.
+// Filters are invoked for each processed request, so they should be simple and fast.
 func WithFilter(f Filter) Option {
 	return optionFunc(func(c *config) {
 		c.Filters = append(c.Filters, f)
 	})
 }
 
-// WithMeterProvider specifies a meter provider to use for creating a metric.
+// WithMeterProvider specifies a meter provider to use for creating a meter.
 // If none is specified, the global provider is used.
 func WithMeterProvider(provider metric.MeterProvider) Option {
 	return optionFunc(func(cfg *config) {
