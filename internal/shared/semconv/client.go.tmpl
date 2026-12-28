@@ -30,19 +30,23 @@ type HTTPClient struct {
 	requestBodySize       httpconv.ClientRequestBodySize
 	requestDuration       httpconv.ClientRequestDuration
 	activeRequests        httpconv.ClientActiveRequests
+	openConnections       httpconv.ClientOpenConnections
 	recordRequestBodySize bool
+	recordOpenConnections bool
 	recordURLScheme       bool
 }
 
 // HTTPClientOptions configures optional HTTP client metric behavior.
 type HTTPClientOptions struct {
 	RecordRequestBodySize bool
+	RecordOpenConnections bool
 	RecordURLScheme       bool
 }
 
 func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
 	client := HTTPClient{
 		recordRequestBodySize: opts.RecordRequestBodySize,
+		recordOpenConnections: opts.RecordOpenConnections,
 		recordURLScheme:       opts.RecordURLScheme,
 	}
 
@@ -61,6 +65,11 @@ func NewHTTPClient(meter metric.Meter, opts HTTPClientOptions) HTTPClient {
 
 	client.activeRequests, err = httpconv.NewClientActiveRequests(meter)
 	handleErr(err)
+
+	if opts.RecordOpenConnections {
+		client.openConnections, err = httpconv.NewClientOpenConnections(meter)
+		handleErr(err)
+	}
 
 	return client
 }
@@ -487,6 +496,77 @@ func (n HTTPClient) AddActiveRequests(ctx context.Context, incr int64, opt metri
 	*addOpts = append(*addOpts, opt)
 
 	n.activeRequests.Inst().Add(ctx, incr, *addOpts...)
+}
+
+// OpenConnectionsSnapshot holds immutable request attributes captured before
+// RoundTrip for the http.client.open_connections metric.
+type OpenConnectionsSnapshot struct {
+	Host    string
+	Port    int
+	HasPort bool
+	Scheme  string
+}
+
+// NewOpenConnectionsSnapshot extracts the immutable target attributes from req.
+// Default ports for http (80) and https (443) are filled when omitted. An
+// explicit parsed port (including 0) preserves HasPort=true so required port
+// presence is distinguished from an unknown or unparsable port.
+func (HTTPClient) NewOpenConnectionsSnapshot(req *http.Request) OpenConnectionsSnapshot {
+	host, port, hasPort, scheme := requestHostPort(req)
+	if !hasPort && host != "" {
+		switch {
+		case strings.EqualFold(scheme, "http"):
+			port = 80
+			hasPort = true
+		case strings.EqualFold(scheme, "https"):
+			port = 443
+			hasPort = true
+		}
+	}
+	return OpenConnectionsSnapshot{
+		Host:    host,
+		Port:    port,
+		HasPort: hasPort && port >= 0,
+		Scheme:  scheme,
+	}
+}
+
+// OpenConnectionsOptions returns the active and idle metric.AddOption values
+// for the http.client.open_connections metric. It returns ok=false when a
+// required attribute (server.address or server.port) cannot be determined, so
+// callers avoid publishing a partial series.
+func (n HTTPClient) OpenConnectionsOptions(snap OpenConnectionsSnapshot, protocolVersion string) (active, idle metric.AddOption, ok bool) {
+	if snap.Host == "" || !snap.HasPort || snap.Port < 0 {
+		return nil, nil, false
+	}
+	base := make([]attribute.KeyValue, 0, 5)
+	base = append(base, semconv.ServerAddress(snap.Host), semconv.ServerPort(snap.Port))
+	if protocolVersion != "" {
+		base = append(base, semconv.NetworkProtocolVersion(protocolVersion))
+	}
+	if n.recordURLScheme && snap.Scheme != "" {
+		base = append(base, semconv.URLScheme(strings.ToLower(snap.Scheme)))
+	}
+	activeAttrs := append(slices.Clone(base), semconv.HTTPConnectionStateActive)
+	idleAttrs := append(base, semconv.HTTPConnectionStateIdle)
+	return metric.WithAttributeSet(attribute.NewSet(activeAttrs...)),
+		metric.WithAttributeSet(attribute.NewSet(idleAttrs...)),
+		true
+}
+
+// AddOpenConnections adds incr to the http.client.open_connections metric.
+func (n HTTPClient) AddOpenConnections(ctx context.Context, incr int64, opt metric.AddOption) {
+	if !n.recordOpenConnections {
+		return
+	}
+	addOpts := metricAddOptionPool.Get().(*[]metric.AddOption)
+	defer func() {
+		*addOpts = (*addOpts)[:0]
+		metricAddOptionPool.Put(addOpts)
+	}()
+	*addOpts = append(*addOpts, opt)
+
+	n.openConnections.Inst().Add(ctx, incr, *addOpts...)
 }
 
 // serverAddressPort returns the server.address and server.port of req. The

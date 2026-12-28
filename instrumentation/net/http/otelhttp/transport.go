@@ -35,6 +35,7 @@ type transport struct {
 	clientTrace       func(context.Context) *httptrace.ClientTrace
 
 	semconv               semconv.HTTPClient
+	openConns             *openConnectionsTracker
 	recordActiveRequests  bool
 	recordRequestBodySize bool
 }
@@ -60,18 +61,54 @@ var _ http.RoundTripper = &transport{}
 // the OTEL_GO_X_HTTP_METRICS_OPTIN environment variable when NewTransport is
 // called:
 //
-//	http.client.active_requests    {request}  Number of active HTTP requests.
-//	http.client.request.body.size  {By}       Size of HTTP client request bodies.
+//	http.client.active_requests    {request}     Number of active HTTP requests.
+//	http.client.open_connections   {connection}  Number of outbound HTTP connections that are currently active or idle on the client.
+//	http.client.request.body.size  {By}          Size of HTTP client request bodies.
 //
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns.
+//
+// http.client.open_connections tracks connections by cloning the base
+// *http.Transport and wrapping its DialContext hook (falling back to Dial when
+// set). The original transport's hooks are left untouched. On the clone,
+// successful ordinary dials (DialContext and legacy Dial) are wrapped in a
+// tracked connection, while custom DialTLS/DialTLSContext connections and all
+// callback and dial errors are returned unwrapped (and custom TLS connections
+// remain uncounted). Context-taking callbacks (DialContext, Proxy,
+// GetProxyConnectHeader, OnProxyConnectResponse, and DialTLSContext) isolate
+// internal dial metadata and private traces from nested calls. Calling
+// (*http.Transport).Clone initializes the base transport's lazy HTTP/2 defaults
+// on first call and creates a separate connection pool. Registered non-HTTP(S)
+// schemes are routed to the original transport without connection tracking. Go
+// exposes no lookup for private RegisterProtocol entries, so overrides for http
+// or https are not preserved across Clone. Callers that register custom http or
+// https handlers should avoid wrapping that transport for connection tracking.
+// When explicit Protocols enabling HTTP/2 or unencrypted HTTP/2 coexists with
+// a copied TLSNextProto["h2"] entry after Clone, connection tracking is skipped
+// and the original transport is used unchanged. When the base
+// [http.RoundTripper] is not an *http.Transport, http.client.open_connections
+// is not created or recorded.
+//
+// Unused successful dials for direct http:// connections with a nil Proxy are
+// counted as idle when keep-alives are enabled. Transports with a Proxy
+// callback (including http.ProxyFromEnvironment), https://, and proxied dials
+// enter counting on GotConn after handshake or CONNECT succeeds. Filtered
+// requests never capture target attributes. An already-counted idle socket
+// borrowed by a filtered request is temporarily withdrawn from idle and
+// restored when returned.
+//
+// Only tracked clones expose CloseIdleConnections (to close idle connections on
+// the owned clone). When disabled, when the base [http.RoundTripper] is not an
+// *http.Transport, or when tracking falls back to the original transport,
+// CloseIdleConnections is not exposed on the wrapper.
 //
 // The following opt-in metric attributes are recorded when listed,
 // comma-separated, in the OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN environment
 // variable when NewTransport is called:
 //
 //	url.scheme  Scheme of the HTTP request URL on http.client.request.duration,
-//	            http.client.request.body.size, and http.client.active_requests.
+//	            http.client.request.body.size, http.client.active_requests, and
+//	            http.client.open_connections.
 //
 // These opt-in features are experimental and may change.
 //
@@ -101,7 +138,19 @@ func NewTransport(base http.RoundTripper, opts ...Option) http.RoundTripper {
 		}
 	}
 
+	if t.openConns != nil {
+		return &openConnectionsTransport{transport: &t}
+	}
 	return &t
+}
+
+type openConnectionsTransport struct {
+	*transport
+}
+
+// CloseIdleConnections closes idle connections on the owned cloned transport.
+func (t *openConnectionsTransport) CloseIdleConnections() {
+	t.rt.(*http.Transport).CloseIdleConnections()
 }
 
 func (t *transport) applyConfig(c *config) {
@@ -111,12 +160,23 @@ func (t *transport) applyConfig(c *config) {
 	t.filters = c.Filters
 	t.spanNameFormatter = c.SpanNameFormatter
 	t.clientTrace = c.ClientTrace
+	baseTransport, isHTTPTransport := t.rt.(*http.Transport)
+	recordOpenConnections := isHTTPTransport && x.OptInMetrics.Enabled(httpconv.ClientOpenConnections{}.Name())
+	recordRequestBodySize := x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
-		RecordRequestBodySize: x.OptInMetrics.Enabled("http.client.request.body.size"),
+		RecordRequestBodySize: recordRequestBodySize,
+		RecordOpenConnections: recordOpenConnections,
 		RecordURLScheme:       x.OptInMetricAttributes.Enabled("url.scheme"),
 	})
-	t.recordRequestBodySize = x.OptInMetrics.Enabled("http.client.request.body.size")
+	t.recordRequestBodySize = recordRequestBodySize
 	t.recordActiveRequests = x.OptInMetrics.Enabled(httpconv.ClientActiveRequests{}.Name())
+	if recordOpenConnections {
+		tracker := newOpenConnectionsTracker(t.semconv, baseTransport)
+		if wrapped := tracker.wrapTransport(baseTransport); wrapped != nil {
+			t.openConns = tracker
+			t.rt = wrapped
+		}
+	}
 }
 
 // requestTracker tracks the request body lifecycle of a single RoundTrip and
@@ -272,11 +332,60 @@ func (b *trackedRequestBody) Close() error {
 
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	requestStartTime := time.Now()
+	rt := t.rt
+	skipOpenConns := false
+	if t.openConns != nil && !isHTTPOrHTTPS(r) {
+		rt = t.openConns.origRT
+		skipOpenConns = true
+	}
+
 	for _, f := range t.filters {
-		if !f(r) {
-			// Simply pass through to the base RoundTripper if a filter rejects the request
-			return t.rt.RoundTrip(r)
+		if f(r) {
+			continue
 		}
+		if t.openConns == nil || skipOpenConns {
+			if t.openConns != nil && r.Context().Value(dialTargetKey{}) != nil {
+				r = r.Clone(context.WithValue(r.Context(), dialTargetKey{}, (*dialMeta)(nil)))
+			}
+			// Simply pass through to the base RoundTripper if a filter rejects the request.
+			return rt.RoundTrip(r)
+		}
+		// Preserve filter semantics while temporarily withdrawing any already-counted
+		// idle socket borrowed by this excluded request.
+		publicCtx := r.Context()
+		publicTrace := httptrace.ContextClientTrace(publicCtx)
+		policy := connProtocolUnknown
+		if r.URL != nil {
+			policy = t.openConns.protocolPolicy(r.URL.Scheme)
+		}
+		filteredState := newFilteredConnState(t.openConns, policy)
+		privateTrace := filteredState.clientTrace()
+		filteredCtx := httptrace.WithClientTrace(publicCtx, privateTrace)
+		filteredCtx = context.WithValue(filteredCtx, dialTargetKey{}, &dialMeta{
+			tracker:      t.openConns,
+			privateTrace: privateTrace,
+			publicTrace:  publicTrace,
+		})
+		filteredReq := r.Clone(filteredCtx)
+		res, err := func() (*http.Response, error) {
+			defer filteredState.sealAcquire()
+			return rt.RoundTrip(filteredReq)
+		}()
+		if res != nil && res.Request != nil {
+			res.Request = res.Request.WithContext(publicCtx)
+		}
+		if err != nil {
+			filteredState.releaseH2()
+			return res, err
+		}
+		if filteredState.hasH2() {
+			if res == nil || res.Body == nil || res.Body == http.NoBody {
+				filteredState.releaseH2()
+			} else {
+				res.Body = &filteredResponseBody{body: res.Body, release: filteredState.releaseH2}
+			}
+		}
+		return res, nil
 	}
 
 	tracer := t.tracer
@@ -300,6 +409,31 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		ctx = ContextWithClientLabeler(ctx, labeler)
 	}
 
+	var connState *reqConnState
+	var publicCtx context.Context
+	if t.openConns != nil && !skipOpenConns {
+		publicCtx = ctx
+		publicTrace := httptrace.ContextClientTrace(publicCtx)
+		snap := t.semconv.NewOpenConnectionsSnapshot(r)
+		policy := connProtocolUnknown
+		if r.URL != nil {
+			policy = t.openConns.protocolPolicy(r.URL.Scheme)
+		}
+		connState = newReqConnState(t.openConns, snap, policy)
+		privateTrace := connState.clientTrace()
+		ctx = httptrace.WithClientTrace(ctx, privateTrace)
+		ctx = context.WithValue(ctx, dialTargetKey{}, &dialMeta{
+			tracker:      t.openConns,
+			snap:         snap,
+			policy:       policy,
+			establish:    t.openConns.shouldEstablishOnDial(r),
+			privateTrace: privateTrace,
+			publicTrace:  publicTrace,
+		})
+	} else if t.openConns != nil && ctx.Value(dialTargetKey{}) != nil {
+		ctx = context.WithValue(ctx, dialTargetKey{}, (*dialMeta)(nil))
+	}
+
 	r = r.Clone(ctx) // According to RoundTripper spec, we shouldn't modify the origin request.
 
 	// Track the request body lifecycle when request body size recording is
@@ -316,15 +450,21 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	t.propagators.Inject(ctx, propagation.HeaderCarrier(r.Header))
 
 	res, err := func() (*http.Response, error) {
+		if connState != nil {
+			defer connState.sealAcquire()
+		}
 		if t.recordActiveRequests {
 			opt := t.semconv.ActiveRequestsOption(r, labeler.Get())
 			t.semconv.AddActiveRequests(ctx, 1, opt)
 			defer t.semconv.AddActiveRequests(ctx, -1, opt)
 		}
-		return t.rt.RoundTrip(r)
+		return rt.RoundTrip(r)
 	}()
+	if res != nil && res.Request != nil && publicCtx != nil {
+		res.Request = res.Request.WithContext(publicCtx)
+	}
 	if err == nil {
-		res, err = ensureResponseBody(t.rt, r, res)
+		res, err = ensureResponseBody(rt, r, res)
 	}
 
 	requestDuration := time.Since(requestStartTime)
@@ -355,6 +495,9 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	if err != nil {
+		if connState != nil {
+			connState.releaseH2()
+		}
 		span.SetAttributes(otelsemconv.ErrorType(err))
 		span.SetStatus(codes.Error, err.Error())
 		span.End()
@@ -363,7 +506,16 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	readRecordFunc := func(int64) {}
-	res.Body = newWrappedBody(span, readRecordFunc, res.Body)
+	var releaseConn func()
+	if connState != nil && connState.hasH2() {
+		if res.Body == http.NoBody {
+			connState.releaseH2()
+		} else {
+			readRecordFunc = func(int64) { connState.releaseH2() }
+			releaseConn = connState.releaseH2
+		}
+	}
+	res.Body = newWrappedBodyWithRelease(span, readRecordFunc, releaseConn, res.Body)
 	// traces
 	span.SetAttributes(t.semconv.ResponseTraceAttrs(res)...)
 	span.SetStatus(t.semconv.Status(res.StatusCode))
@@ -389,16 +541,20 @@ func ensureResponseBody(rt http.RoundTripper, r *http.Request, res *http.Respons
 // io.ReadCloser. If the passed body implements io.Writer, the returned value
 // will implement io.ReadWriteCloser.
 func newWrappedBody(span trace.Span, record func(n int64), body io.ReadCloser) io.ReadCloser {
+	return newWrappedBodyWithRelease(span, record, nil, body)
+}
+
+func newWrappedBodyWithRelease(span trace.Span, record func(n int64), releaseConn func(), body io.ReadCloser) io.ReadCloser {
 	// The successful protocol switch responses will have a body that
 	// implement an io.ReadWriteCloser. Ensure this interface type continues
 	// to be satisfied if that is the case.
 	if _, ok := body.(io.ReadWriteCloser); ok {
-		return &wrappedBody{span: span, record: record, body: body}
+		return &wrappedBody{span: span, record: record, releaseConn: releaseConn, body: body}
 	}
 
 	// Remove the implementation of the io.ReadWriteCloser and only implement
 	// the io.ReadCloser.
-	return struct{ io.ReadCloser }{&wrappedBody{span: span, record: record, body: body}}
+	return struct{ io.ReadCloser }{&wrappedBody{span: span, record: record, releaseConn: releaseConn, body: body}}
 }
 
 // wrappedBody is the response body type returned by the transport
@@ -410,11 +566,12 @@ func newWrappedBody(span trace.Span, record func(n int64), body io.ReadCloser) i
 // If the response body implements the io.Writer interface (i.e. for
 // successful protocol switches), the wrapped body also will.
 type wrappedBody struct {
-	span     trace.Span
-	recorded atomic.Bool
-	record   func(n int64)
-	body     io.ReadCloser
-	read     atomic.Int64
+	span        trace.Span
+	recorded    atomic.Bool
+	record      func(n int64)
+	releaseConn func()
+	body        io.ReadCloser
+	read        atomic.Int64
 }
 
 var _ io.ReadWriteCloser = &wrappedBody{}
@@ -440,6 +597,9 @@ func (wb *wrappedBody) Read(b []byte) (int, error) {
 	case io.EOF:
 		wb.recordMetricsOnce()
 	default:
+		if wb.releaseConn != nil {
+			wb.releaseConn()
+		}
 		wb.span.SetAttributes(otelsemconv.ErrorType(err))
 		wb.span.SetStatus(codes.Error, err.Error())
 	}
