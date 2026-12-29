@@ -10,6 +10,7 @@ import (
 	"net/textproto"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -135,12 +136,20 @@ type clientTracer struct {
 	tr trace.Tracer
 
 	activeHooks     map[string]context.Context
+	receiveStart    time.Time
+	receiveEvents   []receiveEvent
 	root            trace.Span
 	mtx             sync.Mutex
 	redactedHeaders map[string]struct{}
 	addHeaders      bool
 	useSpans        bool
 	semconv         semconv.HTTPClient
+}
+
+type receiveEvent struct {
+	name  string
+	at    time.Time
+	attrs []attribute.KeyValue
 }
 
 // NewClientTrace returns an httptrace.ClientTrace implementation that will
@@ -150,9 +159,13 @@ type clientTracer struct {
 // added as attributes to spans, although several headers will be automatically
 // redacted: Authorization, WWW-Authenticate, Proxy-Authenticate,
 // Proxy-Authorization, Cookie, and Set-Cookie.
+//
+// The http.receive span is recorded only when the transport calls PutIdleConn.
+// Its start time is the time of GotFirstResponseByte.
 func NewClientTrace(ctx context.Context, opts ...ClientTraceOption) *httptrace.ClientTrace {
 	ct := &clientTracer{
 		Context:     ctx,
+		root:        trace.SpanFromContext(ctx),
 		activeHooks: make(map[string]context.Context),
 		redactedHeaders: map[string]struct{}{
 			"authorization":       {},
@@ -167,8 +180,8 @@ func NewClientTrace(ctx context.Context, opts ...ClientTraceOption) *httptrace.C
 		semconv:    semconv.NewHTTPClient(nil, semconv.HTTPClientOptions{}),
 	}
 
-	if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
-		ct.tracerProvider = span.TracerProvider()
+	if ct.root.SpanContext().IsValid() {
+		ct.tracerProvider = ct.root.TracerProvider()
 	} else {
 		ct.tracerProvider = otel.GetTracerProvider()
 	}
@@ -203,10 +216,6 @@ func NewClientTrace(ctx context.Context, opts ...ClientTraceOption) *httptrace.C
 }
 
 func (ct *clientTracer) start(hook, spanName string, attrs ...attribute.KeyValue) {
-	if ct.root == nil {
-		ct.root = trace.SpanFromContext(ct.Context)
-	}
-
 	if !ct.useSpans {
 		ct.root.AddEvent(hook+".start", trace.WithAttributes(attrs...))
 		return
@@ -229,10 +238,6 @@ func (ct *clientTracer) start(hook, spanName string, attrs ...attribute.KeyValue
 
 func (ct *clientTracer) end(hook string, err error, attrs ...attribute.KeyValue) {
 	if !ct.useSpans {
-		// sometimes end may be called without previous start
-		if ct.root == nil {
-			ct.root = trace.SpanFromContext(ct.Context)
-		}
 		if err != nil {
 			attrs = append(attrs, attribute.String(hook+".error", err.Error()))
 		}
@@ -297,11 +302,63 @@ func (ct *clientTracer) gotConn(info httptrace.GotConnInfo) {
 }
 
 func (ct *clientTracer) putIdleConn(err error) {
-	ct.end("http.receive", err)
+	if !ct.useSpans {
+		ct.end("http.receive", err)
+		return
+	}
+
+	ct.mtx.Lock()
+	start, events := ct.receiveStart, ct.receiveEvents
+	ct.receiveStart, ct.receiveEvents = time.Time{}, nil
+	ct.mtx.Unlock()
+	if start.IsZero() {
+		return
+	}
+
+	end := time.Now()
+	_, span := ct.tr.Start(ct.Context, "http.receive", trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient))
+	for _, event := range events {
+		span.AddEvent(event.name, trace.WithTimestamp(event.at), trace.WithAttributes(event.attrs...))
+	}
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
+	}
+	span.End(trace.WithTimestamp(end))
 }
 
 func (ct *clientTracer) gotFirstResponseByte() {
-	ct.start("http.receive", "http.receive")
+	if !ct.useSpans {
+		ct.start("http.receive", "http.receive")
+		return
+	}
+
+	// PutIdleConn is optional (e.g. HTTP/2 or an unread response body).
+	// Wait for both timestamps before starting a span that must be ended.
+	ct.mtx.Lock()
+	ct.receiveStart = time.Now()
+	ct.receiveEvents = nil
+	ct.mtx.Unlock()
+}
+
+func (ct *clientTracer) addReceiveEvent(name string, attrs ...attribute.KeyValue) {
+	if !ct.useSpans {
+		ct.root.AddEvent(name, trace.WithAttributes(attrs...))
+		return
+	}
+
+	ct.mtx.Lock()
+	defer ct.mtx.Unlock()
+	if ct.receiveStart.IsZero() {
+		return
+	}
+	// net/http allows any number of informational responses. Keep the most
+	// recent events up to the default SDK span event limit.
+	const maxEvents = 128
+	if len(ct.receiveEvents) == maxEvents {
+		copy(ct.receiveEvents, ct.receiveEvents[1:])
+		ct.receiveEvents = ct.receiveEvents[:maxEvents-1]
+	}
+	ct.receiveEvents = append(ct.receiveEvents, receiveEvent{name: name, at: time.Now(), attrs: attrs})
 }
 
 func (ct *clientTracer) dnsStart(info httptrace.DNSStartInfo) {
@@ -376,14 +433,7 @@ func (ct *clientTracer) wroteRequest(info httptrace.WroteRequestInfo) {
 }
 
 func (ct *clientTracer) got100Continue() {
-	span := ct.root
-	if ct.useSpans {
-		span = ct.span("http.receive")
-	}
-	// It's possible that Got100Continue is called before GotFirstResponseByte at which point span can be `nil`.
-	if span != nil {
-		span.AddEvent("GOT 100 - Continue")
-	}
+	ct.addReceiveEvent("GOT 100 - Continue")
 }
 
 func (ct *clientTracer) wait100Continue() {
@@ -398,18 +448,11 @@ func (ct *clientTracer) wait100Continue() {
 }
 
 func (ct *clientTracer) got1xxResponse(code int, header textproto.MIMEHeader) error {
-	span := ct.root
-	if ct.useSpans {
-		span = ct.span("http.receive")
+	attrs := []attribute.KeyValue{HTTPStatus.Int(code)}
+	if ct.addHeaders {
+		attrs = append(attrs, HTTPHeaderMIME.String(ct.headersToString(header)))
 	}
-	// It's possible that Got1xxResponse is called before GotFirstResponseByte at which point span can be `nil`.
-	if span != nil {
-		attrs := []attribute.KeyValue{HTTPStatus.Int(code)}
-		if ct.addHeaders {
-			attrs = append(attrs, HTTPHeaderMIME.String(ct.headersToString(header)))
-		}
-		span.AddEvent("GOT 1xx", trace.WithAttributes(attrs...))
-	}
+	ct.addReceiveEvent("GOT 1xx", attrs...)
 	return nil
 }
 

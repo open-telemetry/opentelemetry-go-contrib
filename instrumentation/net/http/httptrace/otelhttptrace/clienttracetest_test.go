@@ -8,10 +8,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/textproto"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +152,126 @@ func TestHTTPRequestWithClientTrace(t *testing.T) {
 			assert.ElementsMatch(t, tl.attributes, attrs)
 		}
 	}
+}
+
+func TestReceiveSpanLifecycle(t *testing.T) {
+	// Use a body larger than the transport will drain after an early Close.
+	body := make([]byte, 512<<10)
+	for _, tt := range []struct {
+		name       string
+		http2      bool
+		noReuse    bool
+		closeEarly bool
+		want       int
+	}{
+		{name: "HTTP1 drained", want: 1},
+		{name: "HTTP1 closed unread", closeEarly: true},
+		{name: "HTTP1 no keep-alives", noReuse: true},
+		{name: "HTTP2 drained", http2: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				_, _ = w.Write(body)
+			}))
+			ts.EnableHTTP2 = tt.http2
+			ts.StartTLS()
+			defer ts.Close()
+
+			sr := tracetest.NewSpanRecorder()
+			tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+			ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+			ctx := httptrace.WithClientTrace(t.Context(), ct)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
+			require.NoError(t, err)
+			client := ts.Client()
+			client.Transport.(*http.Transport).DisableKeepAlives = tt.noReuse
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			assert.Equal(t, tt.http2, resp.ProtoMajor == 2)
+			if !tt.closeEarly {
+				_, err = io.Copy(io.Discard, resp.Body)
+				assert.NoError(t, err)
+			}
+			require.NoError(t, resp.Body.Close())
+
+			var started int
+			for _, s := range sr.Started() {
+				if s.Name() == "http.receive" {
+					started++
+				}
+			}
+			ended := getSpansFromRecorder(sr, "http.receive")
+			assert.Equal(t, len(ended), started, "unmatched http.receive start")
+			assert.Len(t, ended, tt.want)
+		})
+	}
+}
+
+func TestReceiveSpanTiming(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ctx, parent := tp.Tracer("test").Start(t.Context(), "parent")
+	defer parent.End()
+	ct := otelhttptrace.NewClientTrace(ctx)
+
+	before := time.Now()
+	ct.GotFirstResponseByte()
+	after := time.Now()
+	ct.Got100Continue()
+	require.NoError(t, ct.Got1xxResponse(http.StatusContinue, nil))
+	beforeIdle := time.Now()
+	ct.PutIdleConn(errors.New("pool error"))
+
+	spans := getSpansFromRecorder(sr, "http.receive")
+	require.Len(t, spans, 1)
+	s := spans[0]
+	assert.Equal(t, parent.SpanContext().SpanID(), s.Parent().SpanID())
+	assert.Equal(t, codes.Error, s.Status().Code)
+	assert.Equal(t, "pool error", s.Status().Description)
+	assert.WithinRange(t, s.StartTime(), before, after)
+	assert.WithinRange(t, s.EndTime(), beforeIdle, time.Now())
+	require.Len(t, s.Events(), 2)
+	assert.Equal(t, "GOT 100 - Continue", s.Events()[0].Name)
+	assert.Equal(t, "GOT 1xx", s.Events()[1].Name)
+	for _, ev := range s.Events() {
+		assert.WithinRange(t, ev.Time, after, beforeIdle)
+	}
+}
+
+func TestReceiveEventLimit(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	limits := trace.NewSpanLimits()
+	limits.EventCountLimit = -1 // Exercise the buffer independently of the SDK limit.
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr), trace.WithRawSpanLimits(limits))
+	ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+	ct.GotFirstResponseByte()
+	ct.Got100Continue()
+	for range trace.DefaultEventCountLimit {
+		require.NoError(t, ct.Got1xxResponse(http.StatusEarlyHints, nil))
+	}
+	ct.PutIdleConn(nil)
+
+	spans := getSpansFromRecorder(sr, "http.receive")
+	require.Len(t, spans, 1)
+	events := spans[0].Events()
+	require.Len(t, events, trace.DefaultEventCountLimit)
+	assert.Equal(t, "GOT 1xx", events[0].Name)
+}
+
+func TestConcurrentReceiveHooks(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+	ct.GotFirstResponseByte()
+	var wg sync.WaitGroup
+	wg.Go(ct.Got100Continue)
+	wg.Go(func() { _ = ct.Got1xxResponse(http.StatusEarlyHints, nil) })
+	wg.Go(func() { ct.PutIdleConn(nil) })
+	wg.Go(func() { ct.PutIdleConn(nil) })
+	wg.Wait()
+	assert.Len(t, sr.Started(), 1)
+	assert.Len(t, getSpansFromRecorder(sr, "http.receive"), 1)
 }
 
 func TestConcurrentConnectionStart(t *testing.T) {
