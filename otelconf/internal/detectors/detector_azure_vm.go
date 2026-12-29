@@ -6,11 +6,16 @@
 package detectors
 
 import (
+	"regexp"
+
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	azurevmdetector "go.opentelemetry.io/contrib/detectors/azure/azurevm"
 )
 
-func azurevmDetector() resource.Detector {
-	return azurevmdetector.NewResourceDetector()
+func azurevmDetector(tags []*regexp.Regexp) resource.Detector {
+	if len(tags) == 0 {
+		return azurevmdetector.NewResourceDetector()
+	}
+	return azurevmdetector.NewResourceDetector(azurevmdetector.WithTagKeyFilter(matchAny(tags)))
 }

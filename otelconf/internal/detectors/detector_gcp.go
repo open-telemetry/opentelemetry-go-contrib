@@ -6,11 +6,16 @@
 package detectors
 
 import (
+	"regexp"
+
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	gcpdetector "go.opentelemetry.io/contrib/detectors/gcp"
 )
 
-func gcpDetector() resource.Detector {
-	return gcpdetector.NewDetector()
+func gcpDetector(labels []*regexp.Regexp) resource.Detector {
+	if len(labels) == 0 {
+		return gcpdetector.NewDetector()
+	}
+	return gcpdetector.NewDetectorWithOptions(gcpdetector.WithGCEInstanceLabelKeyFilter(matchAny(labels)))
 }

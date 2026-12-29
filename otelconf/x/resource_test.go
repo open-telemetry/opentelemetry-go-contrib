@@ -5,8 +5,10 @@ package x
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -228,22 +230,26 @@ func TestResourceOptsWithAWSDetectors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, resourceOpts([]ExperimentalResourceDetector{tt.detector}), 1)
+			opts, err := resourceOpts([]ExperimentalResourceDetector{tt.detector})
+			require.NoError(t, err)
+			assert.Len(t, opts, 1)
 		})
 	}
 }
 
 func TestResourceOptsGCP(t *testing.T) {
-	opts := resourceOpts([]ExperimentalResourceDetector{
+	opts, err := resourceOpts([]ExperimentalResourceDetector{
 		{GCP: ExperimentalGCPResourceDetector{}},
 	})
+	require.NoError(t, err)
 	assert.Len(t, opts, 1)
 }
 
 func TestResourceOptsAzureVM(t *testing.T) {
-	opts := resourceOpts([]ExperimentalResourceDetector{
+	opts, err := resourceOpts([]ExperimentalResourceDetector{
 		{AzureVM: ExperimentalAzureVMResourceDetector{}},
 	})
+	require.NoError(t, err)
 	assert.Len(t, opts, 1)
 }
 
@@ -400,6 +406,14 @@ func stubIMDS(t *testing.T) {
 			}`))
 		case "/latest/meta-data/hostname":
 			_, _ = w.Write([]byte("ip-12-34-56-78.us-west-2.compute.internal"))
+		case "/latest/meta-data/tags/instance":
+			_, _ = w.Write([]byte("Environment\nName\nOwner"))
+		case "/latest/meta-data/tags/instance/Environment":
+			_, _ = w.Write([]byte("staging"))
+		case "/latest/meta-data/tags/instance/Name":
+			_, _ = w.Write([]byte("web-1"))
+		case "/latest/meta-data/tags/instance/Owner":
+			_, _ = w.Write([]byte("someone@example.com"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -414,4 +428,185 @@ func attrMap(attrs []attribute.KeyValue) map[attribute.Key]attribute.Value {
 		attrSet[attr.Key] = attr.Value
 	}
 	return attrSet
+}
+
+func TestNewResourceWithAWSEC2Tags(t *testing.T) {
+	tests := []struct {
+		name     string
+		detector ExperimentalAWSEC2ResourceDetector
+		want     map[string]string
+	}{
+		{
+			name:     "no-tags-option",
+			detector: ExperimentalAWSEC2ResourceDetector{},
+			want:     map[string]string{},
+		},
+		{
+			name:     "selected-tags",
+			detector: ExperimentalAWSEC2ResourceDetector{"tags": []any{"^Environment$", "^Name$"}},
+			want:     map[string]string{"ec2.tag.Environment": "staging", "ec2.tag.Name": "web-1"},
+		},
+		{
+			name:     "empty-tags",
+			detector: ExperimentalAWSEC2ResourceDetector{"tags": []any{}},
+			want:     map[string]string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubIMDS(t)
+			got, err := newResource(t.Context(), &Resource{
+				DetectionDevelopment: &ExperimentalResourceDetection{
+					Detectors: []ExperimentalResourceDetector{{AWSEC2: tt.detector}},
+				},
+			})
+			require.NoError(t, err)
+
+			tags := map[string]string{}
+			for _, kv := range got.Attributes() {
+				if strings.HasPrefix(string(kv.Key), "ec2.tag.") {
+					tags[string(kv.Key)] = kv.Value.AsString()
+				}
+			}
+			assert.Equal(t, tt.want, tags)
+		})
+	}
+}
+
+func TestResourceOptsInvalidDetectorOptions(t *testing.T) {
+	tests := []struct {
+		name     string
+		detector ExperimentalResourceDetector
+		wantErr  string
+	}{
+		{
+			name:     "invalid-aws.ec2-tag-regex",
+			detector: ExperimentalResourceDetector{AWSEC2: ExperimentalAWSEC2ResourceDetector{"tags": []any{"("}}},
+			wantErr:  `aws.ec2: invalid tags regular expression "("`,
+		},
+		{
+			name:     "aws.ec2-tags-not-a-list",
+			detector: ExperimentalResourceDetector{AWSEC2: ExperimentalAWSEC2ResourceDetector{"tags": "^Name$"}},
+			wantErr:  "aws.ec2: tags must be a list of regular expressions",
+		},
+		{
+			name:     "aws.ec2-tags-not-strings",
+			detector: ExperimentalResourceDetector{AWSEC2: ExperimentalAWSEC2ResourceDetector{"tags": []any{1}}},
+			wantErr:  "aws.ec2: tags must be a list of regular expressions",
+		},
+		{
+			name:     "invalid-azure.vm-tag-regex",
+			detector: ExperimentalResourceDetector{AzureVM: ExperimentalAzureVMResourceDetector{"tags": []any{"["}}},
+			wantErr:  `azure.vm: invalid tags regular expression "["`,
+		},
+		{
+			name:     "invalid-gcp-label-regex",
+			detector: ExperimentalResourceDetector{GCP: ExperimentalGCPResourceDetector{"labels": []any{"("}}},
+			wantErr:  `gcp: invalid labels regular expression "("`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resourceOpts([]ExperimentalResourceDetector{tt.detector})
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestResourceOptsGCPLabels(t *testing.T) {
+	opts, err := resourceOpts([]ExperimentalResourceDetector{
+		{GCP: ExperimentalGCPResourceDetector{"labels": []any{"^env$"}}},
+	})
+	require.NoError(t, err)
+	assert.Len(t, opts, 1)
+}
+
+func TestResourceOptsAzureVMTags(t *testing.T) {
+	opts, err := resourceOpts([]ExperimentalResourceDetector{
+		{AzureVM: ExperimentalAzureVMResourceDetector{"tags": []any{"^team$"}}},
+	})
+	require.NoError(t, err)
+	assert.Len(t, opts, 1)
+}
+
+func TestParseYAMLAWSEC2Tags(t *testing.T) {
+	cfg, err := ParseYAML([]byte(`
+file_format: "1.0-rc.3"
+resource:
+  detection/development:
+    detectors:
+      - aws.ec2:
+          tags: ["^Environment$"]
+`))
+	require.NoError(t, err)
+	stubIMDS(t)
+	got, err := newResource(t.Context(), cfg.Resource)
+	require.NoError(t, err)
+	assert.Equal(t, "staging", attrMap(got.Attributes())["ec2.tag.Environment"].AsString())
+	_, hasName := attrMap(got.Attributes())["ec2.tag.Name"]
+	assert.False(t, hasName, "only the selected tags are reported")
+}
+
+func TestDetectorPatterns(t *testing.T) {
+	t.Run("string-slice", func(t *testing.T) {
+		patterns, err := detectorPatterns("aws.ec2", "tags", map[string]any{"tags": []string{"^Name$"}})
+		require.NoError(t, err)
+		require.Len(t, patterns, 1)
+		assert.Equal(t, "^Name$", patterns[0].String())
+	})
+	t.Run("nil-option", func(t *testing.T) {
+		patterns, err := detectorPatterns("aws.ec2", "tags", map[string]any{"tags": nil})
+		require.NoError(t, err)
+		assert.Empty(t, patterns)
+	})
+	t.Run("unknown-options-are-ignored", func(t *testing.T) {
+		patterns, err := detectorPatterns("aws.ec2", "tags", map[string]any{"tag": []any{"("}, "other": 1})
+		require.NoError(t, err)
+		assert.Empty(t, patterns)
+	})
+	t.Run("errors-are-invalid-config", func(t *testing.T) {
+		_, err := detectorPatterns("gcp", "labels", map[string]any{"labels": []any{"("}})
+		assert.ErrorIs(t, err, newErrInvalid(""))
+		assert.ErrorContains(t, err, `invalid config: gcp: invalid labels regular expression "("`)
+	})
+}
+
+func TestParseYAMLCloudDetectorPatterns(t *testing.T) {
+	cfg, err := ParseYAML([]byte(`
+file_format: "1.0-rc.3"
+resource:
+  detection/development:
+    detectors:
+      - aws.ec2:
+          tags: ["^Environment$"]
+      - azure.vm:
+          tags: ["^team$"]
+      - gcp:
+          labels: ["^env$"]
+`))
+	require.NoError(t, err)
+	detectors := cfg.Resource.DetectionDevelopment.Detectors
+	require.Len(t, detectors, 3)
+	assert.Equal(t, []any{"^Environment$"}, detectors[0].AWSEC2["tags"])
+	assert.Equal(t, []any{"^team$"}, detectors[1].AzureVM["tags"])
+	assert.Equal(t, []any{"^env$"}, detectors[2].GCP["labels"])
+	_, err = resourceOpts(detectors)
+	require.NoError(t, err)
+}
+
+func TestUnmarshalJSONCloudDetectorPatterns(t *testing.T) {
+	var detection ExperimentalResourceDetection
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"detectors": [
+			{"aws.ec2": {"tags": ["^Environment$"]}},
+			{"azure.vm": {"tags": ["^team$"]}},
+			{"gcp": {"labels": ["^env$"]}}
+		]
+	}`), &detection))
+	require.Len(t, detection.Detectors, 3)
+	assert.Equal(t, []any{"^Environment$"}, detection.Detectors[0].AWSEC2["tags"])
+	assert.Equal(t, []any{"^team$"}, detection.Detectors[1].AzureVM["tags"])
+	assert.Equal(t, []any{"^env$"}, detection.Detectors[2].GCP["labels"])
+	_, err := resourceOpts(detection.Detectors)
+	require.NoError(t, err)
 }
