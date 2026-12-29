@@ -315,19 +315,24 @@ func (tc *trackedConn) enqueueLocked(deltas ...connMetricDelta) bool {
 }
 
 func (tc *trackedConn) drainPubQueue() {
-	for {
+	for i := 0; ; i++ {
 		tc.mu.Lock()
-		if len(tc.pubQueue) == 0 {
+		if i == len(tc.pubQueue) {
+			tc.pubQueue = tc.pubQueue[:0]
 			tc.publishing = false
 			tc.mu.Unlock()
 			return
 		}
-		d := tc.pubQueue[0]
-		tc.pubQueue[0] = connMetricDelta{}
-		tc.pubQueue = tc.pubQueue[1:]
-		if len(tc.pubQueue) == 0 {
-			tc.pubQueue = tc.pubQueue[:0]
+		// Reclaim consumed slots even if producers keep the queue nonempty.
+		// Move at most one pending delta per consumed delta on average.
+		if i >= len(tc.pubQueue)-i {
+			n := copy(tc.pubQueue, tc.pubQueue[i:])
+			clear(tc.pubQueue[n:])
+			tc.pubQueue = tc.pubQueue[:n]
+			i = 0
 		}
+		d := tc.pubQueue[i]
+		tc.pubQueue[i] = connMetricDelta{}
 		tc.mu.Unlock()
 		tc.tracker.add(context.Background(), d.incr, d.opt)
 	}
@@ -439,13 +444,12 @@ func (tc *trackedConn) onGotConn(snap semconv.OpenConnectionsSnapshot, proto con
 		drain = tc.enqueueLocked(connMetricDelta{incr: 1, opt: tc.activeOpt})
 
 	case connStateActive:
-		if tc.isHTTP2 && specKey != tc.attrKey {
-			if _, _, ok := tc.tracker.semconv.OpenConnectionsOptions(snap, proto.version); !ok {
-				tc.filteredInFlight++
-				tc.mu.Unlock()
-				return leaseFiltered
-			}
-		} else if !tc.isHTTP2 && specKey != tc.attrKey {
+		if specKey != tc.attrKey && !snap.Valid() {
+			tc.filteredInFlight++
+			tc.mu.Unlock()
+			return leaseFiltered
+		}
+		if !tc.isHTTP2 && specKey != tc.attrKey {
 			tc.pendingAttr = &connAttrSpec{snap: snap, proto: proto.version, key: specKey}
 		}
 		tc.inFlight++
@@ -891,6 +895,15 @@ func (fs *filteredConnState) releaseH2() {
 	fs.mu.Unlock()
 
 	lease.tc.onFilteredH2StreamDone()
+}
+
+// release is idempotent, so cancellation may race with a terminal read or Close.
+func releaseOnCancel(ctx context.Context, release func()) func() {
+	stop := context.AfterFunc(ctx, release)
+	return func() {
+		stop()
+		release()
+	}
 }
 
 type filteredResponseBody struct {

@@ -531,12 +531,17 @@ func (HTTPClient) NewOpenConnectionsSnapshot(req *http.Request) OpenConnectionsS
 	}
 }
 
+// Valid reports whether the snapshot has a publishable server address and port.
+func (s OpenConnectionsSnapshot) Valid() bool {
+	return s.Host != "" && s.HasPort && s.Port >= 0
+}
+
 // OpenConnectionsOptions returns the active and idle metric.AddOption values
 // for the http.client.open_connections metric. It returns ok=false when a
 // required attribute (server.address or server.port) cannot be determined, so
 // callers avoid publishing a partial series.
 func (n HTTPClient) OpenConnectionsOptions(snap OpenConnectionsSnapshot, protocolVersion string) (active, idle metric.AddOption, ok bool) {
-	if snap.Host == "" || !snap.HasPort || snap.Port < 0 {
+	if !snap.Valid() {
 		return nil, nil, false
 	}
 	base := make([]attribute.KeyValue, 0, 5)

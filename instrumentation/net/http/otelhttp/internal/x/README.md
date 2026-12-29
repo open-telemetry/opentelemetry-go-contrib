@@ -24,8 +24,9 @@ The supported metrics are:
 
 - `http.client.active_requests`, produced by `Transport`. A request is counted
   from the start of `RoundTrip` until the underlying `RoundTripper` returns.
-- `http.client.open_connections`, produced by `Transport` when the base
-  `http.RoundTripper` is an `*http.Transport`. It clones the transport (creating
+- `http.client.open_connections`, produced when `NewTransport` receives
+  `WithConnectionTracking()` and the base is an `*http.Transport`. Omit this
+  option for custom `http` or `https` handlers. Tracking clones the transport (creating
   a separate connection pool and initializing the base transport's lazy HTTP/2
   defaults on first call) and wraps `DialContext` (falling back to `Dial` when
   set) while leaving the original transport's hooks untouched. On the clone,
@@ -42,7 +43,7 @@ The supported metrics are:
   tracking while retaining request instrumentation when the request passes
   filters. Custom `http`/`https` overrides cannot be preserved across `Clone`.
   Unused successful direct `http://` dials with a `nil` `Proxy` count as `idle`
-  when keep-alives are enabled. Transports with a `Proxy` callback (including
+  when keep-alive is enabled. Transports with a `Proxy` callback (including
   `http.ProxyFromEnvironment`), `https://`, and proxied dials enter counting on
   `GotConn`. Filtered requests never capture target attributes and temporarily
   withdraw any already-counted idle socket they borrow. Only tracked clones

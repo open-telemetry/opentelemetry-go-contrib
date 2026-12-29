@@ -68,7 +68,8 @@ var _ http.RoundTripper = &transport{}
 // A request is counted from the start of RoundTrip until the base
 // [http.RoundTripper] returns.
 //
-// http.client.open_connections tracks connections by cloning the base
+// http.client.open_connections also requires [WithConnectionTracking].
+// Without it, requests use the original transport. Tracking clones the base
 // *http.Transport and wrapping its DialContext hook (falling back to Dial when
 // set). The original transport's hooks are left untouched. On the clone,
 // successful ordinary dials (DialContext and legacy Dial) are wrapped in a
@@ -90,7 +91,7 @@ var _ http.RoundTripper = &transport{}
 // is not created or recorded.
 //
 // Unused successful dials for direct http:// connections with a nil Proxy are
-// counted as idle when keep-alives are enabled. Transports with a Proxy
+// counted as idle when keep-alive is enabled. Transports with a Proxy
 // callback (including http.ProxyFromEnvironment), https://, and proxied dials
 // enter counting on GotConn after handshake or CONNECT succeeds. Filtered
 // requests never capture target attributes. An already-counted idle socket
@@ -161,7 +162,7 @@ func (t *transport) applyConfig(c *config) {
 	t.spanNameFormatter = c.SpanNameFormatter
 	t.clientTrace = c.ClientTrace
 	baseTransport, isHTTPTransport := t.rt.(*http.Transport)
-	recordOpenConnections := isHTTPTransport && x.OptInMetrics.Enabled(httpconv.ClientOpenConnections{}.Name())
+	recordOpenConnections := c.TrackConnections && isHTTPTransport && x.OptInMetrics.Enabled(httpconv.ClientOpenConnections{}.Name())
 	recordRequestBodySize := x.OptInMetrics.Enabled("http.client.request.body.size")
 	t.semconv = semconv.NewHTTPClient(c.Meter, semconv.HTTPClientOptions{
 		RecordRequestBodySize: recordRequestBodySize,
@@ -382,7 +383,8 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if res == nil || res.Body == nil || res.Body == http.NoBody {
 				filteredState.releaseH2()
 			} else {
-				res.Body = &filteredResponseBody{body: res.Body, release: filteredState.releaseH2}
+				release := releaseOnCancel(publicCtx, filteredState.releaseH2)
+				res.Body = &filteredResponseBody{body: res.Body, release: release}
 			}
 		}
 		return res, nil
@@ -511,8 +513,8 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if res.Body == http.NoBody {
 			connState.releaseH2()
 		} else {
-			readRecordFunc = func(int64) { connState.releaseH2() }
-			releaseConn = connState.releaseH2
+			releaseConn = releaseOnCancel(publicCtx, connState.releaseH2)
+			readRecordFunc = func(int64) { releaseConn() }
 		}
 	}
 	res.Body = newWrappedBodyWithRelease(span, readRecordFunc, releaseConn, res.Body)

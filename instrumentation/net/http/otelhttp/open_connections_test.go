@@ -148,7 +148,7 @@ func TestTransportOpenConnectionsDisabled(t *testing.T) {
 			return d.DialContext(ctx, network, addr)
 		},
 	}
-	tr := NewTransport(base, WithMeterProvider(mp))
+	tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 	assert.Same(t, base, tr.(*transport).rt, "base transport must not be cloned when disabled")
 	_, exposesCloseIdle := tr.(interface{ CloseIdleConnections() })
 	assert.False(t, exposesCloseIdle, "disabled wrapper must not expose CloseIdleConnections")
@@ -199,7 +199,7 @@ func TestTransportOpenConnectionsKeepAliveReuseAndClose(t *testing.T) {
 	}))
 
 	base := &http.Transport{MaxIdleConnsPerHost: 4}
-	tr := NewTransport(base, WithMeterProvider(mp))
+	tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 	assert.Nil(t, base.DialContext, "caller dial hook must not be mutated")
 	client := &http.Client{Transport: tr}
 
@@ -250,7 +250,7 @@ func TestTransportOpenConnectionsBothOptInMetricsTogether(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
@@ -279,7 +279,7 @@ func TestTransportOpenConnectionsExplicitPortZero(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
 	req.Host = "tenant.example:0"
@@ -312,7 +312,7 @@ func TestTransportOpenConnectionsDisableKeepAlives(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	tr := NewTransport(&http.Transport{DisableKeepAlives: true}, WithMeterProvider(mp))
+	tr := NewTransport(&http.Transport{DisableKeepAlives: true}, WithConnectionTracking(), WithMeterProvider(mp))
 	client := &http.Client{Transport: tr}
 
 	for range 3 {
@@ -332,7 +332,7 @@ func TestTransportOpenConnectionsDisableKeepAlives(t *testing.T) {
 
 	for _, dp := range openConnectionDataPoints(t, reader) {
 		state, _ := dp.Attributes.Value(semconv.HTTPConnectionStateKey)
-		assert.NotEqual(t, "idle", state.AsString(), "disabled keep-alives must never enter idle state")
+		assert.NotEqual(t, "idle", state.AsString(), "connections must never enter idle state with keep-alive disabled")
 	}
 }
 
@@ -345,7 +345,7 @@ func TestTransportOpenConnectionsIdleTimeoutAndServerClose(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}))
 
-		tr := NewTransport(&http.Transport{IdleConnTimeout: 80 * time.Millisecond}, WithMeterProvider(mp))
+		tr := NewTransport(&http.Transport{IdleConnTimeout: 80 * time.Millisecond}, WithConnectionTracking(), WithMeterProvider(mp))
 		client := &http.Client{Transport: tr}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
@@ -369,7 +369,7 @@ func TestTransportOpenConnectionsIdleTimeoutAndServerClose(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}))
 
-		tr := NewTransport(&http.Transport{}, WithMeterProvider(mp))
+		tr := NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))
 		client := &http.Client{Transport: tr}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
@@ -398,7 +398,7 @@ func TestTransportOpenConnectionsFailedDialAndTLS(t *testing.T) {
 		closedAddr := ln.Addr().String()
 		require.NoError(t, ln.Close())
 
-		tr := NewTransport(&http.Transport{}, WithMeterProvider(mp))
+		tr := NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))
 		client := &http.Client{Transport: tr}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+closedAddr, http.NoBody)
@@ -425,7 +425,7 @@ func TestTransportOpenConnectionsFailedDialAndTLS(t *testing.T) {
 		defer ts.Close()
 
 		// Default transport does not trust httptest's self-signed certificate.
-		tr := NewTransport(&http.Transport{}, WithMeterProvider(mp))
+		tr := NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))
 		client := &http.Client{Transport: tr}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
@@ -457,7 +457,7 @@ func TestTransportOpenConnectionsCanceledRequest(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	tr := NewTransport(&http.Transport{}, WithMeterProvider(mp))
+	tr := NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))
 	client := &http.Client{Transport: tr}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -478,7 +478,6 @@ func TestTransportOpenConnectionsCanceledRequest(t *testing.T) {
 	waitOrFail(t, started, &releaseOnce, release, "timed out waiting for server handler")
 	assertEventuallyOpenConnections(t, reader, 1, 0)
 	cancel()
-	releaseOnce.Do(func() { close(release) })
 	select {
 	case doErr := <-errCh:
 		require.ErrorIs(t, doErr, context.Canceled)
@@ -515,7 +514,7 @@ func TestTransportOpenConnectionsUnusedSuccessfulDial(t *testing.T) {
 			return d.DialContext(t.Context(), network, addr)
 		},
 	}
-	client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -606,7 +605,7 @@ func TestTransportOpenConnectionsHTTP2Multiplexing(t *testing.T) {
 	defer releaseOnce.Do(func() { close(release) })
 
 	base := ts.Client().Transport.(*http.Transport)
-	tr := NewTransport(base, WithMeterProvider(mp))
+	tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 	client := &http.Client{Transport: tr}
 
 	warmReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/warmup", http.NoBody)
@@ -683,7 +682,7 @@ func TestTransportOpenConnectionsHTTP2ContextReuse(t *testing.T) {
 	ts.StartTLS()
 	defer ts.Close()
 
-	client := &http.Client{Transport: NewTransport(ts.Client().Transport, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(ts.Client().Transport, WithConnectionTracking(), WithMeterProvider(mp))}
 
 	// First request completes and closes.
 	req1, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
@@ -726,6 +725,56 @@ func TestTransportOpenConnectionsHTTP2ContextReuse(t *testing.T) {
 	assertEventuallyOpenConnections(t, reader, 0, 0)
 }
 
+func TestTransportOpenConnectionsHTTP2CancelBeforeBodyAccess(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
+	for _, path := range []string{"/active", "/filtered"} {
+		t.Run(path[1:], func(t *testing.T) {
+			reader, mp := newOpenConnectionsMeterProvider()
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/warm" {
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				<-r.Context().Done()
+			}))
+			ts.EnableHTTP2 = true
+			ts.StartTLS()
+			defer ts.Close()
+			client := &http.Client{Transport: NewTransport(
+				ts.Client().Transport,
+				WithConnectionTracking(),
+				WithMeterProvider(mp),
+				WithFilter(func(r *http.Request) bool { return r.URL.Path != "/filtered" }),
+			)}
+			defer client.CloseIdleConnections()
+			warmReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/warm", http.NoBody)
+			require.NoError(t, err)
+			warm, err := client.Do(warmReq)
+			require.NoError(t, err)
+			require.NoError(t, warm.Body.Close())
+			assertEventuallyOpenConnections(t, reader, 0, 1)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+path, http.NoBody)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			require.Equal(t, 2, resp.ProtoMajor)
+			if path == "/filtered" {
+				assertEventuallyOpenConnections(t, reader, 0, 0)
+			} else {
+				assertEventuallyOpenConnections(t, reader, 1, 0)
+			}
+			cancel()
+			assertEventuallyOpenConnections(t, reader, 0, 1)
+		})
+	}
+}
+
 func TestTransportOpenConnectionsHTTP2TerminalReadErrorReleases(t *testing.T) {
 	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
 	reader, mp := newOpenConnectionsMeterProvider()
@@ -744,7 +793,7 @@ func TestTransportOpenConnectionsHTTP2TerminalReadErrorReleases(t *testing.T) {
 	ts.StartTLS()
 	defer ts.Close()
 
-	client := &http.Client{Transport: NewTransport(ts.Client().Transport, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(ts.Client().Transport, WithConnectionTracking(), WithMeterProvider(mp))}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
@@ -803,7 +852,7 @@ func TestTransportOpenConnectionsH2C(t *testing.T) {
 
 	cliProtos := &http.Protocols{}
 	cliProtos.SetUnencryptedHTTP2(true)
-	client := &http.Client{Transport: NewTransport(&http.Transport{Protocols: cliProtos}, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(&http.Transport{Protocols: cliProtos}, WithConnectionTracking(), WithMeterProvider(mp))}
 
 	warmReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/warmup", http.NoBody)
 	require.NoError(t, err)
@@ -869,7 +918,7 @@ func TestTransportOpenConnectionsZeroValuePreservesAutoHTTP2(t *testing.T) {
 
 	t.Run("fresh zero-value transport", func(t *testing.T) {
 		base := &http.Transport{}
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		cloned := tr.(*openConnectionsTransport).rt.(*http.Transport)
 		require.NotNil(t, cloned.TLSClientConfig)
 		cloned.TLSClientConfig.RootCAs = caPool
@@ -909,7 +958,7 @@ func TestTransportOpenConnectionsZeroValuePreservesAutoHTTP2(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, plainResp.Body.Close())
 
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		cloned := tr.(*openConnectionsTransport).rt.(*http.Transport)
 		require.NotNil(t, cloned.TLSClientConfig)
 		cloned.TLSClientConfig.RootCAs = caPool
@@ -948,7 +997,7 @@ func TestTransportOpenConnectionsZeroValuePreservesAutoHTTP2(t *testing.T) {
 			Protocols:       protos,
 			TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 		}
-		tr := NewTransport(base, WithMeterProvider(fallbackMP))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(fallbackMP))
 		_, exposesCloseIdle := tr.(interface{ CloseIdleConnections() })
 		assert.False(t, exposesCloseIdle, "fallback transport must not expose CloseIdleConnections")
 
@@ -968,7 +1017,7 @@ func TestTransportOpenConnectionsZeroValuePreservesAutoHTTP2(t *testing.T) {
 		base := &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: caPool},
 		}
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		cloned := tr.(*openConnectionsTransport).rt.(*http.Transport)
 		assert.False(t, cloned.ForceAttemptHTTP2)
 
@@ -1008,7 +1057,7 @@ func TestTransportOpenConnectionsTraceChainingAndCustomDialTLS(t *testing.T) {
 
 		tr := NewTransport(
 			base,
-			WithMeterProvider(mp),
+			WithConnectionTracking(), WithMeterProvider(mp),
 			WithClientTrace(func(context.Context) *httptrace.ClientTrace {
 				return &httptrace.ClientTrace{
 					GotConn: func(httptrace.GotConnInfo) { optionTraceCalled.Store(true) },
@@ -1057,7 +1106,7 @@ func TestTransportOpenConnectionsTraceChainingAndCustomDialTLS(t *testing.T) {
 				return tls.Client(raw, &tls.Config{ServerName: "127.0.0.1"}), nil
 			},
 		}
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 			TLSHandshakeDone: func(tls.ConnectionState, error) { handshakeDone.Add(1) },
 		})
@@ -1100,7 +1149,7 @@ func TestTransportOpenConnectionsTraceChainingAndCustomDialTLS(t *testing.T) {
 				},
 			},
 		}
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 		require.NoError(t, err)
 		resp, err := (&http.Client{Transport: tr}).Do(req)
@@ -1122,7 +1171,7 @@ func TestTransportOpenConnectionsRegisteredProtocol(t *testing.T) {
 			handlerHits.Add(1)
 			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
 		}))
-		tr := NewTransport(base, WithMeterProvider(mp))
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "example://service/path", http.NoBody)
 		require.NoError(t, err)
 		resp, err := (&http.Client{Transport: tr}).Do(req)
@@ -1135,7 +1184,7 @@ func TestTransportOpenConnectionsRegisteredProtocol(t *testing.T) {
 		assert.False(t, found)
 	})
 
-	t.Run("http and https registrations are not preserved across Clone", func(t *testing.T) {
+	t.Run("metric environment alone preserves http and https registrations", func(t *testing.T) {
 		var netHits atomic.Int64
 		httpTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			netHits.Add(1)
@@ -1185,16 +1234,16 @@ func TestTransportOpenConnectionsRegisteredProtocol(t *testing.T) {
 				assert.Equal(t, int64(0), netHits.Load())
 				require.NoError(t, ctrlResp.Body.Close())
 
-				// Go exposes no lookup for private RegisterProtocol maps across Clone.
+				// Enabling the metric globally must not bypass registered handlers.
 				tr := NewTransport(base, WithMeterProvider(mp))
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody)
 				require.NoError(t, err)
 				resp, err := (&http.Client{Transport: tr}).Do(req)
 				require.NoError(t, err)
-				assert.Equal(t, http.StatusOK, resp.StatusCode)
-				assert.Equal(t, int64(1), netHits.Load())
+				assert.Equal(t, http.StatusCreated, resp.StatusCode)
+				assert.Equal(t, int64(0), netHits.Load())
 				require.NoError(t, resp.Body.Close())
-				tr.(*openConnectionsTransport).CloseIdleConnections()
+				assert.IsType(t, &transport{}, tr)
 			})
 		}
 	})
@@ -1259,7 +1308,7 @@ func TestTransportOpenConnectionsSharedProxyRebind(t *testing.T) {
 	}()
 
 	base := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-	client := &http.Client{Transport: NewTransport(base, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))}
 
 	for _, target := range []string{"http://a.example:1234/", "http://b.example:5678/"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
@@ -1308,7 +1357,7 @@ func TestTransportOpenConnectionsChangedHostOverride(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))}
 	for _, host := range []string{"a.example:1111", "b.example:2222"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 		require.NoError(t, err)
@@ -1341,7 +1390,7 @@ func TestTransportOpenConnectionsFilteredTraffic(t *testing.T) {
 
 	tr := NewTransport(
 		&http.Transport{},
-		WithMeterProvider(mp),
+		WithConnectionTracking(), WithMeterProvider(mp),
 		WithFilter(func(r *http.Request) bool { return r.URL.Path != "/filtered" }),
 	)
 	client := &http.Client{Transport: tr}
@@ -1402,7 +1451,7 @@ func TestTransportOpenConnectionsNonHTTPTransport(t *testing.T) {
 			StatusCode: http.StatusOK,
 			Body:       http.NoBody,
 		}, nil
-	}), WithMeterProvider(mp))
+	}), WithConnectionTracking(), WithMeterProvider(mp))
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody)
 	require.NoError(t, err)
@@ -1422,7 +1471,7 @@ func TestTransportOpenConnectionsPreservesDisabledHTTP2(t *testing.T) {
 	base := &http.Transport{
 		TLSNextProto: make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 	}
-	tr := NewTransport(base, WithMeterProvider(mp))
+	tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 	wrapped := tr.(*openConnectionsTransport).rt.(*http.Transport)
 	assert.NotNil(t, wrapped.TLSNextProto)
 	assert.False(t, wrapped.ForceAttemptHTTP2)
@@ -1443,7 +1492,7 @@ func TestTransportOpenConnectionsConcurrentHTTP1(t *testing.T) {
 	}))
 	defer releaseOnce.Do(func() { close(release) })
 
-	tr := NewTransport(&http.Transport{MaxIdleConnsPerHost: numReqs}, WithMeterProvider(mp))
+	tr := NewTransport(&http.Transport{MaxIdleConnsPerHost: numReqs}, WithConnectionTracking(), WithMeterProvider(mp))
 	client := &http.Client{Transport: tr}
 
 	var wg sync.WaitGroup
@@ -1493,6 +1542,65 @@ func TestTrackedConnStateMachine(t *testing.T) {
 	}
 	snap := otelsemconv.OpenConnectionsSnapshot{Host: "example.com", Port: 80, HasPort: true, Scheme: "http"}
 	snapB := otelsemconv.OpenConnectionsSnapshot{Host: "other.example", Port: 8080, HasPort: true, Scheme: "http"}
+
+	t.Run("unpublishable HTTP/1 successor arrives before PutIdleConn", func(t *testing.T) {
+		tc, reader := newConn(t)
+		proto := connProtocol{version: "1.1"}
+		require.Equal(t, leaseActive, tc.onGotConn(snap, proto))
+		bad := snapB
+		bad.HasPort = false
+		assert.Equal(t, leaseFiltered, tc.onGotConn(bad, proto))
+		tc.onPutIdleConn(nil)
+		active, idle, _ := openConnectionCounts(t, reader)
+		assert.Zero(t, active)
+		assert.Zero(t, idle)
+		tc.onFilteredPutIdleConn(nil)
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+		require.NoError(t, tc.Close())
+	})
+
+	t.Run("continuous publication reuses space for consumed deltas", func(t *testing.T) {
+		const total = 1024
+		var tc *trackedConn
+		published := 0
+		mp := &barrierMeterProvider{
+			MeterProvider: sdkmetric.NewMeterProvider(),
+			beforeAdd: func(incr int64) {
+				published++
+				if published < total {
+					// Replace each consumed delta before the publisher can finish.
+					tc.mu.Lock()
+					tc.enqueueLocked(connMetricDelta{incr: -incr, opt: tc.activeOpt})
+					tc.mu.Unlock()
+				}
+			},
+		}
+		sc := otelsemconv.NewHTTPClient(mp.Meter("test"), otelsemconv.HTTPClientOptions{
+			RecordOpenConnections: true,
+		})
+		tc = newTrackedConn(&countingCloseConn{}, newOpenConnectionsTracker(sc, &http.Transport{}))
+		tc.pubQueue = make([]connMetricDelta, 0, 2)
+		initialCap := cap(tc.pubQueue)
+		tc.onGotConn(snap, connProtocol{version: "1.1"})
+		assert.Equal(t, total, published)
+		assert.Empty(t, tc.pubQueue)
+		assert.Equal(t, initialCap, cap(tc.pubQueue))
+		require.NoError(t, tc.Close())
+	})
+
+	t.Run("serial HTTP/1 transitions retain the delta buffer", func(t *testing.T) {
+		tc, _ := newConn(t)
+		proto := connProtocol{version: "1.1"}
+		tc.onGotConn(snap, proto)
+		tc.onPutIdleConn(nil)
+		require.GreaterOrEqual(t, cap(tc.pubQueue), 2)
+		first := &tc.pubQueue[:2][0]
+		tc.onGotConn(snap, proto)
+		tc.onPutIdleConn(nil)
+		require.GreaterOrEqual(t, cap(tc.pubQueue), 2)
+		assert.Same(t, first, &tc.pubQueue[:2][0])
+		require.NoError(t, tc.Close())
+	})
 
 	t.Run("close before GotConn emits nothing", func(t *testing.T) {
 		tc, reader := newConn(t)
@@ -1917,7 +2025,7 @@ func TestTransportOpenConnectionsProxyCalledOnce(t *testing.T) {
 		var rt http.RoundTripper = base
 		if instrument {
 			_, mp := newOpenConnectionsMeterProvider()
-			rt = NewTransport(base, WithMeterProvider(mp))
+			rt = NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp))
 		}
 		client := &http.Client{Transport: rt}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
@@ -1969,7 +2077,7 @@ func TestTransportOpenConnectionsFilteredFirstHTTP2Stream(t *testing.T) {
 	base := ts.Client().Transport.(*http.Transport).Clone()
 	tr := NewTransport(
 		base,
-		WithMeterProvider(mp),
+		WithConnectionTracking(), WithMeterProvider(mp),
 		WithFilter(func(r *http.Request) bool { return r.URL.Path != "/filtered" }),
 	)
 	client := &http.Client{Transport: tr}
@@ -2037,7 +2145,7 @@ func TestTransportOpenConnectionsNestedRequests(t *testing.T) {
 	}))
 	defer outerTS.Close()
 
-	innerClient := &http.Client{Transport: NewTransport(&http.Transport{}, WithMeterProvider(innerMP))}
+	innerClient := &http.Client{Transport: NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(innerMP))}
 
 	var innerOnce sync.Once
 	var innerErr error
@@ -2063,7 +2171,7 @@ func TestTransportOpenConnectionsNestedRequests(t *testing.T) {
 			return d.DialContext(ctx, network, addr)
 		},
 	}
-	outerClient := &http.Client{Transport: NewTransport(outerBase, WithMeterProvider(outerMP))}
+	outerClient := &http.Client{Transport: NewTransport(outerBase, WithConnectionTracking(), WithMeterProvider(outerMP))}
 
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { publicGotConn.Add(1) },
@@ -2109,7 +2217,7 @@ func TestTransportOpenConnectionsOpaqueTargetFailedTLS(t *testing.T) {
 	ts.StartTLS()
 	defer ts.Close()
 
-	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithMeterProvider(mp))}
+	client := &http.Client{Transport: NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp))}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL, http.NoBody)
 	require.NoError(t, err)
 	req.URL.Opaque = "http://target.example:8000/path"
@@ -2220,7 +2328,7 @@ func TestTransportOpenConnectionsNestedSameClientHooks(t *testing.T) {
 
 			client.Transport = NewTransport(
 				base,
-				WithMeterProvider(mp),
+				WithConnectionTracking(), WithMeterProvider(mp),
 				WithFilter(func(r *http.Request) bool { return r.URL.Scheme == "https" }),
 			)
 			defer client.CloseIdleConnections()
@@ -2306,7 +2414,7 @@ func TestTransportOpenConnectionsMixedHTTP2StreamOrder(t *testing.T) {
 				Timeout: 4 * time.Second,
 				Transport: NewTransport(
 					ts.Client().Transport,
-					WithMeterProvider(mp),
+					WithConnectionTracking(), WithMeterProvider(mp),
 					WithFilter(func(req *http.Request) bool { return req.URL.Path != "/filtered" }),
 				),
 			}

@@ -1029,7 +1029,7 @@ func TestHTTPClient_OpenConnectionsOptions(t *testing.T) {
 		},
 		{
 			name: "preserves explicit host override port zero",
-			url:  "http://127.0.0.1:8080/path",
+			url:  "http://localhost:8080/path",
 			host: "tenant.example:0",
 			wantBase: []attribute.KeyValue{
 				attribute.String("server.address", "tenant.example"),
