@@ -388,6 +388,26 @@ func TestTransportOpenConnectionsIdleTimeoutAndServerClose(t *testing.T) {
 }
 
 func TestTransportOpenConnectionsFailedDialAndTLS(t *testing.T) {
+	t.Run("filtered request preserves legacy dial error", func(t *testing.T) {
+		t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
+		reader, mp := newOpenConnectionsMeterProvider()
+		dialErr := errors.New("dial rejected")
+		base := &http.Transport{
+			Dial: func(string, string) (net.Conn, error) { return nil, dialErr }, //nolint:staticcheck // Exercise the legacy Dial fallback.
+		}
+		tr := NewTransport(base, WithConnectionTracking(), WithMeterProvider(mp),
+			WithFilter(func(*http.Request) bool { return false }))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody)
+		require.NoError(t, err)
+		resp, err := tr.RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		require.ErrorIs(t, err, dialErr)
+		_, _, found := openConnectionCounts(t, reader)
+		assert.False(t, found)
+	})
+
 	t.Run("failed dial records nothing", func(t *testing.T) {
 		t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
 		reader, mp := newOpenConnectionsMeterProvider()
@@ -1542,6 +1562,90 @@ func TestTrackedConnStateMachine(t *testing.T) {
 	}
 	snap := otelsemconv.OpenConnectionsSnapshot{Host: "example.com", Port: 80, HasPort: true, Scheme: "http"}
 	snapB := otelsemconv.OpenConnectionsSnapshot{Host: "other.example", Port: 8080, HasPort: true, Scheme: "http"}
+
+	assertHost := func(t *testing.T, reader *sdkmetric.ManualReader, host string) {
+		t.Helper()
+		for _, dp := range openConnectionDataPoints(t, reader) {
+			if dp.Value != 0 {
+				addr, _ := dp.Attributes.Value(semconv.ServerAddressKey)
+				assert.Equal(t, host, addr.AsString())
+			}
+		}
+	}
+
+	t.Run("HTTP/2 reuse restores idle under the new host only after the last stream ends", func(t *testing.T) {
+		tc, reader := newConn(t)
+		defer tc.Close()
+		h2 := connProtocol{version: "2", isHTTP2: true}
+		require.Equal(t, leaseActive, tc.onGotConn(snap, h2))
+		tc.onH2StreamDone()
+		bad := snapB
+		bad.HasPort = false
+		require.Equal(t, leaseFiltered, tc.onGotConn(bad, h2))
+		require.Equal(t, leaseFiltered, tc.onGotConn(bad, h2))
+		assertEventuallyOpenConnections(t, reader, 0, 0)
+
+		require.Equal(t, leaseActive, tc.onGotConn(snapB, h2))
+		assertEventuallyOpenConnections(t, reader, 1, 0)
+		tc.onH2StreamDone()
+		tc.onFilteredH2StreamDone()
+		assertEventuallyOpenConnections(t, reader, 0, 0)
+		tc.onFilteredH2StreamDone()
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+		assertHost(t, reader, snapB.Host)
+	})
+
+	t.Run("HTTP/1 retry leaves a handed-off socket active for its new owner", func(t *testing.T) {
+		tc, reader := newConn(t)
+		defer tc.Close()
+		first := newReqConnState(tc.tracker, snap, connProtocolHTTP1).clientTrace()
+		second := newReqConnState(tc.tracker, snapB, connProtocolHTTP1).clientTrace()
+		first.GotConn(httptrace.GotConnInfo{Conn: tc})
+		second.GotConn(httptrace.GotConnInfo{Conn: tc})
+		// The first request retries on an untracked socket after the handoff.
+		first.GotConn(httptrace.GotConnInfo{Conn: tc.NetConn()})
+		assertEventuallyOpenConnections(t, reader, 1, 0)
+		assertHost(t, reader, snapB.Host)
+		second.PutIdleConn(nil)
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+	})
+
+	t.Run("HTTP/1 rejected idle return does not restore a withdrawn socket", func(t *testing.T) {
+		tc, reader := newConn(t)
+		defer tc.Close()
+		proto := connProtocol{version: "1.1"}
+		bad := snap
+		bad.HasPort = false
+		tc.onDialEstablished(bad, proto)
+		require.Equal(t, leaseNone, tc.onGotConn(bad, proto))
+		_, _, found := openConnectionCounts(t, reader)
+		assert.False(t, found)
+		require.Equal(t, leaseActive, tc.onGotConn(snap, proto))
+		tc.onPutIdleConn(nil)
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+
+		trace := newReqConnState(tc.tracker, bad, connProtocolHTTP1).clientTrace()
+		trace.GotConn(httptrace.GotConnInfo{Conn: tc})
+		trace.PutIdleConn(errors.New("idle pool full"))
+		assertEventuallyOpenConnections(t, reader, 0, 0)
+	})
+
+	t.Run("filtered HTTP/2 retry releases the old stream and ignores late acquisition", func(t *testing.T) {
+		tc, reader := newConn(t)
+		defer tc.Close()
+		require.Equal(t, leaseActive, tc.onGotConn(snap, connProtocol{version: "2", isHTTP2: true}))
+		tc.onH2StreamDone()
+		state := newFilteredConnState(tc.tracker, connProtocolUnencryptedHTTP2)
+		trace := state.clientTrace()
+		trace.GotConn(httptrace.GotConnInfo{Conn: tc})
+		assertEventuallyOpenConnections(t, reader, 0, 0)
+		trace.GotConn(httptrace.GotConnInfo{Conn: tc.NetConn()})
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+		state.sealAcquire()
+		trace.GotConn(httptrace.GotConnInfo{Conn: tc})
+		assert.False(t, state.hasH2())
+		assertEventuallyOpenConnections(t, reader, 0, 1)
+	})
 
 	t.Run("unpublishable HTTP/1 successor arrives before PutIdleConn", func(t *testing.T) {
 		tc, reader := newConn(t)
