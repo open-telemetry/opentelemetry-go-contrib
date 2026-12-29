@@ -12,5 +12,5 @@ import (
 )
 
 func TestEC2Detector(t *testing.T) {
-	assert.NotNil(t, ec2Detector())
+	assert.NotNil(t, ec2Detector(nil))
 }

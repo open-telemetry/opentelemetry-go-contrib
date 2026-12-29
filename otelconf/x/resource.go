@@ -6,6 +6,8 @@ package x
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -14,16 +16,27 @@ import (
 	"go.opentelemetry.io/contrib/otelconf/internal/kv"
 )
 
-func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.Option {
+func resourceOpts(resourceDetectors []ExperimentalResourceDetector) ([]resource.Option, error) {
 	opts := []resource.Option{}
+	var errs []error
 	for _, d := range resourceDetectors {
+		ec2Tags, err := detectorPatterns("aws.ec2", "tags", d.AWSEC2)
+		errs = append(errs, err)
+		azureVMTags, err := detectorPatterns("azure.vm", "tags", d.AzureVM)
+		errs = append(errs, err)
+		gcpLabels, err := detectorPatterns("gcp", "labels", d.GCP)
+		errs = append(errs, err)
+
 		opts = append(opts, detectors.Options(detectors.Detector{
-			AWSEC2:    d.AWSEC2 != nil,
-			AWSECS:    d.AWSECS != nil,
-			AWSEKS:    d.AWSEKS != nil,
-			AWSLambda: d.AWSLambda != nil,
-			AzureVM:   d.AzureVM != nil,
-			GCP:       d.GCP != nil,
+			AWSEC2:      d.AWSEC2 != nil,
+			AWSEC2Tags:  ec2Tags,
+			AWSECS:      d.AWSECS != nil,
+			AWSEKS:      d.AWSEKS != nil,
+			AWSLambda:   d.AWSLambda != nil,
+			AzureVM:     d.AzureVM != nil,
+			AzureVMTags: azureVMTags,
+			GCP:         d.GCP != nil,
+			GCPLabels:   gcpLabels,
 		})...)
 
 		if d.Container != nil {
@@ -39,7 +52,42 @@ func resourceOpts(resourceDetectors []ExperimentalResourceDetector) []resource.O
 			opts = append(opts, resource.WithService())
 		}
 	}
-	return opts
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return opts, nil
+}
+
+// detectorPatterns compiles the regular expressions configured under option.
+// Other keys are ignored.
+func detectorPatterns(name, option string, cfg map[string]any) ([]*regexp.Regexp, error) {
+	var exprs []string
+	switch v := cfg[option].(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		exprs = v
+	case []any:
+		for _, item := range v {
+			expr, ok := item.(string)
+			if !ok {
+				return nil, newErrInvalid(fmt.Sprintf("%s: %s must be a list of regular expressions", name, option))
+			}
+			exprs = append(exprs, expr)
+		}
+	default:
+		return nil, newErrInvalid(fmt.Sprintf("%s: %s must be a list of regular expressions", name, option))
+	}
+
+	patterns := make([]*regexp.Regexp, 0, len(exprs))
+	for _, expr := range exprs {
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return nil, errors.Join(newErrInvalid(fmt.Sprintf("%s: invalid %s regular expression %q", name, option, expr)), err)
+		}
+		patterns = append(patterns, re)
+	}
+	return patterns, nil
 }
 
 type resourceBuilder func(context.Context, ...resource.Option) (*resource.Resource, error)
@@ -89,7 +137,10 @@ func newResourceWithBuilder(ctx context.Context, r *Resource, build resourceBuil
 func newDetectedResource(ctx context.Context, detection *ExperimentalResourceDetection, build resourceBuilder) (*resource.Resource, error) {
 	filter := newIncludeExcludeFilter(detection.Attributes)
 
-	opts := resourceOpts(detection.Detectors)
+	opts, err := resourceOpts(detection.Detectors)
+	if err != nil {
+		return nil, err
+	}
 	if len(opts) == 0 {
 		return resource.NewSchemaless(), nil
 	}

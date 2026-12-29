@@ -12,5 +12,5 @@ import (
 )
 
 func TestAzureVMDetector(t *testing.T) {
-	assert.Nil(t, azurevmDetector())
+	assert.Nil(t, azurevmDetector(nil))
 }

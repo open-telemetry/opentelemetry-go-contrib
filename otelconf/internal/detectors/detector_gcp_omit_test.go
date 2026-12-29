@@ -12,5 +12,5 @@ import (
 )
 
 func TestGCPDetector(t *testing.T) {
-	assert.Nil(t, gcpDetector())
+	assert.Nil(t, gcpDetector(nil))
 }

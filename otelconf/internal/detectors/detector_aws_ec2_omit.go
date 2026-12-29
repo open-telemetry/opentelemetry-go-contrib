@@ -6,9 +6,11 @@
 package detectors
 
 import (
+	"regexp"
+
 	"go.opentelemetry.io/otel/sdk/resource"
 )
 
-func ec2Detector() resource.Detector {
+func ec2Detector([]*regexp.Regexp) resource.Detector {
 	return nil
 }
