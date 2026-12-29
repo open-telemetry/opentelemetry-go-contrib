@@ -510,12 +510,9 @@ func appendAttr(data []attribute.KeyValue, attr slog.Attr, errp *error) []attrib
 		}
 	}
 
-	if attr.Key == "" {
-		// A LogValuer can resolve to a group or to nothing, so resolve before
-		// applying the empty-key rules below. Named LogValuer attributes are
-		// resolved in convert.
-		attr.Value = attr.Value.Resolve()
+	attr.Value = attr.Value.Resolve()
 
+	if attr.Key == "" {
 		if attr.Value.Kind() == slog.KindGroup {
 			// A Handler should inline the Attrs of a group with an empty key.
 			for _, a := range attr.Value.Group() {
@@ -529,6 +526,18 @@ func appendAttr(data []attribute.KeyValue, attr slog.Attr, errp *error) []attrib
 			return data
 		}
 	}
+
+	if attr.Value.Kind() == slog.KindGroup {
+		value := convert(attr.Value)
+		if len(value.AsMap()) == 0 {
+			return data
+		}
+		return append(data, attribute.KeyValue{
+			Key:   attribute.Key(attr.Key),
+			Value: value,
+		})
+	}
+
 	return append(data, attribute.KeyValue{
 		Key:   attribute.Key(attr.Key),
 		Value: convert(attr.Value),
