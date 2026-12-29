@@ -6,9 +6,12 @@ package otelaws
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	v2Middleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"go.opentelemetry.io/otel"
@@ -71,7 +74,7 @@ func (m otelMiddlewares) initializeMiddlewareAfter(stack *middleware.Stack) erro
 
 		out, metadata, err = next.HandleInitialize(ctx, in)
 		span.SetAttributes(m.buildAttributes(ctx, in, out)...)
-		if err != nil {
+		if err != nil && !isExpected3xxOutcome(err) {
 			span.SetAttributes(semconv.ErrorType(err))
 			span.SetStatus(codes.Error, err.Error())
 		}
@@ -79,6 +82,29 @@ func (m otelMiddlewares) initializeMiddlewareAfter(stack *middleware.Stack) erro
 		return out, metadata, err
 	}),
 		middleware.After)
+}
+
+func isExpected3xxOutcome(err error) bool {
+	var respErr *awshttp.ResponseError
+	if !errors.As(err, &respErr) || respErr == nil || respErr.ResponseError == nil || respErr.Response == nil {
+		return false
+	}
+
+	statusCode := respErr.HTTPStatusCode()
+	if statusCode < 300 || statusCode >= 400 {
+		return false
+	}
+
+	// Preserve transport, body-read, and deserialization errors on 3xx responses;
+	// only expected service outcomes (such as 304 Not Modified) implement smithy.APIError.
+	var deserErr *smithy.DeserializationError
+	var serErr *smithy.SerializationError
+	if errors.As(err, &deserErr) || errors.As(err, &serErr) {
+		return false
+	}
+
+	var apiErr smithy.APIError
+	return errors.As(respErr, &apiErr)
 }
 
 func (m otelMiddlewares) finalizeMiddlewareAfter(stack *middleware.Stack) error {
