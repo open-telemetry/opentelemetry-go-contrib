@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -19,6 +20,7 @@ import (
 const (
 	lambdaFunctionNameEnvVar    = "AWS_LAMBDA_FUNCTION_NAME"
 	awsRegionEnvVar             = "AWS_REGION"
+	awsExecutionEnvVar          = "AWS_EXECUTION_ENV"
 	lambdaFunctionVersionEnvVar = "AWS_LAMBDA_FUNCTION_VERSION"
 	lambdaLogGroupNameEnvVar    = "AWS_LAMBDA_LOG_GROUP_NAME"
 	lambdaLogStreamNameEnvVar   = "AWS_LAMBDA_LOG_STREAM_NAME"
@@ -85,6 +87,9 @@ func (d *ResourceDetector) Detect(context.Context) (*resource.Resource, error) {
 	}
 	if v, ok := os.LookupEnv(lambdaFunctionVersionEnvVar); ok {
 		attrs = append(attrs, semconv.FaaSVersion(v))
+	}
+	if name, ok := strings.CutPrefix(os.Getenv(awsExecutionEnvVar), "AWS_Lambda_"); ok && name != "" {
+		attrs = append(attrs, attribute.String("aws.lambda.runtime.name", name))
 	}
 	// The instance attribute corresponds to the log stream name for AWS lambda,
 	// see the FaaS resource specification for more details.

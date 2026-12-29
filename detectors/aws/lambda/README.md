@@ -47,10 +47,14 @@ Now your `TracerProvider` will have the following resource attributes and attach
 | `cloud.region` | us-east-1
 | `faas.name` | MyLambdaFunction
 | `faas.version` | $LATEST
+| `aws.lambda.runtime.name` | python3.12
 | `faas.instance` | 2021/06/28/[$LATEST]2f399eb14537447da05ab2a2e39309de
 | `faas.max_memory` | 134217728
 | `aws.log.group.names` | ["/aws/lambda/MyLambdaFunction"]
 | `aws.log.stream.names` | ["2021/06/28/[$LATEST]2f399eb14537447da05ab2a2e39309de"]
+
+`aws.lambda.runtime.name` is the runtime identifier after the `AWS_Lambda_` prefix in
+`AWS_EXECUTION_ENV`. The detector omits it when the prefix or identifier is missing.
 
 `faas.max_memory` is reported in bytes, as the semantic conventions require. The
 `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` environment variable reports MiB, so a 128 MiB function reports

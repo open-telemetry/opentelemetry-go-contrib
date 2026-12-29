@@ -16,12 +16,7 @@ import (
 
 // successfully return resource when process is running on Amazon Lambda environment.
 func TestDetectSuccess(t *testing.T) {
-	t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
-	t.Setenv(awsRegionEnvVar, "us-texas-1")
-	t.Setenv(lambdaFunctionVersionEnvVar, "$LATEST")
-	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
-	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
-	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	setLambdaEnv(t)
 
 	attributes := []attribute.KeyValue{
 		semconv.CloudProviderAWS,
@@ -29,6 +24,7 @@ func TestDetectSuccess(t *testing.T) {
 		semconv.FaaSName("testFunction"),
 		semconv.CloudRegion("us-texas-1"),
 		semconv.FaaSVersion("$LATEST"),
+		attribute.String("aws.lambda.runtime.name", "python3.12"),
 		semconv.FaaSInstance("2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc"),
 		semconv.AWSLogStreamNames("2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc"),
 		semconv.AWSLogGroupNames("/aws/lambda/testFunction"),
@@ -84,13 +80,21 @@ func TestDetectInvalidMemoryLimit(t *testing.T) {
 	}
 }
 
-func TestDetectWithAttributeFilter(t *testing.T) {
+func TestDetectInvalidExecutionEnv(t *testing.T) {
 	t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
-	t.Setenv(awsRegionEnvVar, "us-texas-1")
-	t.Setenv(lambdaFunctionVersionEnvVar, "$LATEST")
-	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
-	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
-	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	detector := NewResourceDetector()
+	for _, value := range []string{"", "AWS_Lambda_", "AWS_ECS_FARGATE"} {
+		t.Setenv(awsExecutionEnvVar, value)
+
+		res, err := detector.Detect(t.Context())
+		require.NoError(t, err)
+		assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
+		assert.False(t, res.Set().HasValue("aws.lambda.runtime.name"), "AWS_EXECUTION_ENV=%q", value)
+	}
+}
+
+func TestDetectWithAttributeFilter(t *testing.T) {
+	setLambdaEnv(t)
 
 	detector := NewResourceDetector(WithAttributeFilter(func(kv attribute.KeyValue) bool {
 		return kv.Key == semconv.FaaSNameKey
@@ -105,6 +109,7 @@ func TestDetectWithAttributeFilter(t *testing.T) {
 // returns a populated resource rather than an empty one.
 func setLambdaEnv(t *testing.T) {
 	t.Helper()
+	t.Setenv(awsExecutionEnvVar, "AWS_Lambda_python3.12")
 	t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
 	t.Setenv(awsRegionEnvVar, "us-texas-1")
 	t.Setenv(lambdaFunctionVersionEnvVar, "$LATEST")
