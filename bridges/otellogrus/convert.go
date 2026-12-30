@@ -19,7 +19,55 @@ import (
 const (
 	maxConvertDepth  = 100
 	maxDepthExceeded = "<max-depth-exceeded>"
+	maxCycleDetected = "<cycle-detected>"
 )
+
+type convertStatus uint8
+
+const (
+	convertOK convertStatus = iota
+	convertDepthExceeded
+	convertCycleDetected
+)
+
+func (s convertStatus) marker() attribute.Value {
+	switch s {
+	case convertCycleDetected:
+		return attribute.StringValue(maxCycleDetected)
+	case convertDepthExceeded:
+		return attribute.StringValue(maxDepthExceeded)
+	default:
+		return attribute.Value{}
+	}
+}
+
+type visitKind uint8
+
+const (
+	visitMap visitKind = iota + 1
+	visitSlice
+	visitPointer
+)
+
+// visit identifies a map, slice, or pointer on the active conversion path.
+// For slices, length distinguishes different views of the same backing array
+// that start at the same pointer.
+type visit struct {
+	parent *visit
+	typ    reflect.Type
+	ptr    uintptr
+	length int
+	kind   visitKind
+}
+
+func (v *visit) contains(kind visitKind, typ reflect.Type, ptr uintptr, length int) bool {
+	for ; v != nil; v = v.parent {
+		if v.kind == kind && v.typ == typ && v.ptr == ptr && v.length == length {
+			return true
+		}
+	}
+	return false
+}
 
 // convertValue converts various types to attribute.Value.
 func convertValue(v any) attribute.Value {
@@ -92,16 +140,24 @@ func convertValue(v any) attribute.Value {
 	case reflect.Struct:
 		return attribute.StringValue(fmt.Sprintf("%+v", v))
 	case reflect.Slice, reflect.Array:
+		var visited *visit
+		if t.Kind() == reflect.Slice && val.Len() > 0 {
+			visited = &visit{kind: visitSlice, typ: t, ptr: val.Pointer(), length: val.Len()}
+		}
 		items := make([]attribute.Value, 0, val.Len())
 		for i := range val.Len() {
-			item, ok := convertValueDepth(val.Index(i), maxConvertDepth-1)
-			if !ok {
-				return attribute.StringValue(maxDepthExceeded)
+			item, status := convertValueDepth(val.Index(i), maxConvertDepth-1, visited)
+			if status != convertOK {
+				return status.marker()
 			}
 			items = append(items, item)
 		}
 		return attribute.SliceValue(items...)
 	case reflect.Map:
+		var visited *visit
+		if val.Len() > 0 {
+			visited = &visit{kind: visitMap, typ: t, ptr: val.Pointer()}
+		}
 		kvs := make([]attribute.KeyValue, 0, val.Len())
 		for _, k := range val.MapKeys() {
 			var key string
@@ -111,9 +167,9 @@ func convertValue(v any) attribute.Value {
 			default:
 				key = fmt.Sprintf("%+v", k.Interface())
 			}
-			value, ok := convertValueDepth(val.MapIndex(k), maxConvertDepth-1)
-			if !ok {
-				return attribute.StringValue(maxDepthExceeded)
+			value, status := convertValueDepth(val.MapIndex(k), maxConvertDepth-1, visited)
+			if status != convertOK {
+				return status.marker()
 			}
 			kvs = append(kvs, attribute.KeyValue{
 				Key:   attribute.Key(key),
@@ -125,9 +181,10 @@ func convertValue(v any) attribute.Value {
 		if val.IsNil() {
 			return attribute.Value{}
 		}
-		value, ok := convertValueDepth(val.Elem(), maxConvertDepth-1)
-		if !ok {
-			return attribute.StringValue(maxDepthExceeded)
+		visited := &visit{kind: visitPointer, typ: t, ptr: val.Pointer()}
+		value, status := convertValueDepth(val.Elem(), maxConvertDepth-1, visited)
+		if status != convertOK {
+			return status.marker()
 		}
 		return value
 	}
@@ -141,12 +198,13 @@ func convertValue(v any) attribute.Value {
 }
 
 // convertValueDepth converts descendants while bounding converter-owned
-// recursion. Its conversion cases intentionally mirror convertValue: splitting
-// the common cases into another helper adds overhead when it is not inlined.
-func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool) {
+// recursion and detecting cycles. Its conversion cases intentionally mirror
+// convertValue: splitting the common cases into another helper adds overhead
+// when it is not inlined.
+func convertValueDepth(val reflect.Value, remaining int, visited *visit) (attribute.Value, convertStatus) {
 	if val.Kind() == reflect.Interface {
 		if val.IsNil() {
-			return attribute.Value{}, true
+			return attribute.Value{}, convertOK
 		}
 		val = val.Elem()
 	}
@@ -155,85 +213,99 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 	v := val.Interface()
 	switch val := v.(type) {
 	case bool:
-		return attribute.BoolValue(val), true
+		return attribute.BoolValue(val), convertOK
 	case string:
-		return attribute.StringValue(val), true
+		return attribute.StringValue(val), convertOK
 	case int:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case int8:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case int16:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case int32:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case int64:
-		return attribute.Int64Value(val), true
+		return attribute.Int64Value(val), convertOK
 	case uint:
-		return convertUintValue(uint64(val)), true
+		return convertUintValue(uint64(val)), convertOK
 	case uint8:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case uint16:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case uint32:
-		return attribute.Int64Value(int64(val)), true
+		return attribute.Int64Value(int64(val)), convertOK
 	case uint64:
-		return convertUintValue(val), true
+		return convertUintValue(val), convertOK
 	case uintptr:
-		return convertUintValue(uint64(val)), true
+		return convertUintValue(uint64(val)), convertOK
 	case float32:
-		return attribute.Float64Value(float64(val)), true
+		return attribute.Float64Value(float64(val)), convertOK
 	case float64:
-		return attribute.Float64Value(val), true
+		return attribute.Float64Value(val), convertOK
 	case time.Duration:
-		return attribute.Int64Value(val.Nanoseconds()), true
+		return attribute.Int64Value(val.Nanoseconds()), convertOK
 	case complex64:
 		r := attribute.Float64("r", real(complex128(val)))
 		i := attribute.Float64("i", imag(complex128(val)))
-		return attribute.MapValue(r, i), true
+		return attribute.MapValue(r, i), convertOK
 	case complex128:
 		r := attribute.Float64("r", real(val))
 		i := attribute.Float64("i", imag(val))
-		return attribute.MapValue(r, i), true
+		return attribute.MapValue(r, i), convertOK
 	case time.Time:
-		return attribute.Int64Value(val.UnixNano()), true
+		return attribute.Int64Value(val.UnixNano()), convertOK
 	case []byte:
-		return attribute.ByteSliceValue(val), true
+		return attribute.ByteSliceValue(val), convertOK
 	case error:
 		if rv.Kind() == reflect.Pointer && rv.IsNil() {
-			return attribute.Value{}, true
+			return attribute.Value{}, convertOK
 		}
-		return attribute.StringValue(val.Error()), true
+		return attribute.StringValue(val.Error()), convertOK
 	case attribute.Value:
-		return val, true
+		return val, convertOK
 	}
 
 	t := val.Type()
 	switch t.Kind() {
 	case reflect.Struct:
-		return attribute.StringValue(fmt.Sprintf("%+v", v)), true
+		return attribute.StringValue(fmt.Sprintf("%+v", v)), convertOK
 	case reflect.Slice, reflect.Array:
 		if val.Len() == 0 {
-			return attribute.SliceValue(), true
+			return attribute.SliceValue(), convertOK
 		}
 		if remaining == 0 {
-			return attribute.Value{}, false
+			return attribute.Value{}, convertDepthExceeded
+		}
+		path := visited
+		if t.Kind() == reflect.Slice {
+			ptr := val.Pointer()
+			length := val.Len()
+			if visited.contains(visitSlice, t, ptr, length) {
+				return attribute.Value{}, convertCycleDetected
+			}
+			path = &visit{parent: visited, kind: visitSlice, typ: t, ptr: ptr, length: length}
 		}
 		items := make([]attribute.Value, 0, val.Len())
 		for i := range val.Len() {
-			item, ok := convertValueDepth(val.Index(i), remaining-1)
-			if !ok {
-				return attribute.Value{}, false
+			item, status := convertValueDepth(val.Index(i), remaining-1, path)
+			if status != convertOK {
+				return attribute.Value{}, status
 			}
 			items = append(items, item)
 		}
-		return attribute.SliceValue(items...), true
+		return attribute.SliceValue(items...), convertOK
 	case reflect.Map:
 		if val.Len() == 0 {
-			return attribute.MapValue(), true
+			return attribute.MapValue(), convertOK
 		}
 		if remaining == 0 {
-			return attribute.Value{}, false
+			return attribute.Value{}, convertDepthExceeded
 		}
+		ptr := val.Pointer()
+		if visited.contains(visitMap, t, ptr, 0) {
+			return attribute.Value{}, convertCycleDetected
+		}
+		path := &visit{parent: visited, kind: visitMap, typ: t, ptr: ptr}
 		kvs := make([]attribute.KeyValue, 0, val.Len())
 		for _, k := range val.MapKeys() {
 			var key string
@@ -243,24 +315,29 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 			default:
 				key = fmt.Sprintf("%+v", k.Interface())
 			}
-			value, ok := convertValueDepth(val.MapIndex(k), remaining-1)
-			if !ok {
-				return attribute.Value{}, false
+			value, status := convertValueDepth(val.MapIndex(k), remaining-1, path)
+			if status != convertOK {
+				return attribute.Value{}, status
 			}
 			kvs = append(kvs, attribute.KeyValue{
 				Key:   attribute.Key(key),
 				Value: value,
 			})
 		}
-		return attribute.MapValue(kvs...), true
+		return attribute.MapValue(kvs...), convertOK
 	case reflect.Pointer:
 		if val.IsNil() {
-			return attribute.Value{}, true
+			return attribute.Value{}, convertOK
 		}
 		if remaining == 0 {
-			return attribute.Value{}, false
+			return attribute.Value{}, convertDepthExceeded
 		}
-		return convertValueDepth(val.Elem(), remaining-1)
+		ptr := val.Pointer()
+		if visited.contains(visitPointer, t, ptr, 0) {
+			return attribute.Value{}, convertCycleDetected
+		}
+		path := &visit{parent: visited, kind: visitPointer, typ: t, ptr: ptr}
+		return convertValueDepth(val.Elem(), remaining-1, path)
 	}
 
 	// Try to handle this as gracefully as possible.
@@ -268,7 +345,7 @@ func convertValueDepth(val reflect.Value, remaining int) (attribute.Value, bool)
 	// Don't panic here. it is preferable to have user's open issue
 	// asking why their attributes have a "unhandled: " prefix than
 	// say that their code is panicking.
-	return attribute.StringValue(fmt.Sprintf("unhandled: (%s) %+v", t, v)), true
+	return attribute.StringValue(fmt.Sprintf("unhandled: (%s) %+v", t, v)), convertOK
 }
 
 // convertUintValue converts a uint64 to an attribute.Value.

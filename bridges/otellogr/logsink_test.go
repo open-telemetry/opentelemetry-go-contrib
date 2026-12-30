@@ -304,8 +304,37 @@ func TestLogSink(t *testing.T) {
 						Severity: log.SeverityInfo,
 						Attributes: []attribute.KeyValue{
 							attribute.String("before", "value"),
-							attribute.String("recursive", "<max-depth-exceeded>"),
+							attribute.String("recursive", "<cycle-detected>"),
 							attribute.Int64("after", 42),
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "info_with_shared_acyclic_attr",
+			f: func(l *logr.Logger) {
+				shared := map[string]any{"value": 1}
+				l.Info(
+					"msg",
+					"first", shared,
+					"second", shared,
+				)
+			},
+			want: logtest.Recording{
+				logtest.Scope{Name: name}: {
+					{
+						Body:     attribute.StringValue("msg"),
+						Severity: log.SeverityInfo,
+						Attributes: []attribute.KeyValue{
+							attribute.Map(
+								"first",
+								attribute.Int64("value", 1),
+							),
+							attribute.Map(
+								"second",
+								attribute.Int64("value", 1),
+							),
 						},
 					},
 				},
@@ -452,6 +481,75 @@ func TestLogSinkContext(t *testing.T) {
 					}
 				}),
 			)
+		})
+	}
+}
+
+func TestLogSinkCyclicValueAllEntryPoints(t *testing.T) {
+	const name = "name"
+	errTest := errors.New("test")
+	cyclic := map[string]any{}
+	cyclic["self"] = cyclic
+	wantAttrs := []attribute.KeyValue{
+		attribute.String("cyclic", "<cycle-detected>"),
+		attribute.Int64("after", 42),
+	}
+
+	for _, tt := range []struct {
+		name string
+		log  func(*logr.Logger)
+		want logtest.Recording
+	}{
+		{
+			name: "Info",
+			log: func(l *logr.Logger) {
+				l.Info("msg", "cyclic", cyclic, "after", 42)
+			},
+			want: logtest.Recording{
+				logtest.Scope{Name: name}: {{
+					Body:       attribute.StringValue("msg"),
+					Severity:   log.SeverityInfo,
+					Attributes: wantAttrs,
+				}},
+			},
+		},
+		{
+			name: "Error",
+			log: func(l *logr.Logger) {
+				l.Error(errTest, "msg", "cyclic", cyclic, "after", 42)
+			},
+			want: logtest.Recording{
+				logtest.Scope{Name: name}: {{
+					Body:       attribute.StringValue("msg"),
+					Error:      errTest,
+					Severity:   log.SeverityError,
+					Attributes: wantAttrs,
+				}},
+			},
+		},
+		{
+			name: "WithValues",
+			log: func(l *logr.Logger) {
+				l.WithValues("cyclic", cyclic, "after", 42).Info("msg")
+			},
+			want: logtest.Recording{
+				logtest.Scope{Name: name}: {{
+					Body:       attribute.StringValue("msg"),
+					Severity:   log.SeverityInfo,
+					Attributes: wantAttrs,
+				}},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := logtest.NewRecorder()
+			l := logr.New(NewLogSink(name, WithLoggerProvider(rec)))
+			tt.log(&l)
+
+			logtest.AssertEqual(t, tt.want, rec.Result(), logtest.Transform(func(r logtest.Record) logtest.Record {
+				r.Context = nil // Ignore context for comparison.
+				return r
+			}))
 		})
 	}
 }

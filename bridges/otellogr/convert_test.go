@@ -386,7 +386,7 @@ func TestConvertValueRecursiveValues(t *testing.T) {
 		{name: "branching slice cycle", value: branchingSlice},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, attribute.StringValue(maxDepthExceeded), convertValue(tt.value))
+			assert.Equal(t, attribute.StringValue(maxCycleDetected), convertValue(tt.value))
 		})
 	}
 }
@@ -448,8 +448,8 @@ func TestConvertValueFailsFast(t *testing.T) {
 	value[0] = value
 	value[1] = observedError{calls: &calls}
 
-	assert.Equal(t, attribute.StringValue(maxDepthExceeded), convertValue(value))
-	assert.Zero(t, calls, "conversion continued after the depth limit")
+	assert.Equal(t, attribute.StringValue(maxCycleDetected), convertValue(value))
+	assert.Zero(t, calls, "conversion continued after the cycle was detected")
 }
 
 func TestConvertValueSharedAcyclicValues(t *testing.T) {
@@ -461,6 +461,23 @@ func TestConvertValueSharedAcyclicValues(t *testing.T) {
 	wantSlice := attribute.SliceValue(attribute.StringValue("two"))
 	want := attribute.SliceValue(wantMap, wantMap, wantSlice, wantSlice)
 	assert.Equal(t, want, convertValue(value))
+}
+
+func TestConvertValueSlicePrefix(t *testing.T) {
+	s := []any{1, nil}
+	s[1] = s[:1]
+
+	want := attribute.SliceValue(
+		attribute.Int64Value(1),
+		attribute.SliceValue(attribute.Int64Value(1)),
+	)
+	assert.Equal(t, want, convertValue(s), "root conversion")
+	assert.Equal(
+		t,
+		attribute.MapValue(attribute.KeyValue{Key: "s", Value: want}),
+		convertValue(map[string]any{"s": s}),
+		"nested conversion",
+	)
 }
 
 func wrapSlices(depth int, leaf any) any {
