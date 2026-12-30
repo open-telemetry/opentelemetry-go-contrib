@@ -20,10 +20,12 @@ const (
 	lambdaFunctionNameEnvVar    = "AWS_LAMBDA_FUNCTION_NAME"
 	awsRegionEnvVar             = "AWS_REGION"
 	lambdaFunctionVersionEnvVar = "AWS_LAMBDA_FUNCTION_VERSION"
-	lambdaLogGroupNameEnvVar    = "AWS_LAMBDA_LOG_GROUP_NAME"
-	lambdaLogStreamNameEnvVar   = "AWS_LAMBDA_LOG_STREAM_NAME"
-	lambdaMemoryLimitEnvVar     = "AWS_LAMBDA_FUNCTION_MEMORY_SIZE"
-	miB                         = 1 << 20
+	lambdaLogGroupNameEnvVar       = "AWS_LAMBDA_LOG_GROUP_NAME"
+	lambdaLogStreamNameEnvVar      = "AWS_LAMBDA_LOG_STREAM_NAME"
+	lambdaMemoryLimitEnvVar        = "AWS_LAMBDA_FUNCTION_MEMORY_SIZE"
+	lambdaInitializationTypeEnvVar = "AWS_LAMBDA_INITIALIZATION_TYPE"
+	lambdaInitializationTypeKey    = attribute.Key("aws.lambda.instance.initialization_type")
+	miB                            = 1 << 20
 )
 
 var empty = resource.Empty()
@@ -97,6 +99,9 @@ func (d *ResourceDetector) Detect(context.Context) (*resource.Resource, error) {
 	// faas.max_memory is measured in bytes, the environment variable reports MiB.
 	if maxMemory, err := strconv.Atoi(os.Getenv(lambdaMemoryLimitEnvVar)); err == nil {
 		attrs = append(attrs, semconv.FaaSMaxMemory(maxMemory*miB))
+	}
+	if v, ok := os.LookupEnv(lambdaInitializationTypeEnvVar); ok {
+		attrs = append(attrs, lambdaInitializationTypeKey.String(v))
 	}
 
 	if d.cfg.filter != nil {
