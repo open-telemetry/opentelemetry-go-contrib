@@ -50,16 +50,19 @@ const (
 )
 
 // visit identifies a map, slice, or pointer on the active conversion path.
+// For slices, length distinguishes different views of the same backing array
+// that start at the same pointer.
 type visit struct {
 	parent *visit
 	typ    reflect.Type
 	ptr    uintptr
+	length int
 	kind   visitKind
 }
 
-func (v *visit) contains(kind visitKind, typ reflect.Type, ptr uintptr) bool {
+func (v *visit) contains(kind visitKind, typ reflect.Type, ptr uintptr, length int) bool {
 	for ; v != nil; v = v.parent {
-		if v.kind == kind && v.typ == typ && v.ptr == ptr {
+		if v.kind == kind && v.typ == typ && v.ptr == ptr && v.length == length {
 			return true
 		}
 	}
@@ -139,7 +142,7 @@ func convertValue(v any) attribute.Value {
 	case reflect.Slice, reflect.Array:
 		var visited *visit
 		if t.Kind() == reflect.Slice && val.Len() > 0 {
-			visited = &visit{kind: visitSlice, typ: t, ptr: val.Pointer()}
+			visited = &visit{kind: visitSlice, typ: t, ptr: val.Pointer(), length: val.Len()}
 		}
 		items := make([]attribute.Value, 0, val.Len())
 		for i := range val.Len() {
@@ -276,10 +279,11 @@ func convertValueDepth(val reflect.Value, remaining int, visited *visit) (attrib
 		path := visited
 		if t.Kind() == reflect.Slice {
 			ptr := val.Pointer()
-			if visited.contains(visitSlice, t, ptr) {
+			length := val.Len()
+			if visited.contains(visitSlice, t, ptr, length) {
 				return attribute.Value{}, convertCycleDetected
 			}
-			path = &visit{parent: visited, kind: visitSlice, typ: t, ptr: ptr}
+			path = &visit{parent: visited, kind: visitSlice, typ: t, ptr: ptr, length: length}
 		}
 		items := make([]attribute.Value, 0, val.Len())
 		for i := range val.Len() {
@@ -298,7 +302,7 @@ func convertValueDepth(val reflect.Value, remaining int, visited *visit) (attrib
 			return attribute.Value{}, convertDepthExceeded
 		}
 		ptr := val.Pointer()
-		if visited.contains(visitMap, t, ptr) {
+		if visited.contains(visitMap, t, ptr, 0) {
 			return attribute.Value{}, convertCycleDetected
 		}
 		path := &visit{parent: visited, kind: visitMap, typ: t, ptr: ptr}
@@ -329,7 +333,7 @@ func convertValueDepth(val reflect.Value, remaining int, visited *visit) (attrib
 			return attribute.Value{}, convertDepthExceeded
 		}
 		ptr := val.Pointer()
-		if visited.contains(visitPointer, t, ptr) {
+		if visited.contains(visitPointer, t, ptr, 0) {
 			return attribute.Value{}, convertCycleDetected
 		}
 		path := &visit{parent: visited, kind: visitPointer, typ: t, ptr: ptr}

@@ -463,6 +463,23 @@ func TestConvertValueSharedAcyclicValues(t *testing.T) {
 	assert.Equal(t, want, convertValue(value))
 }
 
+func TestConvertValueSlicePrefix(t *testing.T) {
+	s := []any{1, nil}
+	s[1] = s[:1]
+
+	want := attribute.SliceValue(
+		attribute.Int64Value(1),
+		attribute.SliceValue(attribute.Int64Value(1)),
+	)
+	assert.Equal(t, want, convertValue(s), "root conversion")
+	assert.Equal(
+		t,
+		attribute.MapValue(attribute.KeyValue{Key: "s", Value: want}),
+		convertValue(map[string]any{"s": s}),
+		"nested conversion",
+	)
+}
+
 func wrapSlices(depth int, leaf any) any {
 	value := reflect.ValueOf(leaf)
 	for range depth {

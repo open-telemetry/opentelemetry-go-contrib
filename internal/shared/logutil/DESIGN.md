@@ -12,7 +12,11 @@ acyclic input.
 The converter records the identity of each non-empty map, slice, and non-nil
 pointer on the active conversion path. The identity combines the kind, the
 reflect type, and the reflect pointer of the value (the backing-array pointer
-for a slice). A container already present on the active path is a cycle.
+for a slice). For slices, the identity also includes the slice length. Slice
+views that share a backing array and start at the same pointer but have
+different lengths are distinct values; for example, a slice can contain a
+shorter prefix of itself without forming a cycle. A container already present
+on the active path is a cycle.
 Interface wrappers do not need identities because an interface cannot form a
 cycle without one of those three kinds.
 
