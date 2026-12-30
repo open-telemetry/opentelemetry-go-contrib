@@ -166,7 +166,7 @@ func TestReceiveSpanLifecycle(t *testing.T) {
 	}{
 		{name: "HTTP1 drained", want: 1},
 		{name: "HTTP1 closed unread", closeEarly: true},
-		{name: "HTTP1 no keep-alives", noReuse: true},
+		{name: "HTTP1 no keep-alive", noReuse: true},
 		{name: "HTTP2 drained", http2: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
