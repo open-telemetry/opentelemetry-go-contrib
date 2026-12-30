@@ -22,6 +22,7 @@ func TestDetectSuccess(t *testing.T) {
 	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
 	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
 	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	t.Setenv(lambdaInitializationTypeEnvVar, "on-demand")
 
 	attributes := []attribute.KeyValue{
 		semconv.CloudProviderAWS,
@@ -33,6 +34,7 @@ func TestDetectSuccess(t *testing.T) {
 		semconv.AWSLogStreamNames("2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc"),
 		semconv.AWSLogGroupNames("/aws/lambda/testFunction"),
 		semconv.FaaSMaxMemory(128 * miB),
+		lambdaInitializationTypeKey.String("on-demand"),
 	}
 	expectedResource := resource.NewWithAttributes(semconv.SchemaURL, attributes...)
 	detector := NewResourceDetector()
@@ -91,6 +93,7 @@ func TestDetectWithAttributeFilter(t *testing.T) {
 	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
 	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
 	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	t.Setenv(lambdaInitializationTypeEnvVar, "on-demand")
 
 	detector := NewResourceDetector(WithAttributeFilter(func(kv attribute.KeyValue) bool {
 		return kv.Key == semconv.FaaSNameKey
@@ -99,6 +102,19 @@ func TestDetectWithAttributeFilter(t *testing.T) {
 
 	assert.NoError(t, err, "Detector unexpectedly returned error")
 	assert.Equal(t, []attribute.KeyValue{semconv.FaaSName("testFunction")}, res.Attributes())
+}
+
+func TestDetectFilterExcludesInitializationType(t *testing.T) {
+	setLambdaEnv(t)
+
+	detector := NewResourceDetector(WithAttributeFilter(func(kv attribute.KeyValue) bool {
+		return kv.Key != lambdaInitializationTypeKey
+	}))
+	res, err := detector.Detect(t.Context())
+
+	require.NoError(t, err)
+	assert.NotContains(t, res.Attributes(), lambdaInitializationTypeKey.String("on-demand"))
+	assert.Contains(t, res.Attributes(), semconv.FaaSName("testFunction"))
 }
 
 // setLambdaEnv puts the process in a Lambda-like environment so the detector
@@ -111,6 +127,23 @@ func setLambdaEnv(t *testing.T) {
 	t.Setenv(lambdaLogGroupNameEnvVar, "/aws/lambda/testFunction")
 	t.Setenv(lambdaLogStreamNameEnvVar, "2023/01/01/[$LATEST]5d1edb9e525d486696cf01a3503487bc")
 	t.Setenv(lambdaMemoryLimitEnvVar, "128")
+	t.Setenv(lambdaInitializationTypeEnvVar, "on-demand")
+}
+
+func TestDetectInitializationTypes(t *testing.T) {
+	for _, initType := range []string{"on-demand", "provisioned-concurrency", "snap-start"} {
+		t.Run(initType, func(t *testing.T) {
+			os.Clearenv()
+			t.Setenv(lambdaFunctionNameEnvVar, "testFunction")
+			t.Setenv(lambdaInitializationTypeEnvVar, initType)
+
+			detector := NewResourceDetector()
+			res, err := detector.Detect(t.Context())
+
+			require.NoError(t, err)
+			assert.Contains(t, res.Attributes(), lambdaInitializationTypeKey.String(initType))
+		})
+	}
 }
 
 // TestComposition_MergeWithDefault guards against schema URL drift between this
