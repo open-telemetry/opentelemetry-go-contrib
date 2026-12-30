@@ -386,7 +386,7 @@ func TestConvertValueRecursiveValues(t *testing.T) {
 		{name: "branching slice cycle", value: branchingSlice},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, attribute.StringValue(maxDepthExceeded), convertValue(tt.value))
+			assert.Equal(t, attribute.StringValue(maxCycleDetected), convertValue(tt.value))
 		})
 	}
 }
@@ -448,8 +448,8 @@ func TestConvertValueFailsFast(t *testing.T) {
 	value[0] = value
 	value[1] = observedError{calls: &calls}
 
-	assert.Equal(t, attribute.StringValue(maxDepthExceeded), convertValue(value))
-	assert.Zero(t, calls, "conversion continued after the depth limit")
+	assert.Equal(t, attribute.StringValue(maxCycleDetected), convertValue(value))
+	assert.Zero(t, calls, "conversion continued after the cycle was detected")
 }
 
 func TestConvertValueSharedAcyclicValues(t *testing.T) {

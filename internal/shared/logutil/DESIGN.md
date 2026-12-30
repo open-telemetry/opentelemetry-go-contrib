@@ -3,9 +3,29 @@
 The logging bridges use `convertValue` to translate arbitrary Go values into
 OpenTelemetry values. Converter-owned reflection over recursive maps, slices,
 arrays, and pointers must not exhaust the goroutine stack, and the exact-value
-fast path must remain cheap. The shared implementation therefore uses a small
-fail-fast depth bound rather than trying to model an arbitrary Go object
-graph.
+fast path must remain cheap. The shared implementation therefore combines
+path-local cycle detection with a small fail-fast depth bound for deeply nested
+acyclic input.
+
+## Cycle detection
+
+The converter records the identity of each non-empty map, slice, and non-nil
+pointer on the active conversion path. The identity combines the kind, the
+reflect type, and the reflect pointer of the value (the backing-array pointer
+for a slice). A container already present on the active path is a cycle.
+Interface wrappers do not need identities because an interface cannot form a
+cycle without one of those three kinds.
+
+Path identities are stored in a linked list of records owned by the current
+call frame. A record is added only while descending into a container and is
+discarded as the call returns, so the state is path-local and no heap visit
+table or map is allocated. Two siblings that point at the same map, slice, or
+pointer are both converted on first use because neither is an ancestor of the
+other; only a value revisited while still being converted is a cycle.
+
+Once a cycle is detected, conversion of the offending field fails as a whole
+and returns `"<cycle-detected>"`. This stops direct, mutual, mixed, and
+branching cycles without replacing shared acyclic values with a marker.
 
 ## Depth contract
 
@@ -26,28 +46,30 @@ charged according to the rules above.
 
 At most 100 counted values may be active. If descending into another counted
 value would make the depth 101, conversion fails. A terminal scalar, nil, or
-empty collection is still converted when reached at the boundary.
+empty collection is still converted when reached at the boundary. The depth
+bound remains a backstop for acyclic input nested beyond 100 levels and for any
+cycle that reaches the boundary before its repeated identity is observed.
 
 Failure applies to the value of the offending log field as a whole. The
-converter immediately unwinds and returns the string value
-`"<max-depth-exceeded>"`; it does not retain a partially converted map or
-array. No remaining siblings are recursively visited after failure, which
-prevents a branching cycle from expanding every branch to the bound. A wide
-container can still allocate output capacity based on its length before a
-failing child is reached.
+converter immediately unwinds and returns `"<max-depth-exceeded>"` for the
+depth bound or `"<cycle-detected>"` for cycle detection; it does not retain a
+partially converted map or array. No remaining siblings are recursively visited
+after failure, which prevents a branching cycle from expanding every branch to
+the bound. A wide container can still allocate output capacity based on its
+length before a failing child is reached.
 
 ## Fast-path invariant
 
 Exact values handled by the type switch, including primitive numbers,
 booleans, strings, `time.Duration`, `time.Time`, `[]byte`, `error`, and
-`attribute.Value`, return before depth state is created. These cases must keep
-their existing conversion and dispatch order, while adding no converter
-allocations on the benchmarked exact-value paths. In particular, `error`
-handling remains ahead of reflection and pointer unwrapping; the user-provided
-`Error` method may itself allocate. The one exception is a typed nil pointer
-`error`, which converts to an empty value without calling `Error` because that
-method may dereference nil. Changes to this path require allocation
-benchmarks in addition to correctness tests.
+`attribute.Value`, return before depth or path state is created. These cases
+must keep their existing conversion and dispatch order, while adding no
+converter allocations on the benchmarked exact-value paths. In particular,
+`error` handling remains ahead of reflection and pointer unwrapping; the
+user-provided `Error` method may itself allocate. The one exception is a typed
+nil pointer `error`, which converts to an empty value without calling `Error`
+because that method may dereference nil. Changes to this path require
+allocation benchmarks in addition to correctness tests.
 
 The first reflective level remains in `convertValue`, and only descendants use
 the status-returning bounded helper. This small amount of source duplication
@@ -55,14 +77,17 @@ keeps shallow values from paying an extra non-inlineable helper call. Recursive
 calls repeat the scalar switch so their leaves retain the existing direct
 conversion path.
 
-The depth state is local to one slow-path conversion. It is not global, pooled,
-or shared between log fields or goroutines.
+The depth and path state are local to one slow-path conversion. They are not
+global, pooled, or shared between log fields or goroutines.
 
 ## Trust boundary and residual risks
 
-The bound covers only recursive descent owned by this converter. Existing
-calls to `error.Error` (except for typed nil pointer errors) and `fmt` retain
-Go's normal behavior. Implementations of
+The bound covers only recursive descent owned by this converter. Path
+identities are checked across map, slice, array, and pointer conversion inside
+the converter; a cycle whose only path to itself crosses struct or non-string
+map-key formatting is not observed by this tracking and can still exhaust the
+stack in `fmt`. Existing calls to `error.Error` (except for typed nil pointer
+errors) and `fmt` retain Go's normal behavior. Implementations of
 `fmt.Formatter`, `fmt.Stringer`, and `error`, along with their runtime, side
 effects, panics, blocking, allocations, and recursive formatting, are trusted
 user code. Struct and non-string map-key formatting is not preflighted. The
@@ -81,7 +106,8 @@ This design has standard-library precedents for bounded, whole-value failure:
 [`log/slog.Value.Resolve`](https://github.com/golang/go/blob/8af21751f066eced273ca3ce49506b366847c623/src/log/slog/value.go#L491-L515)
 uses a fixed iteration bound, while
 [`encoding/json`](https://github.com/golang/go/blob/8af21751f066eced273ca3ce49506b366847c623/src/encoding/json/encode.go#L201-L204)
-rejects a cyclic value instead of returning a partial encoding.
+rejects a cyclic value instead of returning a partial encoding. Both cycle
+detection and whole-value failure follow that encoder precedent.
 
 ## Relationship to OpenTelemetry attribute limits
 
@@ -108,17 +134,18 @@ lossy fallback rather than standardized OpenTelemetry depth-limit behavior.
 
 ## Rejected alternatives
 
-- **Edge-local cycle markers and identity tracking.** Continuing after a
-  recursive edge requires path-local map, slice, and pointer identities to
-  distinguish cycles from shared acyclic values. It also permits branching
-  amplification unless more limits are added. Whole-value failure needs no
-  identity table and is consistent with standard-library encoders.
+- **Edge-local cycle markers and partial conversion.** Continuing after a
+  recursive edge would preserve ancestors and siblings, but permits branching
+  amplification and returns a partially converted aggregate. The selected
+  whole-value failure is consistent with standard-library encoders. Path-local
+  identity tracking is still used to detect the cycle early and fail the whole
+  field.
 - **Total work, byte, copy, or hashing budgets.** These impose a broader and
   separately observable truncation policy on wide or large acyclic inputs.
   They are not needed to bound the converter's stack.
-- **A `sync.Pool` or custom visit table.** The selected design has no
-  variable-size traversal state to reuse. Pooling would add lifecycle rules
-  and hot-path overhead without solving another requirement.
+- **A `sync.Pool` or custom visit table.** Path identities use stack-owned
+  linked records with no variable-size table to reuse. Pooling would add
+  lifecycle rules and hot-path overhead without solving another requirement.
 - **Formatting preflights or detached snapshots.** These duplicate traversal,
   introduce time-of-check/time-of-use and reflection-access problems, and can
   change method dispatch or formatting. They still cannot bound arbitrary
