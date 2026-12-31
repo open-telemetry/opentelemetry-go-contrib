@@ -30,6 +30,8 @@ participate!
 All contributions to this project MUST be licensed under this project's [license](LICENSE).
 You will need to sign the [CNCF CLA](https://identity.linuxfoundation.org/projects/cncf) before your contributions will be accepted.
 
+If you use generative AI tools, follow the [OpenTelemetry Generative AI Contribution Policy](https://github.com/open-telemetry/community/blob/main/policies/genai.md) and disclose AI assistance with an `Assisted-by:` commit trailer rather than a `Co-Authored-By:` trailer so EasyCLA can verify all commit authors.
+
 ## Code Owners
 
 To ensure code that lives in this repository is not abandoned, all modules added are required to have a Code Owner.
@@ -96,6 +98,12 @@ For instrumentation requests, please see the [instrumentation documentation](./i
 
 The project welcomes code patches, but to make sure things are well coordinated you should discuss any significant change before starting the work.
 It's recommended that you signal your intention to contribute in the issue tracker, either by [filing a new issue](https://github.com/open-telemetry/opentelemetry-go-contrib/issues/new) or by claiming an [existing one](https://github.com/open-telemetry/opentelemetry-go-contrib/issues).
+
+Before opening a pull request:
+
+- Search open and recently merged pull requests for the issue or target files so work is coordinated rather than duplicated. If an earlier pull request has stalled, ping the prior author on the pull request or linked issue and allow a couple of days for a reply before taking over. If you build on a CLA-signed patch, link the superseded pull request and preserve the original author's commit attribution; if the earlier pull request failed EasyCLA, implement your own changes from scratch instead of carrying over unsigned commits.
+- Scope each pull request to one module, issue, or logical change when practical (unless regenerating shared templates across modules).
+- Update `CHANGELOG.md` for user-visible changes (referencing the Go module path and PR number). For non-user-facing changes (such as documentation-only, test-only, `CODEOWNERS`-only, or repository chore PRs), leave `CHANGELOG.md` untouched and add `[chore]` to the pull request title (or wait for a maintainer, approver, or triager to apply the `Skip Changelog` label).
 
 Please follow [Contributing to opentelemetry-go](https://github.com/open-telemetry/opentelemetry-go/blob/main/CONTRIBUTING.md).
 
