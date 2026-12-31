@@ -2589,3 +2589,85 @@ func TestTransportOpenConnectionsMixedHTTP2StreamOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestTransportOpenConnectionsHTTP2EarlyResponse(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
+	for _, path := range []string{"/active", "/filtered"} {
+		for _, end := range []string{"no-body", "eof", "cancel"} {
+			t.Run(path[1:]+"/"+end, func(t *testing.T) {
+				reader, mp := newOpenConnectionsMeterProvider()
+				tr := NewTransport(&http.Transport{}, WithConnectionTracking(), WithMeterProvider(mp),
+					WithFilter(func(r *http.Request) bool { return r.URL.Path != "/filtered" })).(*openConnectionsTransport)
+				c, peer := net.Pipe()
+				defer peer.Close()
+				tc := newTrackedConn(c, tr.openConns)
+				defer tc.Close()
+				conn := tlsStateConn{Conn: tc, proto: "h2"}
+				var trace *httptrace.ClientTrace
+				tr.rt = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					trace = httptrace.ContextClientTrace(req.Context())
+					trace.GotConn(httptrace.GotConnInfo{Conn: conn})
+					var body io.ReadCloser = http.NoBody
+					if req.URL.Path == "/warm" {
+						if trace.WroteRequest != nil {
+							trace.WroteRequest(httptrace.WroteRequestInfo{})
+						}
+					} else if end == "eof" {
+						body = io.NopCloser(http.NoBody)
+					}
+					return &http.Response{Request: req, StatusCode: http.StatusOK, Body: body, ProtoMajor: 2}, nil
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				warm, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/warm", http.NoBody)
+				require.NoError(t, err)
+				res, err := tr.RoundTrip(warm)
+				require.NoError(t, err)
+				require.NoError(t, res.Body.Close())
+				assertEventuallyOpenConnections(t, reader, 0, 1)
+				upload, writer := io.Pipe()
+				defer writer.Close()
+				defer upload.Close()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.com"+path, upload)
+				require.NoError(t, err)
+				res, err = tr.RoundTrip(req)
+				require.NoError(t, err)
+				_, err = io.Copy(io.Discard, res.Body)
+				require.NoError(t, err)
+				require.NoError(t, res.Body.Close())
+				active, idle, _ := openConnectionCounts(t, reader)
+				require.Zero(t, idle, "response ended while upload was still running")
+				if path == "/filtered" {
+					require.Zero(t, active)
+				} else {
+					require.Equal(t, int64(1), active)
+				}
+				if end == "cancel" {
+					cancel()
+					assertEventuallyOpenConnections(t, reader, 0, 1)
+				}
+				require.NoError(t, writer.Close())
+				require.NotNil(t, trace.WroteRequest)
+				trace.WroteRequest(httptrace.WroteRequestInfo{})
+				assertEventuallyOpenConnections(t, reader, 0, 1)
+			})
+		}
+	}
+}
+
+func TestRequestWriteRetry(t *testing.T) {
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {}}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com", io.NopCloser(http.NoBody))
+	require.NoError(t, err)
+	defer req.Body.Close()
+	write := trackRequestWrite(req, trace)
+	trace.GotConn(httptrace.GotConnInfo{})
+	trace.WroteRequest(httptrace.WroteRequestInfo{Err: io.ErrUnexpectedEOF})
+	trace.GotConn(httptrace.GotConnInfo{})
+	var released atomic.Bool
+	responseDone := write.responseDone(t.Context(), func() { released.Store(true) })
+	responseDone()
+	require.False(t, released.Load())
+	trace.WroteRequest(httptrace.WroteRequestInfo{})
+	require.True(t, released.Load())
+}

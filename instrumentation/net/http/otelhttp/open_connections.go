@@ -897,6 +897,59 @@ func (fs *filteredConnState) releaseH2() {
 	lease.tc.onFilteredH2StreamDone()
 }
 
+// An HTTP/2 response can end while the transport is still writing the request.
+// WroteRequest includes buffered data and trailers, unlike EOF on Request.Body.
+type requestWrite struct {
+	mu     sync.Mutex
+	done   bool
+	onDone func()
+}
+
+func trackRequestWrite(r *http.Request, trace *httptrace.ClientTrace) *requestWrite {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	w := &requestWrite{}
+	gotConn := trace.GotConn
+	trace.GotConn = func(info httptrace.GotConnInfo) {
+		// A retry on another connection starts a new write.
+		w.mu.Lock()
+		w.done = false
+		w.mu.Unlock()
+		gotConn(info)
+	}
+	trace.WroteRequest = func(httptrace.WroteRequestInfo) {
+		w.mu.Lock()
+		w.done = true
+		f := w.onDone
+		w.onDone = nil
+		w.mu.Unlock()
+		if f != nil {
+			f()
+		}
+	}
+	return w
+}
+
+// Cancellation ends the stream regardless of which direction finished first.
+func (w *requestWrite) responseDone(ctx context.Context, release func()) func() {
+	finish := releaseOnCancel(ctx, release)
+	if w == nil {
+		return finish
+	}
+	return func() {
+		w.mu.Lock()
+		done := w.done
+		if !done {
+			w.onDone = finish
+		}
+		w.mu.Unlock()
+		if done {
+			finish()
+		}
+	}
+}
+
 // release is idempotent, so cancellation may race with a terminal read or Close.
 func releaseOnCancel(ctx context.Context, release func()) func() {
 	stop := context.AfterFunc(ctx, release)

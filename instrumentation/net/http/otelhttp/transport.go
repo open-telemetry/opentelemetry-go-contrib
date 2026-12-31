@@ -361,6 +361,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		filteredState := newFilteredConnState(t.openConns, policy)
 		privateTrace := filteredState.clientTrace()
+		write := trackRequestWrite(r, privateTrace)
 		filteredCtx := httptrace.WithClientTrace(publicCtx, privateTrace)
 		filteredCtx = context.WithValue(filteredCtx, dialTargetKey{}, &dialMeta{
 			tracker:      t.openConns,
@@ -380,10 +381,10 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return res, err
 		}
 		if filteredState.hasH2() {
+			release := write.responseDone(publicCtx, filteredState.releaseH2)
 			if res == nil || res.Body == nil || res.Body == http.NoBody {
-				filteredState.releaseH2()
+				release()
 			} else {
-				release := releaseOnCancel(publicCtx, filteredState.releaseH2)
 				res.Body = &filteredResponseBody{body: res.Body, release: release}
 			}
 		}
@@ -412,6 +413,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	var connState *reqConnState
+	var write *requestWrite
 	var publicCtx context.Context
 	if t.openConns != nil && !skipOpenConns {
 		publicCtx = ctx
@@ -423,6 +425,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		connState = newReqConnState(t.openConns, snap, policy)
 		privateTrace := connState.clientTrace()
+		write = trackRequestWrite(r, privateTrace)
 		ctx = httptrace.WithClientTrace(ctx, privateTrace)
 		ctx = context.WithValue(ctx, dialTargetKey{}, &dialMeta{
 			tracker:      t.openConns,
@@ -510,10 +513,10 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	readRecordFunc := func(int64) {}
 	var releaseConn func()
 	if connState != nil && connState.hasH2() {
+		releaseConn = write.responseDone(publicCtx, connState.releaseH2)
 		if res.Body == http.NoBody {
-			connState.releaseH2()
+			releaseConn()
 		} else {
-			releaseConn = releaseOnCancel(publicCtx, connState.releaseH2)
 			readRecordFunc = func(int64) { releaseConn() }
 		}
 	}
