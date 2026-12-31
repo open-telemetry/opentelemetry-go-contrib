@@ -2671,3 +2671,70 @@ func TestRequestWriteRetry(t *testing.T) {
 	trace.WroteRequest(httptrace.WroteRequestInfo{})
 	require.True(t, released.Load())
 }
+
+func BenchmarkTransportOpenConnections(b *testing.B) {
+	b.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "http.client.open_connections")
+	for _, proto := range []string{"HTTP1Reuse", "HTTP2Multiplexed"} {
+		b.Run(proto, func(b *testing.B) {
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			ts.EnableHTTP2 = proto == "HTTP2Multiplexed"
+			if ts.EnableHTTP2 {
+				ts.StartTLS()
+			} else {
+				ts.Start()
+			}
+			defer ts.Close()
+			for _, tracking := range []bool{false, true} {
+				name := "Disabled"
+				if tracking {
+					name = "Enabled"
+				}
+				b.Run(name, func(b *testing.B) {
+					base := ts.Client().Transport.(*http.Transport).Clone()
+					base.MaxConnsPerHost = 1
+					_, mp := newOpenConnectionsMeterProvider()
+					opts := []Option{WithMeterProvider(mp)}
+					if tracking {
+						opts = append(opts, WithConnectionTracking())
+					}
+					client := &http.Client{Transport: NewTransport(base, opts...)}
+					defer base.CloseIdleConnections()
+					defer client.CloseIdleConnections()
+					req, err := http.NewRequestWithContext(b.Context(), http.MethodGet, ts.URL, http.NoBody)
+					require.NoError(b, err)
+					// Warm the connection and metric instruments before measuring reuse.
+					warm, err := client.Do(req)
+					require.NoError(b, err)
+					require.NoError(b, warm.Body.Close())
+					require.Equal(b, ts.EnableHTTP2, warm.ProtoMajor == 2)
+					do := func() {
+						res, err := client.Do(req)
+						if err != nil {
+							b.Error(err)
+							return
+						}
+						if err := res.Body.Close(); err != nil {
+							b.Error(err)
+						}
+					}
+					b.ReportAllocs()
+					b.ResetTimer()
+					if ts.EnableHTTP2 {
+						b.RunParallel(func(pb *testing.PB) {
+							for pb.Next() {
+								do()
+							}
+						})
+					} else {
+						for range b.N {
+							do()
+						}
+					}
+					b.StopTimer()
+				})
+			}
+		})
+	}
+}
