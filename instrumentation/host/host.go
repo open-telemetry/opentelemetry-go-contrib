@@ -245,13 +245,7 @@ func (h *host) register() error {
 			// these down by CPU?  If so, are users going to want
 			// to aggregate in-process?  See:
 			// https://github.com/open-telemetry/opentelemetry-go-contrib/issues/244
-			other := hostTime.Nice +
-				hostTime.Iowait +
-				hostTime.Irq +
-				hostTime.Softirq +
-				hostTime.Steal +
-				hostTime.Guest +
-				hostTime.GuestNice
+			other := otherCPUTime(hostTime)
 
 			o.ObserveFloat64(cpuTime.Inst(), other, cpuTimeModeOther)
 			o.ObserveFloat64(cpuTime.Inst(), hostTime.Idle, cpuTimeModeIdle)
@@ -300,6 +294,16 @@ func (h *host) register() error {
 	}
 
 	return nil
+}
+
+// otherCPUTime returns the CPU time reported with the "other" mode.
+// Guest and GuestNice are left out: Linux already counts them in User and Nice.
+func otherCPUTime(t cpu.TimesStat) float64 {
+	return t.Nice +
+		t.Iowait +
+		t.Irq +
+		t.Softirq +
+		t.Steal
 }
 
 func clampInt64(v uint64) int64 {
