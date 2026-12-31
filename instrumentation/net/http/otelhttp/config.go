@@ -29,6 +29,7 @@ type config struct {
 	ReadEvent         bool
 	WriteEvent        bool
 	RouteTracking     bool
+	TrackConnections  bool
 	Filters           []Filter
 	SpanNameFormatter func(string, *http.Request) string
 	ClientTrace       func(context.Context) *httptrace.ClientTrace
@@ -69,6 +70,14 @@ func newConfig(opts ...Option) *config {
 	)
 
 	return c
+}
+
+// WithConnectionTracking allows [NewTransport] to clone the base *http.Transport
+// for a separate connection pool when http.client.open_connections is enabled.
+// Omit this option if the base registers custom http or https handlers with
+// [http.Transport.RegisterProtocol], since [http.Transport.Clone] drops them.
+func WithConnectionTracking() Option {
+	return optionFunc(func(c *config) { c.TrackConnections = true })
 }
 
 // WithTracerProvider specifies a tracer provider to use for creating a tracer.

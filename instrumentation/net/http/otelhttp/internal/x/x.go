@@ -9,7 +9,6 @@ package x
 
 import (
 	"os"
-	"slices"
 	"strings"
 )
 
@@ -19,7 +18,7 @@ import (
 //
 // To enable opt-in metrics set the OTEL_GO_X_HTTP_METRICS_OPTIN environment
 // variable to a comma-separated list of metric names (e.g.
-// "http.client.active_requests,http.client.request.body.size").
+// "http.client.active_requests,http.client.open_connections,http.client.request.body.size").
 var OptInMetrics = newListFeature("HTTP_METRICS_OPTIN")
 
 // OptInMetricAttributes is an experimental feature flag that defines which
@@ -47,7 +46,10 @@ func (f ListFeature) Key() string { return f.key }
 
 // Enabled returns if value is listed in the feature.
 func (f ListFeature) Enabled(value string) bool {
-	return slices.ContainsFunc(strings.Split(os.Getenv(f.key), ","), func(v string) bool {
-		return strings.TrimSpace(v) == value
-	})
+	for v := range strings.SplitSeq(os.Getenv(f.key), ",") {
+		if strings.TrimSpace(v) == value {
+			return true
+		}
+	}
+	return false
 }

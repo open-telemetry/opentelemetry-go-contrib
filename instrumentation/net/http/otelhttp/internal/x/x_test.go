@@ -30,6 +30,29 @@ func TestOptInMetrics(t *testing.T) {
 			assert.Equal(t, tc.want, OptInMetrics.Enabled("http.client.active_requests"))
 		})
 	}
+
+	t.Run("open_connections token matrix", func(t *testing.T) {
+		const target = "http.client.open_connections"
+		for _, tc := range []struct {
+			name       string
+			value      string
+			wantOpen   bool
+			wantActive bool
+		}{
+			{name: "exact", value: "http.client.open_connections", wantOpen: true, wantActive: false},
+			{name: "both with whitespace empty dup unknown", value: " , unknown , http.client.active_requests , http.client.open_connections , http.client.open_connections , ", wantOpen: true, wantActive: true},
+			{name: "uppercase rejected", value: "HTTP.CLIENT.OPEN_CONNECTIONS", wantOpen: false, wantActive: false},
+			{name: "prefix rejected", value: "http.client.open", wantOpen: false, wantActive: false},
+			{name: "suffix rejected", value: "client.open_connections", wantOpen: false, wantActive: false},
+			{name: "empty", value: "", wantOpen: false, wantActive: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(key, tc.value)
+				assert.Equal(t, tc.wantOpen, OptInMetrics.Enabled(target))
+				assert.Equal(t, tc.wantActive, OptInMetrics.Enabled("http.client.active_requests"))
+			})
+		}
+	})
 }
 
 func TestOptInMetricAttributes(t *testing.T) {

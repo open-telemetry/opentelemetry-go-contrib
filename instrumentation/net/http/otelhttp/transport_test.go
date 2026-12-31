@@ -1725,6 +1725,7 @@ func assertActiveRequests(t *testing.T, reader *sdkmetric.ManualReader, attrs at
 }
 
 func TestRequestTrackerGetBody(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "")
 	newTrackedRequest := func(t *testing.T, getBody func() (io.ReadCloser, error)) (*http.Request, *requestTracker) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(
@@ -2500,6 +2501,7 @@ func TestTransportMetricServerAuthority(t *testing.T) {
 }
 
 func TestTransportHTTPStatusErrorTypeMetricAttribute(t *testing.T) {
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "")
 	ctx := t.Context()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

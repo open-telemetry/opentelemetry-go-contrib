@@ -964,6 +964,213 @@ func TestHTTPClient_AddActiveRequests(t *testing.T) {
 	}, got, metricdatatest.IgnoreTimestamp())
 }
 
+func TestHTTPClient_OpenConnectionsOptions(t *testing.T) {
+	tests := []struct {
+		name            string
+		url             string
+		host            string
+		opaque          string
+		protocolVersion string
+		recordURLScheme bool
+		wantBase        []attribute.KeyValue
+	}{
+		{
+			name:            "default http port",
+			url:             "http://example.com/path",
+			protocolVersion: "1.1",
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 80),
+				attribute.String("network.protocol.version", "1.1"),
+			},
+		},
+		{
+			name:            "default https port with url scheme",
+			url:             "https://example.com/path",
+			protocolVersion: "2",
+			recordURLScheme: true,
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 443),
+				attribute.String("network.protocol.version", "2"),
+				attribute.String("url.scheme", "https"),
+			},
+		},
+		{
+			name:            "host override with custom port",
+			url:             "http://backend.example/path",
+			host:            "tenant.example:8443",
+			protocolVersion: "1.1",
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "tenant.example"),
+				attribute.Int("server.port", 8443),
+				attribute.String("network.protocol.version", "1.1"),
+			},
+		},
+		{
+			name:            "absolute-form target authority",
+			url:             "http://proxy.example:3128/",
+			host:            "tenant.example:8443",
+			opaque:          "//target.example:9000/path",
+			protocolVersion: "1.1",
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "target.example"),
+				attribute.Int("server.port", 9000),
+				attribute.String("network.protocol.version", "1.1"),
+			},
+		},
+		{
+			name: "preserves explicit port zero and omits unknown protocol",
+			url:  "http://example.com:0/path",
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "example.com"),
+				attribute.Int("server.port", 0),
+			},
+		},
+		{
+			name: "preserves explicit host override port zero",
+			url:  "http://localhost:8080/path",
+			host: "tenant.example:0",
+			wantBase: []attribute.KeyValue{
+				attribute.String("server.address", "tenant.example"),
+				attribute.Int("server.port", 0),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tt.url, http.NoBody)
+			require.NoError(t, err)
+			if tt.host != "" {
+				req.Host = tt.host
+			}
+			if tt.opaque != "" {
+				req.URL.Opaque = tt.opaque
+			}
+
+			client := HTTPClient{recordURLScheme: tt.recordURLScheme}
+			snap := client.NewOpenConnectionsSnapshot(req)
+			activeOpt, idleOpt, ok := client.OpenConnectionsOptions(snap, tt.protocolVersion)
+			require.True(t, ok)
+
+			activeAttrs := metric.NewAddConfig([]metric.AddOption{activeOpt}).Attributes()
+			idleAttrs := metric.NewAddConfig([]metric.AddOption{idleOpt}).Attributes()
+			gotActive := activeAttrs.ToSlice()
+			gotIdle := idleAttrs.ToSlice()
+
+			wantActive := append(append([]attribute.KeyValue(nil), tt.wantBase...), attribute.String("http.connection.state", "active"))
+			wantIdle := append(append([]attribute.KeyValue(nil), tt.wantBase...), attribute.String("http.connection.state", "idle"))
+			assert.ElementsMatch(t, wantActive, gotActive)
+			assert.ElementsMatch(t, wantIdle, gotIdle)
+		})
+	}
+
+	t.Run("rejects snapshots missing required attributes", func(t *testing.T) {
+		client := HTTPClient{}
+		for _, tc := range []struct {
+			name string
+			url  string
+			host string
+		}{
+			{name: "unknown scheme port", url: "custom://example.com/path"},
+			{name: "unparsable port", url: "http://example.com/path", host: "example.com:abc"},
+			{name: "empty host", url: "http:///path"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody)
+				require.NoError(t, err)
+				if tc.host != "" {
+					req.Host = tc.host
+				}
+				snap := client.NewOpenConnectionsSnapshot(req)
+				activeOpt, idleOpt, ok := client.OpenConnectionsOptions(snap, "1.1")
+				assert.False(t, ok)
+				assert.Nil(t, activeOpt)
+				assert.Nil(t, idleOpt)
+			})
+		}
+	})
+}
+
+func TestHTTPClient_AddOpenConnections(t *testing.T) {
+	t.Run("enabled records active and idle", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		client := NewHTTPClient(mp.Meter("test"), HTTPClientOptions{RecordOpenConnections: true})
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:8080/path", http.NoBody)
+		require.NoError(t, err)
+		snap := client.NewOpenConnectionsSnapshot(req)
+		activeOpt, idleOpt, ok := client.OpenConnectionsOptions(snap, "1.1")
+		require.True(t, ok)
+
+		client.AddOpenConnections(t.Context(), 1, activeOpt)
+		client.AddOpenConnections(t.Context(), -1, activeOpt)
+		client.AddOpenConnections(t.Context(), 1, idleOpt)
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &rm))
+		require.Len(t, rm.ScopeMetrics, 1)
+
+		var got metricdata.Metrics
+		for _, m := range rm.ScopeMetrics[0].Metrics {
+			if m.Name == "http.client.open_connections" {
+				got = m
+			}
+		}
+		metricdatatest.AssertEqual(t, metricdata.Metrics{
+			Name:        "http.client.open_connections",
+			Description: got.Description,
+			Unit:        "{connection}",
+			Data: metricdata.Sum[int64]{
+				Temporality: metricdata.CumulativeTemporality,
+				DataPoints: []metricdata.DataPoint[int64]{
+					{
+						Attributes: attribute.NewSet(
+							attribute.String("http.connection.state", "active"),
+							attribute.String("server.address", "example.com"),
+							attribute.Int("server.port", 8080),
+							attribute.String("network.protocol.version", "1.1"),
+						),
+						Value: 0,
+					},
+					{
+						Attributes: attribute.NewSet(
+							attribute.String("http.connection.state", "idle"),
+							attribute.String("server.address", "example.com"),
+							attribute.Int("server.port", 8080),
+							attribute.String("network.protocol.version", "1.1"),
+						),
+						Value: 1,
+					},
+				},
+			},
+		}, got, metricdatatest.IgnoreTimestamp())
+	})
+
+	t.Run("disabled is a no-op", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		client := NewHTTPClient(mp.Meter("test"), HTTPClientOptions{RecordOpenConnections: false})
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com:8080/path", http.NoBody)
+		require.NoError(t, err)
+		snap := client.NewOpenConnectionsSnapshot(req)
+		activeOpt, _, ok := client.OpenConnectionsOptions(snap, "1.1")
+		require.True(t, ok)
+		client.AddOpenConnections(t.Context(), 1, activeOpt)
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &rm))
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				assert.NotEqual(t, "http.client.open_connections", m.Name)
+			}
+		}
+	})
+}
+
 func TestHTTPClient_ErrorType(t *testing.T) {
 	tests := []struct {
 		name string
