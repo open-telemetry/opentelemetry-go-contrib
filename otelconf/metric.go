@@ -537,6 +537,8 @@ func instrumentKind(vsit *InstrumentType) (sdkmetric.InstrumentKind, error) {
 		return sdkmetric.InstrumentKindCounter, nil
 	case InstrumentTypeUpDownCounter:
 		return sdkmetric.InstrumentKindUpDownCounter, nil
+	case InstrumentTypeGauge:
+		return sdkmetric.InstrumentKindGauge, nil
 	case InstrumentTypeHistogram:
 		return sdkmetric.InstrumentKindHistogram, nil
 	case InstrumentTypeObservableCounter:

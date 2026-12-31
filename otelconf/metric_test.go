@@ -1281,6 +1281,11 @@ func TestInstrumentType(t *testing.T) {
 			wantKind: sdkmetric.InstrumentKindCounter,
 		},
 		{
+			name:     "gauge",
+			instType: new(InstrumentTypeGauge),
+			wantKind: sdkmetric.InstrumentKindGauge,
+		},
+		{
 			name:     "up_down_counter",
 			instType: new(InstrumentTypeUpDownCounter),
 			wantKind: sdkmetric.InstrumentKindUpDownCounter,
