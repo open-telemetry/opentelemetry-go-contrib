@@ -8,10 +8,14 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/textproto"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +153,261 @@ func TestHTTPRequestWithClientTrace(t *testing.T) {
 			assert.ElementsMatch(t, tl.attributes, attrs)
 		}
 	}
+}
+
+func newReceiveRequest(t *testing.T, ctx context.Context, method, url string) (*http.Request, *tracetest.SpanRecorder) {
+	t.Helper()
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ct := otelhttptrace.NewClientTrace(ctx, otelhttptrace.WithTracerProvider(tp))
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, ct), method, url, http.NoBody)
+	require.NoError(t, err)
+	return req, sr
+}
+
+func TestReceiveSpanLifecycle(t *testing.T) {
+	// Use a body larger than the transport will drain after an early Close.
+	body := make([]byte, 1<<20)
+	for _, tt := range []struct {
+		name       string
+		http2      bool
+		noReuse    bool
+		closeEarly bool
+		want       int
+	}{
+		{name: "HTTP1 drained", want: 1},
+		{name: "HTTP1 closed unread", closeEarly: true},
+		{name: "HTTP1 no keep-alive", noReuse: true},
+		{name: "HTTP2 drained", http2: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				_, _ = w.Write(body)
+			}))
+			ts.EnableHTTP2 = tt.http2
+			ts.StartTLS()
+			defer ts.Close()
+
+			req, sr := newReceiveRequest(t, t.Context(), http.MethodGet, ts.URL)
+			client := ts.Client()
+			client.Transport.(*http.Transport).DisableKeepAlives = tt.noReuse
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			assert.Equal(t, tt.http2, resp.ProtoMajor == 2)
+			if !tt.closeEarly {
+				_, err = io.Copy(io.Discard, resp.Body)
+				assert.NoError(t, err)
+			}
+			require.NoError(t, resp.Body.Close())
+
+			assertReceiveSpans(t, sr, tt.want)
+		})
+	}
+}
+
+func assertReceiveSpans(t *testing.T, sr *tracetest.SpanRecorder, want int) {
+	t.Helper()
+	var started int
+	for _, s := range sr.Started() {
+		if s.Name() == "http.receive" {
+			started++
+		}
+	}
+	assert.Equal(t, want, started, "started http.receive spans")
+	assert.Len(t, getSpansFromRecorder(sr, "http.receive"), want)
+}
+
+func TestReceiveSpanResponses(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/truncated", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "short")
+	})
+	mux.HandleFunc("/cancel", func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/204", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("/304", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotModified) })
+	mux.HandleFunc("/trailers", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Trailer", "X-Test")
+		_, _ = io.WriteString(w, "body")
+		w.Header().Set("X-Test", "done")
+	})
+	mux.Handle("/redirect", http.RedirectHandler("/", http.StatusFound))
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	client := ts.Client()
+
+	for _, tt := range []struct {
+		method, path string
+		status       int
+		readErr      error
+		want         int
+	}{
+		{http.MethodGet, "/truncated", http.StatusOK, io.ErrUnexpectedEOF, 0},
+		{http.MethodGet, "/cancel", http.StatusOK, context.Canceled, 0},
+		{http.MethodHead, "/", http.StatusOK, nil, 1},
+		{http.MethodGet, "/204", http.StatusNoContent, nil, 1},
+		{http.MethodGet, "/304", http.StatusNotModified, nil, 1},
+		{http.MethodGet, "/trailers", http.StatusOK, nil, 1},
+		{http.MethodGet, "/redirect", http.StatusOK, nil, 2},
+	} {
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, sr := newReceiveRequest(t, ctx, tt.method, ts.URL+tt.path)
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			assert.Equal(t, tt.status, resp.StatusCode)
+			if tt.path == "/cancel" {
+				cancel()
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			assert.ErrorIs(t, err, tt.readErr)
+			require.NoError(t, resp.Body.Close())
+			if tt.path == "/trailers" {
+				assert.Equal(t, []string{"chunked"}, resp.TransferEncoding)
+				assert.Equal(t, "done", resp.Trailer.Get("X-Test"))
+			}
+			assertReceiveSpans(t, sr, tt.want)
+		})
+	}
+}
+
+type nilBodyTransport struct{}
+
+func (nilBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	httptrace.ContextClientTrace(req.Context()).GotFirstResponseByte()
+	return &http.Response{StatusCode: http.StatusOK}, nil
+}
+
+func TestReceiveSpanNilBody(t *testing.T) {
+	client := &http.Client{Transport: nilBodyTransport{}}
+	req, sr := newReceiveRequest(t, t.Context(), http.MethodGet, "http://example.com")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assertReceiveSpans(t, sr, 0)
+}
+
+func TestConcurrentReceiveRequests(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(ts.Close)
+	client := ts.Client()
+	for i := range 16 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			req, sr := newReceiveRequest(t, t.Context(), http.MethodGet, ts.URL)
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, resp.Body)
+			assert.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			assertReceiveSpans(t, sr, 1)
+		})
+	}
+}
+
+func TestReceiveHeaderLimit(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+	ct.GotFirstResponseByte()
+	value := strings.Repeat("x", 4096-len("Link="))
+	for _, headers := range []textproto.MIMEHeader{
+		{"Link": {value}},
+		{"Link": {value, ""}},
+		{"Link": {strings.Repeat("x", 1<<20)}},
+		{strings.Repeat("k", 4096): {"x"}},
+		{"Link": {value}, "Name": {value}},
+		{"Set-Cookie": {value}},
+		{"Link": nil},
+	} {
+		require.NoError(t, ct.Got1xxResponse(http.StatusEarlyHints, headers))
+	}
+	ct.PutIdleConn(nil)
+	spans := getSpansFromRecorder(sr, "http.receive")
+	require.Len(t, spans, 1)
+	events := spans[0].Events()
+	require.Len(t, events, 7)
+	status := otelhttptrace.HTTPStatus.Int(http.StatusEarlyHints)
+	assert.Contains(t, events[0].Attributes, otelhttptrace.HTTPHeaderMIME.String("Link="+value))
+	for _, event := range events[1:5] {
+		assert.Equal(t, []attribute.KeyValue{status}, event.Attributes)
+	}
+	assert.Contains(t, events[5].Attributes, otelhttptrace.HTTPHeaderMIME.String("Set-Cookie=****"))
+	assert.Contains(t, events[6].Attributes, otelhttptrace.HTTPHeaderMIME.String("Link=undefined"))
+}
+
+func TestReceiveSpanTiming(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ctx, parent := tp.Tracer("test").Start(t.Context(), "parent")
+	defer parent.End()
+	ct := otelhttptrace.NewClientTrace(ctx)
+
+	before := time.Now()
+	ct.GotFirstResponseByte()
+	after := time.Now()
+	ct.Got100Continue()
+	require.NoError(t, ct.Got1xxResponse(http.StatusContinue, nil))
+	beforeIdle := time.Now()
+	ct.PutIdleConn(errors.New("pool error"))
+
+	spans := getSpansFromRecorder(sr, "http.receive")
+	require.Len(t, spans, 1)
+	s := spans[0]
+	assert.Equal(t, parent.SpanContext().SpanID(), s.Parent().SpanID())
+	assert.Equal(t, codes.Error, s.Status().Code)
+	assert.Equal(t, "pool error", s.Status().Description)
+	assert.WithinRange(t, s.StartTime(), before, after)
+	assert.WithinRange(t, s.EndTime(), beforeIdle, time.Now())
+	require.Len(t, s.Events(), 2)
+	assert.Equal(t, "GOT 100 - Continue", s.Events()[0].Name)
+	assert.Equal(t, "GOT 1xx", s.Events()[1].Name)
+	for _, ev := range s.Events() {
+		assert.WithinRange(t, ev.Time, after, beforeIdle)
+	}
+}
+
+func TestReceiveEventLimit(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	limits := trace.NewSpanLimits()
+	limits.EventCountLimit = -1 // Exercise the buffer independently of the SDK limit.
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr), trace.WithRawSpanLimits(limits))
+	ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+	ct.GotFirstResponseByte()
+	ct.Got100Continue()
+	for range trace.DefaultEventCountLimit {
+		require.NoError(t, ct.Got1xxResponse(http.StatusEarlyHints, nil))
+	}
+	ct.PutIdleConn(nil)
+
+	spans := getSpansFromRecorder(sr, "http.receive")
+	require.Len(t, spans, 1)
+	events := spans[0].Events()
+	require.Len(t, events, trace.DefaultEventCountLimit)
+	assert.Equal(t, "GOT 1xx", events[0].Name)
+}
+
+func TestConcurrentReceiveHooks(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	ct := otelhttptrace.NewClientTrace(t.Context(), otelhttptrace.WithTracerProvider(tp))
+	ct.GotFirstResponseByte()
+	var wg sync.WaitGroup
+	wg.Go(ct.Got100Continue)
+	wg.Go(func() { _ = ct.Got1xxResponse(http.StatusEarlyHints, nil) })
+	wg.Go(func() { ct.PutIdleConn(nil) })
+	wg.Go(func() { ct.PutIdleConn(nil) })
+	wg.Wait()
+	assert.Len(t, sr.Started(), 1)
+	assert.Len(t, getSpansFromRecorder(sr, "http.receive"), 1)
 }
 
 func TestConcurrentConnectionStart(t *testing.T) {
