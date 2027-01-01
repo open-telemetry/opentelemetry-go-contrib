@@ -99,6 +99,27 @@ It's recommended that you signal your intention to contribute in the issue track
 
 Please follow [Contributing to opentelemetry-go](https://github.com/open-telemetry/opentelemetry-go/blob/main/CONTRIBUTING.md).
 
+### Contrib-Specific Engineering Guidelines
+
+In addition to the `opentelemetry-go` guidelines, follow these conventions when changing code in this repository.
+
+#### Shared Code Across Modules
+
+Keep each Go module self-contained without cross-module `internal/` imports.
+Share reusable internal code via Go templates under [internal/shared](./internal/shared/README.md), regenerate all consuming modules with `make go-generate`, and wire any new hooks or behavioral tests into each consumer.
+
+#### Parallel Versioned Modules and Packages
+
+When fixing a bug or updating shared helpers in a component with multiple active versions (such as `otelconf` versioned and `x` subpackages or parallel major-version instrumentation modules), check whether the fix and its tests also apply to the sibling versions.
+
+#### Experimental Opt-In Features
+
+Gate opt-in semantic convention metrics and attributes off by default in `internal/x` using `OTEL_GO_X_*` environment variables (following `opentelemetry-go`'s [experimental feature pattern](https://github.com/open-telemetry/opentelemetry-go/blob/main/CONTRIBUTING.md#experimental-features)).
+
+- Read `internal/x` feature gates once when constructing the instrumentation component (not per request and not in package `init`) and cache the resulting booleans on the instance so disabled features avoid hot-path overhead (such as extra request or response wrappers).
+- Document the exact environment variable name in `internal/x/README.md`, exported constructor or entry-point GoDoc, and `CHANGELOG.md`.
+- In non-parallel tests (since `t.Setenv` cannot be combined with `t.Parallel`), isolate opt-in environment variables per subtest using `t.Setenv` (or `t.Setenv(k, "")` to register cleanup restoration, followed by `os.Unsetenv(k)`, when testing an unset variable) so pre-exported shell variables do not affect test results.
+
 ## New Modules and Components
 
 **Do not submit pull requests for new Go modules or components without reading the following.**
