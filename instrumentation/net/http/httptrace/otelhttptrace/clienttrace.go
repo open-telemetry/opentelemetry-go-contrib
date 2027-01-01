@@ -161,7 +161,9 @@ type receiveEvent struct {
 // Proxy-Authorization, Cookie, and Set-Cookie.
 //
 // The http.receive span is recorded only when the transport calls PutIdleConn.
-// Its start time is the time of GotFirstResponseByte.
+// Its start time is the time of GotFirstResponseByte. While waiting, the
+// trace keeps the latest 128 informational events and omits the http.mime
+// attribute if the redacted header block exceeds 4 KiB.
 func NewClientTrace(ctx context.Context, opts ...ClientTraceOption) *httptrace.ClientTrace {
 	ct := &clientTracer{
 		Context:     ctx,
@@ -450,7 +452,9 @@ func (ct *clientTracer) wait100Continue() {
 func (ct *clientTracer) got1xxResponse(code int, header textproto.MIMEHeader) error {
 	attrs := []attribute.KeyValue{HTTPStatus.Int(code)}
 	if ct.addHeaders {
-		attrs = append(attrs, HTTPHeaderMIME.String(ct.headersToString(header)))
+		if mime, ok := ct.headersToString(header); ok {
+			attrs = append(attrs, HTTPHeaderMIME.String(mime))
+		}
 	}
 	ct.addReceiveEvent("GOT 1xx", attrs...)
 	return nil
@@ -463,19 +467,35 @@ func sliceToString(value []string) string {
 	return strings.Join(value, ",")
 }
 
-func (ct *clientTracer) headersToString(value map[string][]string) string {
+func (ct *clientTracer) headersToString(value map[string][]string) (string, bool) {
+	// Bound each buffered event without first joining arbitrarily large values.
+	// WithoutSubSpans sends events directly to the parent span.
+	const maxHeaderBytes = 4 << 10
 	var buf strings.Builder
-	for k, v := range value {
-		if buf.Len() != 0 {
-			_, _ = buf.WriteString(",")
+	write := func(s string) bool {
+		if ct.useSpans && len(s) > maxHeaderBytes-buf.Len() {
+			return false
 		}
-		_, _ = buf.WriteString(k)
-		_, _ = buf.WriteString("=")
-		if _, ok := ct.redactedHeaders[strings.ToLower(k)]; ok {
-			_, _ = buf.WriteString(redactedHeaderValue)
-			continue
-		}
-		_, _ = buf.WriteString(sliceToString(v))
+		_, _ = buf.WriteString(s)
+		return true
 	}
-	return buf.String()
+	for k, v := range value {
+		if buf.Len() != 0 && !write(",") {
+			return "", false
+		}
+		if !write(k) || !write("=") {
+			return "", false
+		}
+		if _, ok := ct.redactedHeaders[strings.ToLower(k)]; ok {
+			v = []string{redactedHeaderValue}
+		} else if len(v) == 0 {
+			v = []string{"undefined"}
+		}
+		for i, part := range v {
+			if (i > 0 && !write(",")) || !write(part) {
+				return "", false
+			}
+		}
+	}
+	return buf.String(), true
 }
