@@ -150,8 +150,14 @@ func (whf *wrappedHandlerFunction) wrapper(handlerFunc any) func(ctx context.Con
 		if takesContext {
 			args = append(args, reflect.ValueOf(ctx))
 		}
-		if eventExists(event) {
-			args = append(args, reflect.ValueOf(event))
+		// Pass the event whenever the handler takes one. It is nil when the
+		// payload is the JSON null, and the handler still has to receive it.
+		if handlerType := handler.Type(); len(args) < handlerType.NumIn() {
+			eventValue := reflect.ValueOf(event)
+			if !eventValue.IsValid() {
+				eventValue = reflect.Zero(handlerType.In(len(args)))
+			}
+			args = append(args, eventValue)
 		}
 
 		response := handler.Call(args)
@@ -163,21 +169,4 @@ func (whf *wrappedHandlerFunction) wrapper(handlerFunc any) func(ctx context.Con
 
 		return response
 	}
-}
-
-// Determine if an any is nil or the
-// if the reflect.Value of the event is nil.
-func eventExists(event any) bool {
-	if event == nil {
-		return false
-	}
-
-	// reflect.Value.isNil() can only be called on
-	// Values of certain Kinds. Unsupported Kinds
-	// will panic rather than return false
-	switch reflect.TypeOf(event).Kind() {
-	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.UnsafePointer, reflect.Interface, reflect.Slice:
-		return !reflect.ValueOf(event).IsNil()
-	}
-	return true
 }
