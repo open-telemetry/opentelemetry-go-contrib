@@ -129,6 +129,59 @@ func TestLambdaHandlerSignatures(t *testing.T) {
 	}
 }
 
+// The Lambda SDK calls a handler that takes an event with the zero value of the
+// event type when the payload is the JSON null. The instrumented handler has to
+// receive the same call.
+func TestInstrumentHandlerNullPayload(t *testing.T) {
+	setEnvVars()
+
+	type event struct{ Name string }
+
+	testCases := []struct {
+		name    string
+		handler any
+	}{
+		{
+			name:    "pointer",
+			handler: func(e *event) (bool, error) { return e == nil, nil },
+		},
+		{
+			name:    "context and pointer",
+			handler: func(_ context.Context, e *event) (bool, error) { return e == nil, nil },
+		},
+		{
+			name:    "context and map",
+			handler: func(_ context.Context, e map[string]string) (bool, error) { return e == nil, nil },
+		},
+		{
+			name:    "context and slice",
+			handler: func(_ context.Context, e []string) (bool, error) { return e == nil, nil },
+		},
+		{
+			name:    "context and interface",
+			handler: func(_ context.Context, e any) (bool, error) { return e == nil, nil },
+		},
+		{
+			name:    "context and struct",
+			handler: func(_ context.Context, e event) (bool, error) { return e == event{}, nil },
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			want, err := lambda.NewHandler(testCase.handler).Invoke(mockContext, []byte("null"))
+			assert.NoError(t, err)
+			assert.Equal(t, "true", string(want))
+
+			assert.NotPanics(t, func() {
+				got, err := lambda.NewHandler(InstrumentHandler(testCase.handler)).Invoke(mockContext, []byte("null"))
+				assert.NoError(t, err)
+				assert.Equal(t, string(want), string(got))
+			})
+		})
+	}
+}
+
 type expected struct {
 	val any
 	err error
